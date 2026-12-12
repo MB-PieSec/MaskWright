@@ -925,7 +925,7 @@ timer.
 ---
 
 ### M3.2a — nftables ruleset generator + dry-run
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `957869d`
 
 **What I did**
 Split M3.2 in two so you can see the exact rules before anything is applied.
