@@ -1,0 +1,282 @@
+#!/usr/bin/env bash
+# End-to-end kill-switch test in a throwaway network namespace.
+#
+# It runs the real nft backend against a real firewall table, but only inside a
+# private network namespace: nothing on the host is touched. The test CA and
+# resolv.conf are bind-mounted inside a private mount namespace for the same
+# reason. The daemon talks to a local HTTPS endpoint and DNS server over a veth
+# pair, so every rule is exercised by real packets.
+#
+# Refuses to run without MW_ALLOW_INTEGRATION=1 (AGENTS.md §12). Needs unshare,
+# nft, python3, openssl and curl; user namespaces when not run as root.
+# Exit: 0 pass, 1 fail, 77 skipped (gate, missing tool, or nft forbidden here).
+set -u
+
+if [ "${MW_ALLOW_INTEGRATION:-}" != "1" ]; then
+    echo "refusing to run: MW_ALLOW_INTEGRATION=1 is not set" >&2
+    echo "(creates a real nftables table inside a private network namespace)" >&2
+    exit 77
+fi
+
+if [ "${1:-}" != "--inside" ]; then
+    here=$(cd "$(dirname "$0")" && pwd)
+    root=$(cd "$here/../.." && pwd)
+    bin=${MW_BIN_DIR:-$root/build}
+    self="$here/$(basename "$0")"
+
+    for f in maskwright-daemon maskwrightctl; do
+        [ -x "$bin/$f" ] || {
+            echo "missing $bin/$f; build first: cmake --build build -j" >&2
+            exit 1
+        }
+    done
+    for tool in unshare nft python3 openssl curl; do
+        command -v "$tool" >/dev/null 2>&1 || {
+            echo "need $tool (skipping)" >&2
+            exit 77
+        }
+    done
+
+    work=$(mktemp -d "${TMPDIR:-/tmp}/mw-int.XXXXXX") || exit 1
+    cp "$here/dns_server.py" "$here/https_server.py" \
+        "$here/notify_probe.py" "$work/" || exit 1
+    openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/key.pem" \
+        -out "$work/cert.pem" -days 2 -subj '/CN=check.test' \
+        -addext 'subjectAltName=DNS:check.test,IP:10.9.0.2' >/dev/null 2>&1 || {
+        echo "openssl could not create the test certificate" >&2
+        rm -rf "$work"
+        exit 1
+    }
+    cp "$work/cert.pem" "$work/bundle.pem"
+    printf 'nameserver 10.9.0.2\n' > "$work/resolv.conf"
+    printf 'nameserver 127.0.0.53\n' > "$work/stub.conf"
+    printf 'nameserver 10.9.0.2\n' > "$work/upstream.conf"
+    : > "$work/empty.conf"
+    printf '203.0.113.55\n' > "$work/answer.txt"
+
+    if [ "$(id -u)" -eq 0 ]; then
+        unshare -mn env MW_WORK="$work" MW_BIN="$bin" MW_HERE="$here" \
+            bash "$self" --inside
+    else
+        unshare -rmn env MW_WORK="$work" MW_BIN="$bin" MW_HERE="$here" \
+            bash "$self" --inside
+    fi
+    rc=$?
+    rm -rf "$work"
+    exit $rc
+fi
+
+# ---- inside the network and mount namespace ----
+
+W=${MW_WORK:?}
+B=${MW_BIN:?}
+H=${MW_HERE:?}
+D=$B/maskwright-daemon
+C=$B/maskwrightctl
+PASS=0
+FAIL=0
+DPID=
+PEER=
+LIS=
+
+chk() {
+    if eval "$2"; then
+        echo "PASS: $1"
+        PASS=$((PASS + 1))
+    else
+        echo "FAIL: $1"
+        FAIL=$((FAIL + 1))
+    fi
+}
+fw_on() { "$C" fw status 2>/dev/null | grep -q 'armed: yes'; }
+state_is() { "$C" --socket "$W/d.sock" status 2>/dev/null | grep -q "kill switch: $1"; }
+expect_state() {
+    local i
+    for ((i = 0; i < ${2:-100}; i++)); do
+        state_is "$1" && return 0
+        sleep 0.2
+    done
+    return 1
+}
+expect_fw() {
+    local i
+    for ((i = 0; i < ${1:-100}; i++)); do
+        fw_on && return 0
+        sleep 0.2
+    done
+    return 1
+}
+expect_ready() {
+    local i
+    for ((i = 0; i < 100; i++)); do
+        [ -s "$W/ready.txt" ] && grep -qx 'READY=1' "$W/ready.txt" && return 0
+        sleep 0.1
+    done
+    return 1
+}
+# An unmarked UDP DNS query must not get an answer while blocked. Raw bytes so
+# no NSS module can answer from elsewhere. A drop shows up either as a timeout
+# or as EPERM from sendto (what nft's output drop returns to a UDP sender). The
+# marked query is the control: the server is up, and only the mark is allowed.
+dns_dropped() {
+    python3 - <<'PY'
+import socket, struct, sys
+name = b'\x05check\x04test\x00'
+q = (struct.pack('!HHHHHH', 0x1234, 0x0100, 1, 0, 0, 0) + name +
+     struct.pack('!HH', 1, 1))
+
+
+def ask(marked):
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(1.5)
+    if marked:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_MARK, 0x4d570001)
+    try:
+        s.sendto(q, ('10.9.0.2', 53))
+    except PermissionError:
+        return None
+    try:
+        s.recvfrom(512)
+        return True
+    except socket.timeout:
+        return None
+
+
+if not ask(marked=True):
+    print('control failed: the marked query got no answer')
+    sys.exit(1)
+sys.exit(0 if ask(marked=False) is None else 1)
+PY
+}
+start_daemon() { # expected IP
+    rm -f "$W/d.sock"
+    "$D" --socket "$W/d.sock" --log "$W/events.log" \
+        --endpoint https://check.test:8443/ip --interval 1 \
+        --kill-switch --expect-ip "$1" --pin 203.0.113.9:51820 \
+        --auto-resume 30 >>"$W/daemon.out" 2>&1 &
+    DPID=$!
+}
+stop_daemon() {
+    if [ -n "$DPID" ]; then
+        kill "$DPID" 2>/dev/null
+        wait "$DPID" 2>/dev/null
+        DPID=
+    fi
+}
+cleanup() {
+    stop_daemon
+    [ -n "$PEER" ] && kill "$PEER" 2>/dev/null
+    if [ -f "$W/dns.pid" ]; then kill "$(cat "$W/dns.pid")" 2>/dev/null; fi
+    [ -n "$LIS" ] && kill "$LIS" 2>/dev/null
+    "$C" disarm >/dev/null 2>&1
+}
+trap cleanup EXIT
+
+# A kernel or LSM that forbids nft inside a user namespace is not a bug in us.
+if ! nft list tables >/dev/null 2>&1; then
+    echo "SKIP: nft is not permitted in this namespace" >&2
+    exit 77
+fi
+
+mount --bind "$W/bundle.pem" /etc/ssl/certs/ca-certificates.crt || {
+    echo "cannot bind the test CA" >&2
+    exit 1
+}
+mount --bind "$W/resolv.conf" /etc/resolv.conf || exit 1
+# Keep the host's systemd-resolved upstream list out of the way; scenario E
+# mounts its own files under the same paths.
+[ -e /run/systemd/resolve/resolv.conf ] &&
+    mount --bind "$W/empty.conf" /run/systemd/resolve/resolv.conf
+
+TABLE=$("$C" fw dry-run | sed -n 's/^table inet \([^ ]*\) { }$/\1/p' | head -n 1)
+if [ -z "$TABLE" ]; then
+    echo "cannot read the table name from 'fw dry-run'" >&2
+    exit 1
+fi
+ip link set lo up
+
+echo "== A: boot with no network"
+start_daemon 203.0.113.55
+sleep 2
+chk "blocks before any check succeeded" fw_on
+chk "state stays init" "state_is init"
+chk "the startup failure is logged" "grep -q 'ip check failed' '$W/events.log'"
+
+ip link add veth0 type veth peer name veth1 || exit 1
+ip addr add 10.9.0.1/24 dev veth0
+ip link set veth0 up
+unshare -n sh "$H/ns_peer.sh" "$W" & PEER=$!
+for _ in $(seq 1 50); do
+    [ "$(readlink "/proc/$PEER/ns/net")" != "$(readlink /proc/self/ns/net)" ] &&
+        break
+    sleep 0.1
+done
+ip link set veth1 netns "$PEER" || exit 1
+chk "arms once the network returns" "expect_state armed-ok 150"
+chk "rules removed after arming" "! fw_on"
+stop_daemon
+
+echo "== B: mismatch, leak check, auto-resume"
+printf '198.51.100.7\n' > "$W/answer.txt"
+start_daemon 198.51.100.7
+chk "arms with the matching address" "expect_state armed-ok 100"
+chk "no rules while armed" "! fw_on"
+printf '203.0.113.55\n' > "$W/answer.txt"
+chk "a changed address blocks" "expect_fw 100"
+chk "unmarked DNS is dropped" dns_dropped
+chk "unmarked HTTPS is dropped" \
+    "! curl -sS --max-time 2 --cacert '$W/bundle.pem' \
+        --resolve check.test:8443:10.9.0.2 https://check.test:8443/ip \
+        >/dev/null 2>&1"
+printf '198.51.100.7\n' > "$W/answer.txt"
+chk "the marked check auto-resumes" "expect_state armed-ok 150"
+chk "rules cleared after resume" "! fw_on"
+stop_daemon
+
+echo "== C: rules survive a crash; a restart reconciles them"
+printf '203.0.113.55\n' > "$W/answer.txt"
+start_daemon 198.51.100.7
+chk "mismatch blocks" "expect_fw 100"
+stop_daemon
+chk "rules are still there after the daemon exits" fw_on
+start_daemon 203.0.113.55
+chk "restart arms and clears the stale table" \
+    "expect_state armed-ok 100 && ! fw_on"
+stop_daemon
+
+echo "== D: READY is sent only after the ruleset exists"
+printf '203.0.113.55\n' > "$W/answer.txt"
+rm -f "$W/ready.txt" "$W/ready_nft.txt" "$W/notify.sock"
+python3 "$W/notify_probe.py" "$W/notify.sock" "$W" "$TABLE" & LIS=$!
+for _ in $(seq 1 50); do [ -S "$W/notify.sock" ] && break; sleep 0.1; done
+rm -f "$W/d.sock"
+NOTIFY_SOCKET="$W/notify.sock" "$D" --socket "$W/d.sock" \
+    --log "$W/events.log" --endpoint https://check.test:8443/ip --interval 1 \
+    --kill-switch --expect-ip 198.51.100.7 --pin 203.0.113.9:51820 \
+    --auto-resume 30 >>"$W/daemon.out" 2>&1 &
+DPID=$!
+chk "READY=1 is received" expect_ready
+chk "the ruleset existed at READY" "grep -q 'policy drop' '$W/ready_nft.txt'"
+chk "the daemon is blocked" "expect_state blocked-ip-changed 100"
+stop_daemon
+kill "$LIS" 2>/dev/null
+LIS=
+
+echo "== E: systemd-resolved shape"
+if [ ! -e /run/systemd/resolve/resolv.conf ]; then
+    echo "SKIP: no systemd-resolved on this host"
+else
+    mount --bind "$W/stub.conf" /etc/resolv.conf || exit 1
+    mount --bind "$W/upstream.conf" /run/systemd/resolve/resolv.conf || exit 1
+    printf '198.51.100.7\n' > "$W/answer.txt"
+    start_daemon 203.0.113.55
+    chk "blocks on the mismatch" "expect_fw 100"
+    printf '203.0.113.55\n' > "$W/answer.txt"
+    chk "resolves through the upstream list while blocked" \
+        "expect_state armed-ok 150"
+    chk "rules cleared" "! fw_on"
+    stop_daemon
+fi
+
+echo "RESULT pass=$PASS fail=$FAIL"
+[ "$FAIL" -eq 0 ]

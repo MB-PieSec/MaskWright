@@ -145,10 +145,22 @@ ip link set lo up
 The backend executes the system `nft` binary found through `PATH`. systemd's
 default service `PATH` includes `/usr/sbin`, so the unit needs no override.
 
-The daemon-level scenarios (block on a changed IP, auto-resume, the marked check
-and marked DNS, rules surviving a crash, boot recovery without a restart) were
-run in throwaway namespaces, with a local DNS server and HTTPS endpoint. The
-repeatable version belongs in `tests/integration/` (M3.6).
+`tests/integration/killswitch.sh` is that test, made repeatable. It is gated by
+`MW_ALLOW_INTEGRATION=1` (AGENTS.md §12), so a plain `ctest` reports it as
+skipped:
+
+```
+MW_ALLOW_INTEGRATION=1 ctest --test-dir build -R integration --output-on-failure
+```
+
+It puts everything in its own network and mount namespace: its own nft table,
+its own `/etc/resolv.conf` and test CA, a veth pair, and a local DNS server plus
+HTTPS endpoint whose answer is a file. Scenarios: boot with no network at all,
+mismatch with unmarked DNS and HTTPS proven dropped, auto-resume through the
+marked lookup, rules surviving the daemon being killed, `READY=1` arriving only
+after `policy drop` exists, and the systemd-resolved resolver shape. It prints
+PASS/FAIL per check and exits 0 only if all pass; missing `nft` permission or
+tooling exits 77 (skipped). The host is never touched.
 
 ## Known limits
 
@@ -170,8 +182,9 @@ repeatable version belongs in `tests/integration/` (M3.6).
 - No pause or resume over IPC/UI yet (M5.2). Recovering from a block means
   restarting with a new `--expect-ip` or running `disarm`. After a `disarm`
   while blocked, the daemon keeps reporting blocked until the next state change.
-- Traffic behaviour and the boot path were checked in network namespaces, not on
-  a host; the boot unit has never been enabled on a real machine.
+- Traffic behaviour and the boot path are covered by the namespace test above,
+  not by a run on a host; the boot unit has never been enabled on a real
+  machine.
 - `ProtectHome=yes` in the unit means a geo database under `/home` will not load
   when the daemon runs as a service. Put it elsewhere (M2.4b's option is free
   form).

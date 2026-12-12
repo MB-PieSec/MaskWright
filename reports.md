@@ -1392,3 +1392,81 @@ go-ahead; I can wire the namespace test into `tests/integration/` next (M3.6).
 **Proposed next task:** M3.6 — repeatable network-namespace integration test
 (the harness used here, committed under `tests/integration/` and gated by
 `MW_ALLOW_INTEGRATION=1`).
+
+---
+
+### M3.6 — Repeatable network-namespace integration test
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+The throwaway scripts I used to verify M3.4 and M3.5 are now one committed test,
+`tests/integration/killswitch.sh`, wired into CTest. It refuses to do anything
+unless `MW_ALLOW_INTEGRATION=1` is set (AGENTS.md §12); without it CTest reports
+the test as skipped, so the normal `./scripts/ci.sh` stays fast and inert. The
+script creates its own network and mount namespace, so it applies a real
+nftables table, its own `/etc/resolv.conf`, its own test CA and a second
+namespace for the DNS/HTTPS server, without touching the host. It then runs five
+scenarios end to end and prints PASS/FAIL per check: boot with no network at
+all, a changed IP with unmarked DNS and HTTPS proven dropped, auto-resume
+through the marked lookup, rules surviving the daemon being killed, `READY=1`
+only after `policy drop` exists, and the systemd-resolved resolver shape. Two
+bugs were found while building it: my peer setup configured `veth1` before the
+main side moved it into the peer namespace, and a dropped UDP packet surfaces as
+`EPERM` from `sendto`, not a timeout. The DNS check now treats both as dropped
+and adds a marked query as a positive control, so it cannot pass just because
+the server is down.
+
+**Files changed**
+- `tests/integration/killswitch.sh` — the test, the gate, all five scenarios
+- `tests/integration/ns_peer.sh` — far side of the veth pair, DNS + HTTPS
+- `tests/integration/dns_server.py`, `https_server.py` — local servers
+- `tests/integration/notify_probe.py` — captures `READY=1` and the table at that moment
+- `tests/CMakeLists.txt` — registers `integration_killswitch`, `SKIP_RETURN_CODE 77`
+- `docs/FIREWALL.md`, `docs/PROGRESS.md`, `reports.md`
+
+**How I verified it**
+- `./scripts/ci.sh` → **19 tests, 18 pass + 1 skipped** (the integration test),
+  ASan/UBSan clean.
+- `MW_ALLOW_INTEGRATION=1 ctest --test-dir build -R integration --output-on-failure`
+  → **1/1 passed in 8.6 s**.
+- Directly as a user: `MW_ALLOW_INTEGRATION=1 bash tests/integration/killswitch.sh`
+  → **21/21 PASS**, exit 0.
+- Without the opt-in, both `bash ...killswitch.sh` and
+  `bash ...killswitch.sh --inside` print the refusal and exit 77.
+- After the runs, no `maskwright` table on the host, no `mw-int.*` temp dirs, no
+  stray daemon or server processes.
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh                                     # 18 pass, integration skipped
+MW_ALLOW_INTEGRATION=1 ctest --test-dir build -R integration --output-on-failure
+```
+That second command is the whole point: it runs a real firewall inside a
+namespace. Nothing outside it changes, and `nft list tables` in your shell
+should not show `maskwright` afterwards.
+
+**Not tested / known gaps**
+- Still no real boot on a host, no VPN, no `systemd-resolved` actually running
+  inside the namespace — scenario E copies its file layout, not its behaviour.
+- Scenario E is skipped (not failed) on a host without systemd-resolved.
+- The test needs `unshare`, `nft`, `python3`, `openssl` and `curl`; if user
+  namespaces or nft are not permitted it exits 77 (skipped), which a CI without
+  those permissions would silently treat as fine.
+- It takes ~9 s on this machine. No timeout is set in CTest, so a wedged run
+  would hang the suite; the script's own waits are bounded.
+- The namespaces do not exercise IPv6 (M4.4) or real DNS leak rules (M4.3).
+
+**Risks / decisions I made**
+- The test is off by default. That keeps `ci.sh` usable without root or
+  namespaces, but it also means the firewall path is not covered unless someone
+  opts in. M13.1 can decide whether a CI job sets the variable.
+- `SKIP_RETURN_CODE 77` is used so a missing-capability host is not a red suite.
+- Helper servers are Python for brevity; nothing in the shipping code depends on
+  them.
+- Scripts live under `tests/integration/` as AGENTS.md already describes; no new
+  directory layout.
+
+**Proposed next task:** M4.1 — the daemon's own local resolver/forwarder (plain
+DNS first), which replaces the marked query client and becomes the single place
+DNS policy is enforced.

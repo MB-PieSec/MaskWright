@@ -83,6 +83,15 @@ add_executable(test_dnsquery test_dnsquery.c)
 target_link_libraries(test_dnsquery PRIVATE mw_common mw_hardening)
 add_test(NAME dnsquery COMMAND test_dnsquery)
 
+# Integration tests change real firewall state, so they only run inside their
+# own network namespace and only with MW_ALLOW_INTEGRATION=1 (AGENTS.md §12).
+# Without the opt-in the script exits 77, which CTest reports as skipped.
+add_test(NAME integration_killswitch
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/killswitch.sh)
+set_tests_properties(integration_killswitch PROPERTIES
+    SKIP_RETURN_CODE 77
+    ENVIRONMENT "MW_BIN_DIR=${CMAKE_BINARY_DIR}")
+
 # libFuzzer harnesses (M1.3/M1.4). Clang-only and opt-in, so plain gcc builds
 # and the normal ctest run stay clean.
 option(MW_BUILD_FUZZER "Build the libFuzzer IPC targets (requires Clang)" OFF)
