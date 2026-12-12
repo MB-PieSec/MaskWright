@@ -1282,7 +1282,7 @@ at boot (systemd ordering, install the blocking ruleset before the network).
 ---
 
 ### M3.5 — Fail-closed at boot, rules survive a crash
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `d69c625`
 
 **What I did**
 The daemon now installs the blocking ruleset at startup, before its first IP
