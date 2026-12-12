@@ -682,7 +682,7 @@ license before I start.
 ---
 
 ### M2.4a — Geo derivation, online backend
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `a56b069`
 
 **What I did**
 Added online geo lookup on top of the public-IP monitor. You give the daemon an
