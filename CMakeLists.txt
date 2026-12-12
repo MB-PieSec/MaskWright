@@ -34,6 +34,10 @@ configure_file(
 
 add_library(mw_common STATIC
     src/common/version.c
+    src/common/err.c
+    src/common/log.c
+    src/common/mem.c
+    src/common/config.c
 )
 target_include_directories(mw_common
     PUBLIC
