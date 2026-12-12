@@ -326,7 +326,7 @@ cd ~/MaskWright
 ---
 
 ### M1.3 — IPC parser unit tests + fuzz target
-**Status:** confirmed · **Commit:** `595a70e`
+**Status:** confirmed · **Commit:** `5a496e5`
 
 **What I did**
 Added a dedicated framing-parser test covering the frame edges, and a
