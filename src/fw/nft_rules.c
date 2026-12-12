@@ -1,8 +1,56 @@
 #include <mw/nft_rules.h>
 #include <mw/branding.h>
 #include <arpa/inet.h>
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+mw_err mw_nft_pin_parse(const char *s, mw_nft_pin *out)
+{
+    const char *host = s;
+    const char *colon;
+    char hostbuf[MW_NFT_ADDR_MAX];
+    struct in_addr a4;
+    struct in6_addr a6;
+    unsigned long port;
+    char *end;
+    size_t host_len;
+
+    if (!s || !out)
+        return MW_ERR_INVALID;
+    if (s[0] == '[') {
+        const char *close = strchr(s, ']');
+
+        if (!close || close[1] != ':')
+            return MW_ERR_INVALID;
+        host = s + 1;
+        host_len = (size_t)(close - host);
+        colon = close + 1;
+    } else {
+        colon = strrchr(s, ':');
+        if (!colon)
+            return MW_ERR_INVALID;
+        host_len = (size_t)(colon - s);
+    }
+    if (host_len == 0 || host_len >= sizeof hostbuf)
+        return MW_ERR_INVALID;
+    memcpy(hostbuf, host, host_len);
+    hostbuf[host_len] = '\0';
+
+    if (inet_pton(AF_INET, hostbuf, &a4) != 1 &&
+        inet_pton(AF_INET6, hostbuf, &a6) != 1)
+        return MW_ERR_INVALID;
+
+    errno = 0;
+    port = strtoul(colon + 1, &end, 10);
+    if (errno != 0 || *end != '\0' || port < 1 || port > 65535)
+        return MW_ERR_INVALID;
+
+    memcpy(out->addr, hostbuf, host_len + 1);
+    out->port = (unsigned)port;
+    return MW_OK;
+}
 
 /* Bounded appender: once anything does not fit, the whole render fails
  * instead of returning a silently truncated ruleset. */

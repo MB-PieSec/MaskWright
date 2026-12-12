@@ -6,7 +6,6 @@
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <mw/nft_rules.h>
-#include <arpa/inet.h>
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
@@ -29,52 +28,6 @@ static void usage(void)
             "       %sctl disarm\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
-}
-
-/* Accepts 1.2.3.4:51820 or [2001:db8::1]:51820. Port 0 and hostnames are
- * rejected: the endpoint must be a literal address to be pinnable. */
-static mw_err parse_pin(const char *s, mw_nft_pin *pin)
-{
-    const char *host = s;
-    const char *colon;
-    char hostbuf[MW_NFT_ADDR_MAX];
-    struct in_addr a4;
-    struct in6_addr a6;
-    unsigned long port;
-    char *end;
-    size_t host_len;
-
-    if (s[0] == '[') {
-        const char *close = strchr(s, ']');
-
-        if (!close || close[1] != ':')
-            return MW_ERR_INVALID;
-        host = s + 1;
-        host_len = (size_t)(close - host);
-        colon = close + 1;
-    } else {
-        colon = strrchr(s, ':');
-        if (!colon)
-            return MW_ERR_INVALID;
-        host_len = (size_t)(colon - s);
-    }
-    if (host_len == 0 || host_len >= sizeof hostbuf)
-        return MW_ERR_INVALID;
-    memcpy(hostbuf, host, host_len);
-    hostbuf[host_len] = '\0';
-
-    if (inet_pton(AF_INET, hostbuf, &a4) != 1 &&
-        inet_pton(AF_INET6, hostbuf, &a6) != 1)
-        return MW_ERR_INVALID;
-
-    errno = 0;
-    port = strtoul(colon + 1, &end, 10);
-    if (errno != 0 || *end != '\0' || port < 1 || port > 65535)
-        return MW_ERR_INVALID;
-
-    memcpy(pin->addr, hostbuf, host_len + 1);
-    pin->port = (unsigned)port;
-    return MW_OK;
 }
 
 static int require_root(void)
@@ -105,7 +58,8 @@ static int parse_fw_args(int argc, char **argv, mw_nft_config *cfg,
                         MW_PRODUCT_SLUG, MW_NFT_MAX_PINS);
                 return 2;
             }
-            if (parse_pin(argv[++i], &cfg->pins[cfg->pin_count]) != MW_OK) {
+            if (mw_nft_pin_parse(argv[++i], &cfg->pins[cfg->pin_count]) !=
+                MW_OK) {
                 fprintf(stderr,
                         "%sctl: bad --pin '%s' (need IP:PORT, IPv6 in"
                         " brackets)\n", MW_PRODUCT_SLUG, argv[i]);
@@ -386,6 +340,8 @@ int main(int argc, char **argv)
     const char *city;
     const char *timezone;
     const char *loc;
+    const char *killswitch;
+    const char *expected_ip;
     const char *error;
     mw_err rc;
     int i;
@@ -503,6 +459,16 @@ int main(int argc, char **argv)
             printf("timezone: %s\n", timezone);
         if (loc && loc[0] != '\0')
             printf("location: %s\n", loc);
+    }
+
+    killswitch = mw_json_str(&obj, "killswitch");
+    expected_ip = mw_json_str(&obj, "expected");
+    if (killswitch && killswitch[0] != '\0') {
+        if (expected_ip && expected_ip[0] != '\0')
+            printf("kill switch: %s (expected %s)\n", killswitch,
+                   expected_ip);
+        else
+            printf("kill switch: %s\n", killswitch);
     }
     return 0;
 }

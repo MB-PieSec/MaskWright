@@ -6,14 +6,17 @@
 
 #include <mw/branding.h>
 #include <mw/eventlog.h>
+#include <mw/fw.h>
 #include <mw/geo.h>
 #include <mw/geodb.h>
 #include <mw/ipcheck.h>
 #include <mw/ipmon.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
+#include <mw/ksctl.h>
 #include <mw/log.h>
 #include <mw/netmon.h>
+#include <mw/nft_rules.h>
 #include <mw/version.h>
 #include <errno.h>
 #include <limits.h>
@@ -34,6 +37,7 @@
 #define MW_INTERVAL_MIN_S    1
 #define MW_INTERVAL_MAX_S    3600
 #define MW_EVENT_DELAY_MS    1000
+#define MW_KS_AUTO_RESUME_MAX 86400u
 
 struct daemon {
     const char *endpoints[MW_MAX_ENDPOINTS];
@@ -47,6 +51,12 @@ struct daemon {
     mw_geodb *geodb;
     mw_geo geo;
     int geo_valid;
+    const char *fw_backend;
+    mw_fw_backend *fw;
+    int ks_enabled;
+    mw_ksctl ksctl;
+    mw_nft_config nft_cfg;
+    unsigned auto_resume;
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -59,15 +69,20 @@ static void usage(void)
             "usage: %s-daemon [--socket PATH] [--log PATH] "
             "[--endpoint URL]... [--interval SECONDS] [--geo-url URL] "
             "[--geo-db PATH]\n"
+            "       %s-daemon --kill-switch --expect-ip IP "
+            "[--pin IP:PORT]... [--allow-lan] [--auto-resume SEC] "
+            "[--fw-backend nft|mock] ...\n"
             "  --endpoint may be repeated (max %d); no endpoint is contacted "
             "by default.\n"
             "  --interval is the fallback poll, %d-%d seconds (default %d); "
             "network events trigger a check after 1s.\n"
             "  --geo-url is an https:// URL containing {ip}; --geo-db is a "
             "MaxMind DB file.\n"
-            "  Use one geo source at most; neither is on by default.\n",
-            MW_PRODUCT_SLUG, MW_MAX_ENDPOINTS, MW_INTERVAL_MIN_S,
-            MW_INTERVAL_MAX_S, MW_CHECK_INTERVAL_MS / 1000);
+            "  Use one geo source at most; neither is on by default.\n"
+            "  The kill switch needs root with the nft backend; it holds "
+            "traffic until the observed IP matches --expect-ip.\n",
+            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_MAX_ENDPOINTS,
+            MW_INTERVAL_MIN_S, MW_INTERVAL_MAX_S, MW_CHECK_INTERVAL_MS / 1000);
 }
 
 static int64_t mono_ms(void)
@@ -128,7 +143,7 @@ static void reply_error(struct daemon *d, mw_ipc_conn *conn, uint64_t id,
 
 static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
-    char buf[768];
+    char buf[1024];
     char loc[MW_GEO_LOC_MAX];
     const mw_geo *geo = d->geo_valid ? &d->geo : NULL;
     size_t used;
@@ -167,6 +182,18 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                      ",\"country\":\"%s\",\"region\":\"%s\",\"city\":\"%s\","
                      "\"timezone\":\"%s\",\"loc\":\"%s\"",
                      geo->country, geo->region, geo->city, geo->timezone, loc);
+        if (n < 0 || (size_t)n >= sizeof buf - used) {
+            log_line(d, MW_LOG_ERROR, "ipc: status reply buffer too small");
+            return;
+        }
+        used += (size_t)n;
+    }
+
+    if (d->ks_enabled) {
+        n = snprintf(buf + used, sizeof buf - used,
+                     ",\"killswitch\":\"%s\",\"expected\":\"%s\"",
+                     mw_ks_state_name(mw_ksctl_state(&d->ksctl)),
+                     mw_ksctl_expected(&d->ksctl)->address);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
             log_line(d, MW_LOG_ERROR, "ipc: status reply buffer too small");
             return;
@@ -318,6 +345,22 @@ static void check_ip(struct daemon *d, const char *reason)
 
     d->state.tunnel = tunnel_present();
     now = time(NULL);
+    if (d->ks_enabled) {
+        mw_ks_result ks = {0};
+        mw_err krc;
+
+        krc = mw_ksctl_observe(&d->ksctl, &ip,
+                               (unsigned long long)(mono_ms() / 1000), &ks);
+        if (ks.changed)
+            log_line(d, ks.to == MW_KS_ARMED_OK ? MW_LOG_INFO : MW_LOG_WARN,
+                     "kill switch: %s -> %s (expected %s, observed %s)",
+                     mw_ks_state_name(ks.from), mw_ks_state_name(ks.to),
+                     mw_ksctl_expected(&d->ksctl)->address, ip.address);
+        if (krc != MW_OK)
+            log_line(d, MW_LOG_ERROR,
+                     "kill switch: cannot update firewall: %s",
+                     mw_strerror(krc));
+    }
     if (mw_ip_state_update(&d->state, &ip,
                            now < 0 ? 0 : (uint64_t)now)) {
         log_line(d, MW_LOG_INFO, "public IP %s (v%d, tunnel %s, %s)",
@@ -331,6 +374,8 @@ static void check_ip(struct daemon *d, const char *reason)
 int main(int argc, char **argv)
 {
     struct daemon d;
+    mw_public_ip expected = {0};
+    int expected_set = 0;
     char default_socket[128];
     char default_log[128];
     const char *socket_path = NULL;
@@ -343,6 +388,7 @@ int main(int argc, char **argv)
 
     memset(&d, 0, sizeof d);
     d.check_interval_ms = MW_CHECK_INTERVAL_MS;
+    d.fw_backend = "nft";
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
@@ -382,6 +428,46 @@ int main(int argc, char **argv)
             d.geo_url = url;
         } else if (strcmp(argv[i], "--geo-db") == 0 && i + 1 < argc) {
             d.geodb_path = argv[++i];
+        } else if (strcmp(argv[i], "--kill-switch") == 0) {
+            d.ks_enabled = 1;
+        } else if (strcmp(argv[i], "--expect-ip") == 0 && i + 1 < argc) {
+            const char *val = argv[++i];
+
+            if (mw_ip_parse(val, strlen(val), &expected) != MW_OK) {
+                fprintf(stderr, "%s-daemon: bad --expect-ip '%s'\n",
+                        MW_PRODUCT_SLUG, val);
+                return EXIT_FAILURE;
+            }
+            expected_set = 1;
+        } else if (strcmp(argv[i], "--pin") == 0 && i + 1 < argc) {
+            if (d.nft_cfg.pin_count == MW_NFT_MAX_PINS ||
+                mw_nft_pin_parse(argv[++i],
+                                 &d.nft_cfg.pins[d.nft_cfg.pin_count]) !=
+                    MW_OK) {
+                fprintf(stderr,
+                        "%s-daemon: --pin needs IP:PORT (max %d, IPv6 in"
+                        " brackets)\n", MW_PRODUCT_SLUG, MW_NFT_MAX_PINS);
+                return EXIT_FAILURE;
+            }
+            d.nft_cfg.pin_count++;
+        } else if (strcmp(argv[i], "--allow-lan") == 0) {
+            d.nft_cfg.allow_lan = 1;
+        } else if (strcmp(argv[i], "--auto-resume") == 0 && i + 1 < argc) {
+            char *end = NULL;
+            long secs;
+
+            errno = 0;
+            secs = strtol(argv[++i], &end, 10);
+            if (errno != 0 || end == argv[i] || *end != '\0' || secs < 0 ||
+                secs > (long)MW_KS_AUTO_RESUME_MAX) {
+                fprintf(stderr,
+                        "%s-daemon: --auto-resume must be 0-%u seconds\n",
+                        MW_PRODUCT_SLUG, MW_KS_AUTO_RESUME_MAX);
+                return EXIT_FAILURE;
+            }
+            d.auto_resume = (unsigned)secs;
+        } else if (strcmp(argv[i], "--fw-backend") == 0 && i + 1 < argc) {
+            d.fw_backend = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 ||
                    strcmp(argv[i], "--help") == 0) {
             usage();
@@ -390,6 +476,19 @@ int main(int argc, char **argv)
             usage();
             return EXIT_FAILURE;
         }
+    }
+
+    if (d.ks_enabled && !expected_set) {
+        fprintf(stderr, "%s-daemon: --kill-switch needs --expect-ip\n",
+                MW_PRODUCT_SLUG);
+        return EXIT_FAILURE;
+    }
+    if (!d.ks_enabled && (expected_set || d.nft_cfg.pin_count > 0 ||
+                          d.nft_cfg.allow_lan || d.auto_resume != 0)) {
+        fprintf(stderr,
+                "%s-daemon: --expect-ip, --pin, --allow-lan and"
+                " --auto-resume need --kill-switch\n", MW_PRODUCT_SLUG);
+        return EXIT_FAILURE;
     }
 
     if (d.geo_url && d.geodb_path) {
@@ -401,6 +500,34 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s-daemon: cannot open geo database %s\n",
                 MW_PRODUCT_SLUG, d.geodb_path);
         return EXIT_FAILURE;
+    }
+
+    if (d.ks_enabled) {
+        mw_err fw_rc = mw_fw_open(d.fw_backend, &d.fw);
+
+        if (fw_rc != MW_OK) {
+            fprintf(stderr, "%s-daemon: unknown firewall backend '%s'\n",
+                    MW_PRODUCT_SLUG, d.fw_backend);
+            mw_geodb_close(d.geodb);
+            return EXIT_FAILURE;
+        }
+        if (strcmp(d.fw_backend, "nft") == 0 && geteuid() != 0) {
+            fprintf(stderr,
+                    "%s-daemon: the nft kill switch needs root (use"
+                    " --fw-backend mock for a dry run)\n", MW_PRODUCT_SLUG);
+            mw_fw_close(d.fw);
+            mw_geodb_close(d.geodb);
+            return EXIT_FAILURE;
+        }
+        fw_rc = mw_ksctl_init(&d.ksctl, d.fw, &d.nft_cfg, &expected,
+                              d.auto_resume);
+        if (fw_rc != MW_OK) {
+            fprintf(stderr, "%s-daemon: cannot set up the kill switch: %s\n",
+                    MW_PRODUCT_SLUG, mw_strerror(fw_rc));
+            mw_fw_close(d.fw);
+            mw_geodb_close(d.geodb);
+            return EXIT_FAILURE;
+        }
     }
 
     if (!socket_path) {
@@ -459,6 +586,12 @@ int main(int argc, char **argv)
              d.endpoint_count, d.endpoint_count ? "on" : "off",
              (long long)d.check_interval_ms,
              d.geodb_path ? "offline" : d.geo_url ? "online" : "off");
+    if (d.ks_enabled)
+        log_line(&d, MW_LOG_INFO,
+                 "kill switch on (backend %s, expected %s, pins %zu, lan %s,"
+                 " auto-resume %us)",
+                 d.fw_backend, expected.address, d.nft_cfg.pin_count,
+                 d.nft_cfg.allow_lan ? "allowed" : "blocked", d.auto_resume);
 
     if (d.endpoint_count > 0) {
         check_ip(&d, "startup");
@@ -561,6 +694,14 @@ int main(int argc, char **argv)
         mw_netmon_close(d.netmon);
     mw_ipc_server_close(d.server);
     mw_geodb_close(d.geodb);
+    if (d.ks_enabled) {
+        /* Leaving blocking rules is the fail-closed choice; disarm is local. */
+        if (mw_ksctl_applied(&d.ksctl))
+            log_line(&d, MW_LOG_WARN,
+                     "kill switch: blocked rules left in place; run"
+                     " '%sctl disarm'", MW_PRODUCT_SLUG);
+        mw_fw_close(d.fw);
+    }
     close(signal_fd);
     log_line(&d, MW_LOG_INFO, "stopped");
     mw_eventlog_close(d.events);

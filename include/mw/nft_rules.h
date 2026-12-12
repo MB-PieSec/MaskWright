@@ -22,6 +22,11 @@ typedef struct mw_nft_config {
     mw_nft_pin pins[MW_NFT_MAX_PINS];
 } mw_nft_config;
 
+/* Parses "1.2.3.4:51820" or "[2001:db8::1]:51820" into a pin. Hostnames and
+ * port 0 are rejected: the kill-switch exception must be a literal address,
+ * or resolving it would need the network the kill switch is controlling. */
+mw_err mw_nft_pin_parse(const char *text, mw_nft_pin *out);
+
 /* Renders the "blocked" ruleset: drop all output except loopback, the pinned
  * endpoints, and (optionally) LAN ranges. The text replaces the product's
  * table as a whole. MW_ERR_INVALID for bad arguments/pins, MW_ERR_RANGE when

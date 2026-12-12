@@ -1,0 +1,43 @@
+#ifndef MW_KSCTL_H
+#define MW_KSCTL_H
+
+#include <mw/err.h>
+#include <mw/fw.h>
+#include <mw/ipcheck.h>
+#include <mw/killswitch.h>
+#include <mw/nft_rules.h>
+
+/* Glue between the kill-switch state machine (M3.3) and a firewall backend
+ * (M3.1/M3.2). It turns each observed public IP into one event, keeps the
+ * backend in step with the resulting state, and never touches the network
+ * itself. The expected IP is explicit: nothing is adopted silently. */
+typedef struct mw_ksctl {
+    mw_ks ks;
+    mw_fw_backend *fw; /* not owned */
+    mw_nft_config cfg;
+    mw_public_ip expected;
+    int applied;       /* 1 while our blocking ruleset is applied */
+    int rules_current; /* 0 when rules left by an earlier run are unknown */
+} mw_ksctl;
+
+/* fw stays owned by the caller. auto_resume_secs = 0 disables auto-resume. */
+mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
+                     const mw_public_ip *expected, unsigned auto_resume_secs);
+
+/* Feeds one observation. The first observation also arms the machine when it
+ * is still in INIT. Applies or clears the blocking ruleset as needed; on a
+ * backend error the state still reflects reality and the next observation
+ * retries. out is always filled. */
+mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
+                        unsigned long long now, mw_ks_result *out);
+
+mw_ks_state mw_ksctl_state(const mw_ksctl *c);
+
+/* 1 while the blocking ruleset is applied (the daemon must not silently
+ * remove it on shutdown). */
+int mw_ksctl_applied(const mw_ksctl *c);
+
+/* Never NULL. */
+const mw_public_ip *mw_ksctl_expected(const mw_ksctl *c);
+
+#endif /* MW_KSCTL_H */

@@ -1,7 +1,7 @@
 # Firewall (nftables)
 
-Status: the backend and the manual commands exist. The daemon does not use them
-yet (M3.4) and nothing is installed at boot (M3.5).
+Status: the backend, the manual commands, and the daemon's kill switch exist.
+Nothing is installed at boot yet (M3.5).
 
 ## What it touches
 
@@ -65,6 +65,32 @@ removes the rules.
 `maskwrightctl disarm` never talks to the daemon, so it works when the daemon is
 dead or was never started. It is the emergency recovery command.
 
+## Kill switch in the daemon (M3.4)
+
+With `--kill-switch` the daemon owns the table. It needs an explicit
+`--expect-ip` (nothing is adopted silently) and, with the nft backend, root:
+
+```
+maskwright-daemon --kill-switch --expect-ip 203.0.113.9 \
+    --pin 203.0.113.9:51820 [--allow-lan] [--auto-resume SEC] \
+    [--fw-backend nft|mock] ...
+```
+
+- At startup no rules are applied; the first successful IP check decides. If the
+  observed IP matches, the daemon stays armed and our table stays empty. If it
+  differs, the blocking ruleset is applied at once.
+- While armed nothing is filtered. A later mismatch applies the ruleset in one
+  transaction; when the expected IP returns within `--auto-resume` seconds (or
+  after a restart with a new `--expect-ip`), it is removed again.
+- A failed IP check is logged but does **not** block: it cannot be told apart
+  from a broken endpoint, and there is no UI to resume yet (M5.2).
+- On a clean exit while blocked the rules are **left in place** (fail closed).
+  `maskwrightctl disarm` is the local recovery command.
+- `maskwrightctl status` reports the state (`init`, `armed-ok`,
+  `blocked-ip-changed`, ...) and the expected IP.
+- `--fw-backend mock` runs the same logic without touching the host. It is for
+  development and the tests only.
+
 ## Testing policy
 
 Never test firewall changes on the host without the revert timer. Prefer a
@@ -81,11 +107,17 @@ systemd unit (M3.5) must pin a `PATH` that includes `/usr/sbin`.
 
 ## Known limits
 
-- No daemon integration and no boot persistence yet: a reboot clears the table,
-  and the daemon cannot arm it (M3.4, M3.5).
+- No boot persistence yet: a reboot clears the table and nothing reinstalls it
+  (M3.5).
 - `fw status` reads `nft list table`'s exit status. If nft fails for another
   reason it reads as "not armed"; this will be tightened with persistence.
 - Pins are limited to four, and the protocol is not selectable (tcp and udp are
   both allowed on the pinned port).
+- A failed IP check does not block. `BLOCKED_NO_CONNECTION` exists in the state
+  machine but is not wired to a reliable link-down signal.
+- No pause or resume over IPC/UI yet (M5.2). Recovering from a block means
+  restarting with a new `--expect-ip` or running `disarm`.
+- Between daemon start and the first successful IP check, traffic is not
+  filtered. Fail-closed at boot is M3.5.
 - Traffic behaviour was checked in a two-namespace test, not on a host; the
   repeatable version is M3.6.

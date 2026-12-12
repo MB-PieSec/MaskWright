@@ -1174,3 +1174,107 @@ compare the observed IP with the expected one, feed events, apply the blocked
 or armed ruleset through the M3.2 backend, and log every transition. This is
 the first task that makes the daemon change the firewall, so it needs explicit
 approval for the blocked ruleset and a host-test plan.
+
+---
+
+### M3.4 — IP monitor wired to the kill switch; VPN endpoint pinning
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+The daemon can now own the kill switch. With `--kill-switch --expect-ip IP`,
+every successful public-IP check becomes an event for the M3.3 state machine: a
+match keeps it armed with an empty table, a different address applies the
+blocking ruleset immediately, and the expected IP returning within
+`--auto-resume` clears it again. `--pin IP:PORT` (repeatable, max four) and
+`--allow-lan` feed the same ruleset generator as the CLI; pins must be literal
+addresses, so the exception never needs DNS. The glue lives in a small
+`mw_ksctl` module with a mock-backend unit test, and `maskwrightctl status`
+reports `kill switch: <state> (expected <ip>)`. A failed IP check is logged but
+does not block, because a broken endpoint is not the same as a lost connection.
+A clean exit while blocked leaves the rules in place, so `disarm` stays the
+recovery path. On startup the daemon takes over rules left by an earlier run:
+it keeps them while blocked, clears them as soon as the expected IP is seen,
+and re-applies from the current config first so changed pins cannot be ignored.
+Nothing was applied to the host.
+
+**Files changed**
+- `include/mw/ksctl.h`, `src/core/ksctl.c` — expected IP to event to firewall sync
+- `src/daemon/main.c` — kill-switch options, status fields, transition logging,
+  exit policy
+- `include/mw/nft_rules.h`, `src/fw/nft_rules.c` — shared `mw_nft_pin_parse`
+  moved out of the CLI
+- `src/cli/main.c` — use the shared parser, print the kill-switch state
+- `tests/test_ksctl.c` — controller tests; `tests/test_nft_rules.c` — pin parser
+  edges
+- `CMakeLists.txt`, `tests/CMakeLists.txt`
+- `docs/FIREWALL.md`, `docs/PROGRESS.md`
+
+**How I verified it**
+- `./scripts/ci.sh` → **17/17 passed** (new `ksctl`; ASan/UBSan clean)
+- Controller tests: init contract; `INIT` stays unarmed; the first match arms
+  with no rules; a mismatch applies once and does not churn; auto-resume off,
+  inclusive at the window, one second past; an unrenderable ruleset leaves the
+  state blocked but does not claim the firewall changed; rules from an earlier
+  run are kept while blocked and cleared on a match; bad pointers and oversized
+  pin counts rejected
+- Pin parser: IPv4, bracketed IPv6, hostname, port 0/65536/empty, missing
+  colon, trailing junk, NULL
+- Full daemon in `unshare -rmn` with a local HTTPS endpoint and the **real nft
+  backend** (test CA bind-mounted inside the namespace only): **15/15** —
+  initial `armed-ok` with no table; mismatch → `blocked-ip-changed` and the
+  table has `policy drop` plus the pin; expected IP back → auto-resume and the
+  table is gone; block again, stop the daemon → rules stay; restart with the
+  now-current IP → armed and the stale table is cleared; second mismatch blocks
+  again; `disarm` removes it
+- Argument checks (uid 1000): missing `--expect-ip`, options without
+  `--kill-switch`, bad IP/pin/auto-resume, unknown backend and nft without root
+  all exit 1 with a clear message
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+
+# No root, no system change: the mock backend exercises the real IP monitor.
+./build/maskwright-daemon --kill-switch --expect-ip 203.0.113.9 \
+  --fw-backend mock --endpoint https://<your-endpoint>/ip \
+  --socket /tmp/mw-ks.sock --log /tmp/mw-ks.log
+./build/maskwrightctl --socket /tmp/mw-ks.sock status
+```
+The namespace run needs a local HTTPS server and a CA bundle; tell me if you
+want the script added to `tests/integration/` (that is M3.6). On the host, only
+with the timer and your approval: start the daemon with `--fw-backend nft`,
+then `sudo ./build/maskwrightctl disarm`.
+
+**Not tested / known gaps**
+- Not applied to the host; no boot persistence (M3.5) and no repeatable
+  integration test in the repo (M3.6).
+- Traffic-level blocking from the daemon was not re-run; M3.2b tested the
+  ruleset's traffic effect, and this task verified the table contents and state
+  transitions.
+- A failed IP check does not feed `BLOCKED_NO_CONNECTION`; there is no reliable
+  link-down signal yet.
+- No pause/resume over IPC or UI (M5.2). Recovery is a restart with a new
+  `--expect-ip` or `disarm`.
+- If you `disarm` while the daemon is blocked, it keeps reporting blocked and
+  will not re-apply until a state change. That is deliberate for the emergency
+  path, but the status is then stale.
+- The kill switch arms on the first successful check; traffic is unfiltered
+  between daemon start and that check (M3.5 owns boot ordering).
+- A clean exit or crash leaves blocked rules; a reboot clears them.
+
+**Risks / decisions I made**
+- `--expect-ip` is required; nothing is inferred from the first observation.
+- `--fw-backend mock` exists for development and tests and never touches the
+  system.
+- A failed check is not a block; otherwise an endpoint outage would strand the
+  user with no UI to resume yet.
+- A restart keeps stale blocked rules instead of clearing them blindly, then
+  replaces them with the current config on the next block or clears them on a
+  match. This keeps a restart fail-closed without trusting old pins.
+- Exiting while blocked leaves the rules; `disarm` is local and always works.
+- `mw_nft_pin_parse` moved to the shared rules module so the CLI and the daemon
+  cannot drift.
+
+**Proposed next task:** M3.5 — persistence across daemon crash and fail-closed
+at boot (systemd ordering, install the blocking ruleset before the network).

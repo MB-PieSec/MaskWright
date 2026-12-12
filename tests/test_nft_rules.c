@@ -69,5 +69,31 @@ int main(void)
     cfg.allow_lan = 0;
     MW_CHECK(mw_nft_ruleset(&cfg, out, 16) == MW_ERR_RANGE);
 
+    /* Pin parsing: only literal addresses with a real port. */
+    {
+        mw_nft_pin pin;
+
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9:51820", &pin) == MW_OK);
+        MW_CHECK_STR(pin.addr, "203.0.113.9");
+        MW_CHECK(pin.port == 51820);
+        MW_CHECK(mw_nft_pin_parse("[2001:db8::1]:443", &pin) == MW_OK);
+        MW_CHECK_STR(pin.addr, "2001:db8::1");
+        MW_CHECK(pin.port == 443);
+
+        MW_CHECK(mw_nft_pin_parse("vpn.example.com:51820", &pin) ==
+                 MW_ERR_INVALID);
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9:0", &pin) == MW_ERR_INVALID);
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9:65536", &pin) ==
+                 MW_ERR_INVALID);
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9:", &pin) == MW_ERR_INVALID);
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9", &pin) == MW_ERR_INVALID);
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9:51820x", &pin) ==
+                 MW_ERR_INVALID);
+        MW_CHECK(mw_nft_pin_parse("[2001:db8::1]", &pin) == MW_ERR_INVALID);
+        MW_CHECK(mw_nft_pin_parse(NULL, &pin) == MW_ERR_INVALID);
+        MW_CHECK(mw_nft_pin_parse("203.0.113.9:51820", NULL) ==
+                 MW_ERR_INVALID);
+    }
+
     return mw_test_failures ? 1 : 0;
 }
