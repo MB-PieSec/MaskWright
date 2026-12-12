@@ -588,7 +588,7 @@ event log.
 ---
 
 ### M2.3 — IP state, change detection, IPC events, event log
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `0995789`
 
 **What I did**
 The daemon now knows the current public IP. It checks at startup, every 5s
