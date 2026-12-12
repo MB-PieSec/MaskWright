@@ -322,3 +322,61 @@ cd ~/MaskWright
 - Linux-only `SOCK_CLOEXEC`, `accept4`, `SO_PEERCRED`, `MSG_NOSIGNAL`; Windows M12.3.
 
 **Proposed next task:** M1.3 (needs D5: libFuzzer vs AFL).
+
+---
+
+### M1.3 — IPC parser unit tests + fuzz target
+**Status:** confirmed · **Commit:** `595a70e`
+
+**What I did**
+Added a dedicated framing-parser test covering the frame edges, and a
+libFuzzer harness (D5 = libFuzzer) that feeds arbitrary bytes through a real
+Unix socket from a client, exactly like a hostile client would. Made the fuzz
+build opt-in (`MW_BUILD_FUZZER`, Clang-only) so normal gcc builds and `ctest`
+are unaffected, and added `scripts/fuzz.sh` plus a small seed corpus. The
+parser library sources are compiled with fuzz coverage (not just the harness),
+so libFuzzer actually sees which parser branches it reaches. Fuzz output goes
+to `build-fuzz/corpus/`, keeping the tracked seed dir clean.
+
+**Files changed**
+- `tests/test_ipc_frames.c` — framing edge cases through a real socket
+- `tests/fuzz_ipc_recv.c` — libFuzzer harness (non-blocking writer, socket cleanup)
+- `tests/fuzz/corpus/` — `valid-frame`, `bad-version`, `oversize` seeds
+- `tests/CMakeLists.txt` — `ipc_frames` test; `MW_BUILD_FUZZER` target
+- `scripts/fuzz.sh` — Clang fuzz build + run, output corpus in `build-fuzz/`
+- `.gitignore` — `/build-fuzz/`
+- `docs/PROGRESS.md` — M1.3 status; D5 recorded as libFuzzer
+
+**How I verified it**
+- `./scripts/ci.sh` → `1/4 config`, `2/4 mem`, `3/4 ipc`, `4/4 ipc_frames`
+  all Passed; 100% (4 tests)
+- `./scripts/fuzz.sh -max_total_time=60` with clang 18.1.3 →
+  `Done 1587102 runs in 61 second(s)`, cov: 126, ft: 136, no crash, no
+  sanitizer report
+- Re-ran 10s after redirecting the output corpus → generated units land in
+  `build-fuzz/corpus`, tracked seeds unchanged, no leftover `/tmp` sockets
+- Harness pre-check under gcc + ASan/UBSan with a throwaway driver:
+  3 seeds + 2000 random inputs → `harness self-check OK`
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+./scripts/fuzz.sh -max_total_time=60
+```
+
+**Not tested / known gaps**
+- Only the framing parser is fuzzed (per the chosen scope); there is still no
+  JSON body parser to fuzz (first needed at M1.4).
+- `recv` remains blocking with no timeout for real clients; M1.4 wires timeouts.
+- Fuzzing was run interactively for ~60s, not as a long CI job (M13.1).
+- Fuzz corpus is not shared/accumulated across runs beyond `build-fuzz/`.
+
+**Risks / decisions I made**
+- D5 = libFuzzer with Clang; gcc builds never build the fuzz target.
+- Fuzz target compiles `ipc_linux.c` + `mem.c` directly so coverage includes
+  parser code; if those source lists change, the fuzz target must be updated.
+- Harness uses a per-process `/tmp` socket and unlinks it via `atexit`.
+- Non-blocking client writes avoid a single-process deadlock on large inputs.
+
+**Proposed next task:** M1.4 — `maskwrightctl status` talking to the daemon.

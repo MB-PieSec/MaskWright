@@ -13,7 +13,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M0.4 | Test harness + CI-style script (ctest, ASan/UBSan debug preset) | confirmed |
 | M1.1 | Daemon skeleton, main loop, signal handling, systemd unit (not enabled yet) | confirmed |
 | M1.2 | IPC server/client library (Unix socket, SO_PEERCRED, framing, versioning) | confirmed |
-| M1.3 | IPC parser unit tests + fuzz target | pending |
+| M1.3 | IPC parser unit tests + fuzz target | confirmed |
 | M1.4 | maskwrightctl status talking to the daemon | pending |
 | M2.1 | Interface enumeration + tunnel/physical classification + netlink events | pending |
 | M2.2 | Public IP querying (configurable endpoints, HTTPS, timeouts) | pending |
@@ -76,5 +76,5 @@ These are owner decisions; the agent must not guess them (AGENTS.md §15).
 | D2 | CUI release tag to pin — decided: v1.5.0 | M0.2 |
 | D3 | History key storage (passphrase only vs OS keyring) | M7.1 |
 | D4 | Preferred IP-check endpoints / own server | M2.2 |
-| D5 | Fuzzing tool (libFuzzer vs AFL) | M1.3 |
+| D5 | Fuzzing tool (libFuzzer vs AFL) — decided: libFuzzer (Clang) | M1.3 |
 | D6 | Final product name | M13.3 |
