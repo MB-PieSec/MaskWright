@@ -9,7 +9,9 @@ mw_err mw_fw_open(const char *name, mw_fw_backend **out)
     *out = NULL;
     if (strcmp(name, "mock") == 0)
         return mw_fw_mock_create(out);
-    /* nft (M3.2) and wfp (M12.2) are added here when they exist. */
+    if (strcmp(name, "nft") == 0)
+        return mw_fw_nft_create(out);
+    /* wfp (M12.2) is added here when it exists. */
     return MW_ERR_INVALID;
 }
 

@@ -2,14 +2,19 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <mw/branding.h>
+#include <mw/fw.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <mw/nft_rules.h>
 #include <arpa/inet.h>
 #include <errno.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define MW_CTL_ID 1u
 
@@ -17,7 +22,12 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: %sctl [--socket PATH] status\n"
-            "       %sctl fw dry-run [--pin IP:PORT]... [--allow-lan]\n",
+            "       %sctl fw dry-run [--pin IP:PORT]... [--allow-lan]\n"
+            "       %sctl fw apply --dev-revert-after SEC"
+            " [--pin IP:PORT]... [--allow-lan]\n"
+            "       %sctl fw status\n"
+            "       %sctl disarm\n",
+            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
 }
 
@@ -67,42 +77,164 @@ static mw_err parse_pin(const char *s, mw_nft_pin *pin)
     return MW_OK;
 }
 
-/* Local, read-only preview. Never opens a socket and never runs nft. */
-static int fw_cmd(int argc, char **argv)
+static int require_root(void)
 {
-    mw_nft_config cfg;
-    char rules[4096];
-    mw_err rc;
+    if (geteuid() != 0) {
+        fprintf(stderr, "%sctl: firewall commands need root (try sudo)\n",
+                MW_PRODUCT_SLUG);
+        return 1;
+    }
+    return 0;
+}
+
+/* Shared parsing for the fw subcommands. --dev-revert-after is accepted only
+ * where allow_timer is set, so a dry-run can never carry an apply option. */
+static int parse_fw_args(int argc, char **argv, mw_nft_config *cfg,
+                         int allow_timer, long *timer)
+{
     int i;
 
-    if (argc < 1 || strcmp(argv[0], "dry-run") != 0) {
-        usage();
-        return 2;
-    }
-
-    memset(&cfg, 0, sizeof cfg);
-    for (i = 1; i < argc; i++) {
+    memset(cfg, 0, sizeof *cfg);
+    *timer = 0;
+    for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--allow-lan") == 0) {
-            cfg.allow_lan = 1;
+            cfg->allow_lan = 1;
         } else if (strcmp(argv[i], "--pin") == 0) {
-            if (i + 1 >= argc || cfg.pin_count == MW_NFT_MAX_PINS) {
+            if (i + 1 >= argc || cfg->pin_count == MW_NFT_MAX_PINS) {
                 fprintf(stderr, "%sctl: --pin needs IP:PORT (max %d)\n",
                         MW_PRODUCT_SLUG, MW_NFT_MAX_PINS);
                 return 2;
             }
-            if (parse_pin(argv[++i], &cfg.pins[cfg.pin_count]) != MW_OK) {
+            if (parse_pin(argv[++i], &cfg->pins[cfg->pin_count]) != MW_OK) {
                 fprintf(stderr,
                         "%sctl: bad --pin '%s' (need IP:PORT, IPv6 in"
                         " brackets)\n", MW_PRODUCT_SLUG, argv[i]);
                 return 2;
             }
-            cfg.pin_count++;
+            cfg->pin_count++;
+        } else if (allow_timer &&
+                   (strcmp(argv[i], "--dev-revert-after") == 0 ||
+                    strncmp(argv[i], "--dev-revert-after=", 19) == 0)) {
+            const char *val;
+            long secs;
+            char *end;
+
+            if (strncmp(argv[i], "--dev-revert-after=", 19) == 0) {
+                val = argv[i] + 19;
+            } else {
+                if (i + 1 >= argc) {
+                    usage();
+                    return 2;
+                }
+                val = argv[++i];
+            }
+            errno = 0;
+            secs = strtol(val, &end, 10);
+            if (errno != 0 || *end != '\0' || secs < 1 || secs > 3600) {
+                fprintf(stderr,
+                        "%sctl: --dev-revert-after needs 1..3600 seconds\n",
+                        MW_PRODUCT_SLUG);
+                return 2;
+            }
+            *timer = secs;
         } else {
             usage();
             return 2;
         }
     }
+    return 0;
+}
 
+/* The revert timer is a detached child: if this process is killed, the child
+ * still removes the rules. Typing "keep" is the only way to retain them. */
+static int run_revert_timer(mw_fw_backend *fw, long seconds)
+{
+    pid_t reverter;
+    int status;
+    int failed = 0;
+
+    reverter = fork();
+    if (reverter < 0) {
+        /* Never leave rules behind because the safety timer failed to start. */
+        fprintf(stderr, "%sctl: cannot start revert timer: %s\n",
+                MW_PRODUCT_SLUG, strerror(errno));
+        (void)mw_fw_clear(fw);
+        fprintf(stderr, "%sctl: rules removed again\n", MW_PRODUCT_SLUG);
+        mw_fw_close(fw);
+        return 1;
+    }
+    if (reverter == 0) {
+        setsid();
+        signal(SIGINT, SIG_IGN);
+        signal(SIGTERM, SIG_IGN);
+        signal(SIGHUP, SIG_IGN);
+        sleep((unsigned)seconds);
+        (void)mw_fw_clear(fw);
+        _exit(0);
+    }
+
+    fprintf(stderr,
+            "%sctl: rules applied; removed in %lds unless you type 'keep'\n",
+            MW_PRODUCT_SLUG, seconds);
+
+    if (isatty(STDIN_FILENO)) {
+        long left = seconds * 1000;
+        struct pollfd p;
+
+        p.fd = STDIN_FILENO;
+        p.events = POLLIN;
+        p.revents = 0;
+        while (left > 0) {
+            char line[32];
+            ssize_t n;
+            int timeout = left > 1000 ? 1000 : (int)left;
+            int r = poll(&p, 1, timeout);
+
+            if (r > 0) {
+                n = read(STDIN_FILENO, line, sizeof line - 1);
+                if (n > 0) {
+                    line[n] = '\0';
+                    if (strcmp(line, "keep\n") == 0 ||
+                        strcmp(line, "keep") == 0) {
+                        kill(reverter, SIGKILL);
+                        waitpid(reverter, &status, 0);
+                        fprintf(stderr,
+                                "%sctl: kept; remove with '%sctl disarm'\n",
+                                MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
+                        mw_fw_close(fw);
+                        return 0;
+                    }
+                } else if (n == 0) {
+                    break;
+                }
+            } else if (r < 0 && errno != EINTR) {
+                failed = 1;
+                break;
+            }
+            left -= timeout;
+        }
+    }
+
+    waitpid(reverter, &status, 0);
+    if (failed)
+        fprintf(stderr, "%sctl: wait failed; the timer still removes them\n",
+                MW_PRODUCT_SLUG);
+    else
+        fprintf(stderr, "%sctl: timer expired, rules removed\n",
+                MW_PRODUCT_SLUG);
+    mw_fw_close(fw);
+    return 0;
+}
+
+static int fw_dry_run_cmd(int argc, char **argv)
+{
+    mw_nft_config cfg;
+    char rules[4096];
+    long timer;
+    mw_err rc;
+
+    if (parse_fw_args(argc, argv, &cfg, 0, &timer) != 0)
+        return 2;
     rc = mw_nft_ruleset(&cfg, rules, sizeof rules);
     if (rc != MW_OK) {
         fprintf(stderr, "%sctl: cannot render ruleset: %s\n", MW_PRODUCT_SLUG,
@@ -110,6 +242,123 @@ static int fw_cmd(int argc, char **argv)
         return 2;
     }
     fputs(rules, stdout);
+    return 0;
+}
+
+static int fw_apply_cmd(int argc, char **argv)
+{
+    mw_nft_config cfg;
+    char rules[4096];
+    mw_fw_backend *fw = NULL;
+    long timer = 0;
+    mw_err rc;
+
+    if (require_root())
+        return 1;
+    if (parse_fw_args(argc, argv, &cfg, 1, &timer) != 0)
+        return 2;
+    if (timer == 0) {
+        fprintf(stderr,
+                "%sctl: fw apply needs --dev-revert-after=<seconds>\n",
+                MW_PRODUCT_SLUG);
+        return 2;
+    }
+    rc = mw_nft_ruleset(&cfg, rules, sizeof rules);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%sctl: cannot render ruleset: %s\n", MW_PRODUCT_SLUG,
+                mw_strerror(rc));
+        return 2;
+    }
+    rc = mw_fw_open("nft", &fw);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%sctl: cannot open nft backend: %s\n", MW_PRODUCT_SLUG,
+                mw_strerror(rc));
+        return 1;
+    }
+    rc = mw_fw_apply(fw, rules);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%sctl: cannot apply rules: %s\n", MW_PRODUCT_SLUG,
+                mw_strerror(rc));
+        mw_fw_close(fw);
+        return 1;
+    }
+    return run_revert_timer(fw, timer);
+}
+
+static int fw_status_cmd(int argc, char **argv)
+{
+    mw_fw_backend *fw = NULL;
+    mw_err rc;
+    int armed = 0;
+
+    (void)argv;
+    if (argc != 0) {
+        usage();
+        return 2;
+    }
+    if (require_root())
+        return 1;
+    rc = mw_fw_open("nft", &fw);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%sctl: cannot open nft backend: %s\n", MW_PRODUCT_SLUG,
+                mw_strerror(rc));
+        return 1;
+    }
+    rc = mw_fw_is_armed(fw, &armed);
+    mw_fw_close(fw);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%sctl: cannot read firewall state: %s\n",
+                MW_PRODUCT_SLUG, mw_strerror(rc));
+        return 1;
+    }
+    printf("armed: %s\n", armed ? "yes" : "no");
+    return 0;
+}
+
+static int fw_cmd(int argc, char **argv)
+{
+    if (argc < 1) {
+        usage();
+        return 2;
+    }
+    if (strcmp(argv[0], "dry-run") == 0)
+        return fw_dry_run_cmd(argc - 1, argv + 1);
+    if (strcmp(argv[0], "apply") == 0)
+        return fw_apply_cmd(argc - 1, argv + 1);
+    if (strcmp(argv[0], "status") == 0)
+        return fw_status_cmd(argc - 1, argv + 1);
+    usage();
+    return 2;
+}
+
+/* Emergency local path: never talks to the daemon, so it works when the
+ * daemon is dead or was never started. */
+static int disarm_cmd(int argc, char **argv)
+{
+    mw_fw_backend *fw = NULL;
+    mw_err rc;
+
+    (void)argv;
+    if (argc != 0) {
+        usage();
+        return 2;
+    }
+    if (require_root())
+        return 1;
+    rc = mw_fw_open("nft", &fw);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%sctl: cannot open nft backend: %s\n", MW_PRODUCT_SLUG,
+                mw_strerror(rc));
+        return 1;
+    }
+    rc = mw_fw_clear(fw);
+    mw_fw_close(fw);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%sctl: cannot remove rules: %s\n", MW_PRODUCT_SLUG,
+                mw_strerror(rc));
+        return 1;
+    }
+    printf("disarmed\n");
     return 0;
 }
 
@@ -143,6 +392,8 @@ int main(int argc, char **argv)
 
     if (argc >= 2 && strcmp(argv[1], "fw") == 0)
         return fw_cmd(argc - 2, argv + 2);
+    if (argc >= 2 && strcmp(argv[1], "disarm") == 0)
+        return disarm_cmd(argc - 2, argv + 2);
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--socket") == 0) {

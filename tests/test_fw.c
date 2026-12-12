@@ -10,7 +10,7 @@ int main(void)
     /* Factory contract. */
     MW_CHECK(mw_fw_open(NULL, &fw) == MW_ERR_INVALID);
     MW_CHECK(mw_fw_open("mock", NULL) == MW_ERR_INVALID);
-    MW_CHECK(mw_fw_open("nft", &fw) == MW_ERR_INVALID);
+    MW_CHECK(mw_fw_open("wfp", &fw) == MW_ERR_INVALID);
     MW_CHECK(fw == NULL);
     MW_CHECK(mw_fw_name(NULL) == NULL);
     MW_CHECK(mw_fw_apply(NULL, "x") == MW_ERR_INVALID);

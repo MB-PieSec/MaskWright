@@ -22,7 +22,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M2.4b | Geo derivation — offline backend (GeoLite2, user-supplied) | confirmed |
 | M3.1 | Firewall backend interface + mock backend | confirmed |
 | M3.2a | nftables ruleset generator + `maskwrightctl fw dry-run` (no apply) | confirmed |
-| M3.2b | nftables backend: atomic apply, `--dev-revert-after`, `disarm` | pending |
+| M3.2b | nftables backend: atomic apply, `--dev-revert-after`, `disarm` | awaiting-confirmation |
 | M3.3 | Kill switch state machine + unit tests | pending |
 | M3.4 | Wire IP monitor to kill switch; VPN endpoint pinning | pending |
 | M3.5 | Persistence across daemon crash + fail-closed at boot (systemd ordering) | pending |

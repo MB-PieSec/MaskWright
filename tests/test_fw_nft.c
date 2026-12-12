@@ -1,0 +1,154 @@
+/* Exercises the nft backend without root or a real nft: PATH points at a fake
+ * script that records argv and the ruleset file it was given. */
+#define _POSIX_C_SOURCE 200809L
+
+#include "mw_test.h"
+#include <mw/branding.h>
+#include <mw/fw.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#ifndef MW_TEST_TMP_DIR
+#error "MW_TEST_TMP_DIR must be defined by CMake"
+#endif
+
+#define BIN_DIR MW_TEST_TMP_DIR "/test_fw_nft_bin"
+#define EMPTY_DIR MW_TEST_TMP_DIR "/test_fw_nft_empty"
+#define LOG_PATH MW_TEST_TMP_DIR "/test_fw_nft.log"
+
+static const char fake_nft[] =
+    "#!/bin/sh\n"
+    "{\n"
+    "  printf 'ARG %s\\n' \"$@\"\n"
+    "  if [ \"$1\" = \"-f\" ]; then\n"
+    "    printf 'FILE %s\\n' \"$2\"\n"
+    "    while IFS= read -r line || [ -n \"$line\" ]; do\n"
+    "      printf '%s\\n' \"$line\"\n"
+    "    done < \"$2\"\n"
+    "  fi\n"
+    "} >> \"$MW_FAKE_NFT_LOG\"\n"
+    "if [ \"$1\" = \"list\" ]; then exit \"${MW_FAKE_LIST_EXIT:-1}\"; fi\n"
+    "exit \"${MW_FAKE_APPLY_EXIT:-0}\"\n";
+
+static int write_script(void)
+{
+    FILE *f;
+
+    if (mkdir(BIN_DIR, 0700) != 0 && errno != EEXIST)
+        return -1;
+    f = fopen(BIN_DIR "/nft", "w");
+    if (!f)
+        return -1;
+    fputs(fake_nft, f);
+    if (fclose(f) != 0)
+        return -1;
+    return chmod(BIN_DIR "/nft", 0755);
+}
+
+static size_t slurp(const char *path, char *buf, size_t cap)
+{
+    FILE *f = fopen(path, "r");
+    size_t n = 0;
+    int c;
+
+    if (!f) {
+        buf[0] = '\0';
+        return 0;
+    }
+    while (n + 1 < cap && (c = fgetc(f)) != EOF)
+        buf[n++] = (char)c;
+    buf[n] = '\0';
+    fclose(f);
+    return n;
+}
+
+/* The fake logs "FILE <path>" for the -f invocation; the backend must unlink
+ * that file before returning, whatever the exit code was. */
+static int logged_temp_path(char *out, size_t cap)
+{
+    char log[8192];
+    const char *p;
+    size_t n = 0;
+
+    slurp(LOG_PATH, log, sizeof log);
+    p = strstr(log, "FILE ");
+    if (!p)
+        return -1;
+    p += 5;
+    while (p[n] != '\0' && p[n] != '\n' && n + 1 < cap) {
+        out[n] = p[n];
+        n++;
+    }
+    out[n] = '\0';
+    return n > 0 ? 0 : -1;
+}
+
+int main(void)
+{
+    mw_fw_backend *fw = NULL;
+    char log[8192];
+    char tmp[512];
+    int armed = 0;
+
+    unlink(LOG_PATH);
+    MW_CHECK(write_script() == 0);
+    MW_CHECK(setenv("PATH", BIN_DIR, 1) == 0);
+    MW_CHECK(setenv("MW_FAKE_NFT_LOG", LOG_PATH, 1) == 0);
+    MW_CHECK(setenv("MW_FAKE_APPLY_EXIT", "0", 1) == 0);
+    MW_CHECK(setenv("MW_FAKE_LIST_EXIT", "1", 1) == 0);
+
+    MW_CHECK(mw_fw_open("nft", &fw) == MW_OK);
+    MW_CHECK(fw != NULL);
+    MW_CHECK_STR(mw_fw_name(fw), "nft");
+
+    /* Apply: whole ruleset goes through "nft -f <temp file>", and the file is
+     * gone afterwards. */
+    unlink(LOG_PATH);
+    MW_CHECK(mw_fw_apply(fw, "table inet probe { }\ndelete table inet probe\n")
+             == MW_OK);
+    slurp(LOG_PATH, log, sizeof log);
+    MW_CHECK(strstr(log, "ARG -f") != NULL);
+    MW_CHECK(strstr(log, "table inet probe") != NULL);
+    MW_CHECK(logged_temp_path(tmp, sizeof tmp) == 0);
+    MW_CHECK(access(tmp, F_OK) != 0);
+
+    /* Clear replaces the table with nothing, still through one transaction. */
+    unlink(LOG_PATH);
+    MW_CHECK(mw_fw_clear(fw) == MW_OK);
+    slurp(LOG_PATH, log, sizeof log);
+    MW_CHECK(strstr(log, "delete table inet " MW_PRODUCT_SLUG) != NULL);
+
+    /* A failing nft is an error, and its temp file is still removed. */
+    unlink(LOG_PATH);
+    MW_CHECK(setenv("MW_FAKE_APPLY_EXIT", "1", 1) == 0);
+    MW_CHECK(mw_fw_apply(fw, "table inet probe { }\n") == MW_ERR_IO);
+    MW_CHECK(logged_temp_path(tmp, sizeof tmp) == 0);
+    MW_CHECK(access(tmp, F_OK) != 0);
+    MW_CHECK(setenv("MW_FAKE_APPLY_EXIT", "0", 1) == 0);
+
+    /* Armed is read from nft's list exit status. */
+    MW_CHECK(setenv("MW_FAKE_LIST_EXIT", "0", 1) == 0);
+    MW_CHECK(mw_fw_is_armed(fw, &armed) == MW_OK && armed == 1);
+    MW_CHECK(setenv("MW_FAKE_LIST_EXIT", "1", 1) == 0);
+    MW_CHECK(mw_fw_is_armed(fw, &armed) == MW_OK && armed == 0);
+
+    /* No nft on PATH is reported, not silently treated as success. */
+    MW_CHECK(mkdir(EMPTY_DIR, 0700) == 0 || errno == EEXIST);
+    MW_CHECK(setenv("PATH", EMPTY_DIR, 1) == 0);
+    MW_CHECK(mw_fw_apply(fw, "table inet probe { }\n") == MW_ERR_NOTFOUND);
+    MW_CHECK(mw_fw_clear(fw) == MW_ERR_NOTFOUND);
+    MW_CHECK(mw_fw_is_armed(fw, &armed) == MW_ERR_NOTFOUND);
+    MW_CHECK(setenv("PATH", BIN_DIR, 1) == 0);
+
+    mw_fw_close(fw);
+
+    unlink(BIN_DIR "/nft");
+    unlink(LOG_PATH);
+    rmdir(EMPTY_DIR);
+    rmdir(BIN_DIR);
+    return mw_test_failures ? 1 : 0;
+}

@@ -1002,3 +1002,97 @@ unshare -rmn nft -c -f /tmp/mw.nft && echo "ruleset is valid"
 atomic), `fw apply --dev-revert-after=<seconds>`, `maskwrightctl disarm`,
 fake-nft unit tests, and a namespace smoke test. No host apply without your
 explicit go-ahead.
+
+---
+
+### M3.2b — nftables backend: atomic apply, revert timer, disarm
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+Added the real nftables backend behind the M3.1 interface. Apply writes the
+generated ruleset to a private `0600` temp file and runs `nft -f` once, so the
+table is replaced atomically; the temp file is removed after every attempt,
+success or failure. Clear installs an empty table and deletes it, which is safe
+to repeat. Armed state is read from `nft list table`. The CLI gained
+`fw apply --dev-revert-after=SEC`, `fw status` and a top-level `disarm`;
+`fw apply` refuses to run without the timer, and the timer is a detached child,
+so the rules still disappear if the CLI is killed or the terminal closes.
+Typing `keep` on a terminal is the only way to retain them. `disarm` never
+talks to the daemon, so it works when the daemon is dead. Everything was tested
+in throwaway network namespaces; nothing was applied to the host.
+
+**Files changed**
+- `src/fw/fw_nft.c` — nft backend: temp file, `fork`/`execvp`, clear, armed
+- `src/fw/fw_internal.h`, `src/fw/fw.c` — register the `nft` backend
+- `src/cli/main.c` — `fw apply/status`, `disarm`, revert timer, arg parsing
+- `tests/test_fw_nft.c` — fake-nft harness: argv, ruleset content, cleanup,
+  exit codes, missing nft, armed states
+- `tests/test_fw.c` — factory contract now uses an unknown backend (`wfp`)
+- `CMakeLists.txt`, `tests/CMakeLists.txt`
+- `docs/FIREWALL.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md`
+
+**How I verified it**
+- `./scripts/ci.sh` → **15/15 passed** (new `fw_nft`; ASan/UBSan clean)
+- Fake-nft unit test: `nft -f <file>` argv, ruleset reaches nft, temp file is
+  unlinked even when nft exits 1, failing exit maps to `MW_ERR_IO`, missing nft
+  maps to `MW_ERR_NOTFOUND` (apply, clear and armed), list exit 0/1 →
+  armed yes/no
+- In `unshare -rmn`: `fw status` → no; `fw apply --dev-revert-after=3` →
+  status yes while armed, nft listed the expected rules, timer removed them,
+  status no; `disarm` while armed → no; both `--dev-revert-after=3` and
+  `--dev-revert-after 3` work
+- Typed `keep` through a pty (`script -qec` with a pipe): reverter cancelled,
+  `fw status` → yes, then `disarm` → no
+- Two-namespace traffic test (veth across an inner netns, python HTTP server):
+  baseline `200`; no pin → blocked; pin on the wrong port → blocked; pin on
+  `10.9.0.2:8080` → `200`; after the timer → `200` again
+- As uid 1000: `fw apply`, `fw status` and `disarm` refuse with a root message
+- Bad flags: dry-run refuses the timer option, `disarm extra` and unknown
+  subcommands exit 2 with usage
+
+**How YOU can verify it**
+Nothing here touches your host unless you run it as root. Safest full check:
+```
+cd ~/MaskWright
+./scripts/ci.sh
+./build/maskwrightctl fw dry-run --pin 203.0.113.9:51820 --allow-lan
+
+unshare -rmn bash
+ip link set lo up
+maskwrightctl fw apply --dev-revert-after=10 --pin 203.0.113.9:51820
+maskwrightctl fw status          # armed: yes
+sleep 11
+maskwrightctl fw status          # armed: no
+```
+On the host, only with the timer: `sudo ./build/maskwrightctl fw apply
+--dev-revert-after=30`, then `sudo ./build/maskwrightctl disarm`. The timer
+removes the rules even if you close the terminal.
+
+**Not tested / known gaps**
+- Not applied to the host; not wired into the daemon (M3.4) and not installed
+  at boot (M3.5). A reboot clears the table.
+- IPv6 and `--allow-lan` rules passed syntax/apply but were not traffic-tested;
+  the repeatable integration test is M3.6.
+- `keep` was tested via a pty, not by a human typing.
+- The fork-failure fallback (clear immediately) was not fault-injected.
+- `nft` is resolved through `PATH`; the systemd unit must pin it (M3.5).
+- `armed` treats any non-zero `nft list` as "not armed"; documented as a
+  shortcut until persistence work.
+
+**Risks / decisions I made**
+- `fw apply` requires `--dev-revert-after`; the daemon will call the backend
+  directly later, so there is no permanent manual apply path yet.
+- Reverter is a detached child with INT/TERM/HUP ignored; if it cannot be
+  started, the rules are cleared immediately.
+- Pin matches both tcp and udp on the port; no protocol flag yet.
+- Temp file lives in `/tmp` (0600, unique, unlinked immediately after nft
+  returns); the daemon's future `PrivateTmp` does not affect correctness.
+- `fw status` suppresses nft's stderr so "table missing" is not noisy; a real
+  nft failure therefore reads as "not armed" for now.
+- The first namespace run showed `--dev-revert-after=3` was rejected because
+  only the space form was parsed; both forms are supported now. Found and fixed
+  before this report.
+
+**Proposed next task:** M3.3 — kill switch state machine (`INIT`, `ARMED_OK`,
+`BLOCKED_IP_CHANGED`, `BLOCKED_NO_CONNECTION`, `PAUSED_BY_USER`) with unit
+tests for every transition. It is pure logic and touches no system state.
