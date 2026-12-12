@@ -10,7 +10,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M0.1 | Repo scaffold, CMake, compiler flags, PROGRESS.md, THREAT_MODEL.md stub, branding macro | confirmed |
 | M0.2 | Add CUI (pinned), hello window, confirm it builds and runs on Linux | confirmed |
 | M0.3 | Common library: logging, error codes, safe memory helpers, config loader | confirmed |
-| M0.4 | Test harness + CI-style script (ctest, ASan/UBSan debug preset) | pending |
+| M0.4 | Test harness + CI-style script (ctest, ASan/UBSan debug preset) | confirmed |
 | M1.1 | Daemon skeleton, main loop, signal handling, systemd unit (not enabled yet) | pending |
 | M1.2 | IPC server/client library (Unix socket, SO_PEERCRED, framing, versioning) | pending |
 | M1.3 | IPC parser unit tests + fuzz target | pending |

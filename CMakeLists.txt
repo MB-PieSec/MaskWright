@@ -46,6 +46,11 @@ target_include_directories(mw_common
 )
 target_link_libraries(mw_common PRIVATE mw_hardening)
 
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
+
 # CUI pinned to a release tag (AGENTS.md §3, D2 = latest = v1.5.0).
 # It uses POSIX APIs, so it keeps GNU extensions instead of strict C99.
 include(FetchContent)
