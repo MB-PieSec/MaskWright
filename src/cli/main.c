@@ -81,6 +81,12 @@ int main(int argc, char **argv)
     }
 
     rc = mw_ipc_client_connect(path, &conn);
+    if (rc == MW_ERR_NOTFOUND) {
+        fprintf(stderr,
+                "%sctl: daemon socket %s not found (is the daemon running?)\n",
+                MW_PRODUCT_SLUG, path);
+        return 1;
+    }
     if (rc != MW_OK) {
         fprintf(stderr, "%sctl: cannot connect to %s: %s\n", MW_PRODUCT_SLUG,
                 path, mw_strerror(rc));

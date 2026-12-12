@@ -277,8 +277,12 @@ mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out)
         rc = connect(fd, (struct sockaddr *)&addr, addr_len);
     } while (rc != 0 && errno == EINTR);
     if (rc != 0) {
+        int saved = errno;
+
         close(fd);
-        return MW_ERR_IO;
+        /* ENOENT means no daemon ever created the socket; let callers say so
+         * instead of reporting a generic I/O failure. */
+        return saved == ENOENT ? MW_ERR_NOTFOUND : MW_ERR_IO;
     }
 
     err = conn_new(fd, out);

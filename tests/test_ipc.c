@@ -30,6 +30,11 @@ int main(void)
     MW_CHECK(mw_ipc_default_path(default_path, sizeof default_path) == MW_OK);
     MW_CHECK(strstr(default_path, "/daemon.sock") != NULL);
 
+    /* A missing socket is distinguishable from other I/O failures. */
+    MW_CHECK(mw_ipc_client_connect(MW_TEST_TMP_DIR "/no-such.sock", &conn) ==
+             MW_ERR_NOTFOUND);
+    MW_CHECK(conn == NULL);
+
     /* A non-socket at the path must be refused, not deleted. */
     {
         FILE *f = fopen(path, "w");
