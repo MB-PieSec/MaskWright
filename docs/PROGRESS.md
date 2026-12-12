@@ -8,7 +8,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | Task | Title | Status |
 |---|---|---|
 | M0.1 | Repo scaffold, CMake, compiler flags, PROGRESS.md, THREAT_MODEL.md stub, branding macro | confirmed |
-| M0.2 | Add CUI (pinned), hello window, confirm it builds and runs on Linux | pending |
+| M0.2 | Add CUI (pinned), hello window, confirm it builds and runs on Linux | confirmed |
 | M0.3 | Common library: logging, error codes, safe memory helpers, config loader | pending |
 | M0.4 | Test harness + CI-style script (ctest, ASan/UBSan debug preset) | pending |
 | M1.1 | Daemon skeleton, main loop, signal handling, systemd unit (not enabled yet) | pending |
@@ -73,7 +73,7 @@ These are owner decisions; the agent must not guess them (AGENTS.md §15).
 | # | Decision | Needed by |
 |---|---|---|
 | D1 | Geo data source (offline database vs online endpoint) and its license | M2.4 |
-| D2 | CUI release tag to pin | M0.2 |
+| D2 | CUI release tag to pin — decided: v1.5.0 | M0.2 |
 | D3 | History key storage (passphrase only vs OS keyring) | M7.1 |
 | D4 | Preferred IP-check endpoints / own server | M2.2 |
 | D5 | Fuzzing tool (libFuzzer vs AFL) | M1.3 |

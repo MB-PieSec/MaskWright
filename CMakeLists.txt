@@ -12,21 +12,20 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-# AGENTS.md §8 hardening. Debug also gets ASan + UBSan.
-add_compile_options(
+# AGENTS.md §8 hardening. An INTERFACE target keeps these on our code only:
+# third-party code (CUI) must not inherit -Werror or -Wpedantic.
+add_library(mw_hardening INTERFACE)
+target_compile_options(mw_hardening INTERFACE
     -Wall -Wextra -Wpedantic -Werror
     -fstack-protector-strong
     -D_FORTIFY_SOURCE=2
     -fPIE
 )
-add_link_options(-pie -Wl,-z,relro -Wl,-z,now)
-
-# shortcut: assumes a single-config generator (Make/Ninja); a multi-config
-# generator would need $<CONFIG:Debug> instead. Upgrade if we add Ninja Multi-Config.
-if(CMAKE_BUILD_TYPE STREQUAL "Debug")
-    add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
-    add_link_options(-fsanitize=address,undefined)
-endif()
+target_link_options(mw_hardening INTERFACE -pie -Wl,-z,relro -Wl,-z,now)
+target_compile_options(mw_hardening INTERFACE
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+target_link_options(mw_hardening INTERFACE
+    $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
 
 configure_file(
     include/mw/branding.h.in
@@ -41,3 +40,20 @@ target_include_directories(mw_common
         ${CMAKE_BINARY_DIR}/include
         ${CMAKE_SOURCE_DIR}/include
 )
+target_link_libraries(mw_common PRIVATE mw_hardening)
+
+# CUI pinned to a release tag (AGENTS.md §3, D2 = latest = v1.5.0).
+# It uses POSIX APIs, so it keeps GNU extensions instead of strict C99.
+include(FetchContent)
+set(CUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(CUI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(cui
+    GIT_REPOSITORY https://github.com/yappologistic/CUI.git
+    GIT_TAG v1.5.0
+)
+FetchContent_MakeAvailable(cui)
+set_target_properties(cui PROPERTIES C_EXTENSIONS ON)
+
+add_executable(${MW_PRODUCT_SLUG} src/ui/main.c)
+cui_app_target(${MW_PRODUCT_SLUG})
+target_link_libraries(${MW_PRODUCT_SLUG} PRIVATE mw_common mw_hardening cui::cui)
