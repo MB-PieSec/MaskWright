@@ -9,7 +9,8 @@ typedef enum mw_err {
     MW_ERR_IO,
     MW_ERR_PARSE,
     MW_ERR_RANGE,
-    MW_ERR_NOTFOUND
+    MW_ERR_NOTFOUND,
+    MW_ERR_TIMEOUT
 } mw_err;
 
 /* Human-readable text for a code. Never NULL. */

@@ -10,6 +10,7 @@ const char *mw_strerror(mw_err err)
     case MW_ERR_PARSE:   return "parse error";
     case MW_ERR_RANGE:   return "value out of range";
     case MW_ERR_NOTFOUND: return "not found";
+    case MW_ERR_TIMEOUT: return "timed out";
     }
     return "unknown error";
 }

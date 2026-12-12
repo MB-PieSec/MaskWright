@@ -13,11 +13,13 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
 
 #define MW_IPC_HEADER   6u
 #define MW_IPC_BACKLOG  16
+#define MW_IPC_TIMEOUT_SEC 2
 #define MW_IPC_SUN_MAX  (sizeof(((struct sockaddr_un *)0)->sun_path))
 
 struct mw_ipc_server {
@@ -66,6 +68,8 @@ static mw_err send_all(int fd, const void *buf, size_t len)
         if (n < 0) {
             if (errno == EINTR)
                 continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return MW_ERR_TIMEOUT;
             return MW_ERR_IO;
         }
         if (n == 0)
@@ -85,6 +89,8 @@ static mw_err recv_all(int fd, void *buf, size_t len)
         if (n < 0) {
             if (errno == EINTR)
                 continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return MW_ERR_TIMEOUT;
             return MW_ERR_IO;
         }
         if (n == 0)
@@ -110,6 +116,16 @@ static void read_peer(int fd, mw_ipc_peer *peer)
     }
 }
 
+static void set_timeouts(int fd)
+{
+    struct timeval tv;
+
+    tv.tv_sec = MW_IPC_TIMEOUT_SEC;
+    tv.tv_usec = 0;
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+}
+
 static mw_err conn_new(int fd, mw_ipc_conn **out)
 {
     mw_ipc_conn *conn = mw_calloc(1, sizeof *conn);
@@ -117,6 +133,7 @@ static mw_err conn_new(int fd, mw_ipc_conn **out)
     if (!conn)
         return MW_ERR_NOMEM;
     conn->fd = fd;
+    set_timeouts(fd);
     read_peer(fd, &conn->peer);
     *out = conn;
     return MW_OK;

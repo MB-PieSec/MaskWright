@@ -1,0 +1,138 @@
+#include "mw_test.h"
+#include <mw/json.h>
+#include <string.h>
+
+static mw_err parse(const char *s, mw_json_obj *out)
+{
+    return mw_json_parse(s, strlen(s), out);
+}
+
+int main(void)
+{
+    mw_json_obj obj;
+    uint64_t n = 0;
+
+    /* Flat object; string/number lookups are type-strict. */
+    MW_CHECK(parse("{\"id\":1,\"cmd\":\"status\"}", &obj) == MW_OK);
+    MW_CHECK(mw_json_uint(&obj, "id", &n) && n == 1);
+    MW_CHECK_STR(mw_json_str(&obj, "cmd"), "status");
+    MW_CHECK(mw_json_str(&obj, "id") == NULL);
+    MW_CHECK(!mw_json_uint(&obj, "cmd", &n));
+    MW_CHECK(mw_json_str(&obj, "missing") == NULL);
+    MW_CHECK(!mw_json_uint(&obj, "missing", &n));
+
+    /* Whitespace and the empty object. */
+    MW_CHECK(parse(" \t\r\n{ } \n", &obj) == MW_OK);
+    MW_CHECK(obj.count == 0);
+    MW_CHECK(parse(" { \"a\" : \"b\" , \"n\" : 42 } ", &obj) == MW_OK);
+    MW_CHECK_STR(mw_json_str(&obj, "a"), "b");
+    MW_CHECK(mw_json_uint(&obj, "n", &n) && n == 42);
+
+    /* Escapes, including an escaped quote and slash. */
+    MW_CHECK(parse("{\"s\":\"a\\\"b\\\\c\\/d\\n\\t\"}", &obj) == MW_OK);
+    MW_CHECK_STR(mw_json_str(&obj, "s"), "a\"b\\c/d\n\t");
+
+    /* Duplicate keys are ambiguous: rejected. */
+    MW_CHECK(parse("{\"a\":1,\"a\":2}", &obj) == MW_ERR_PARSE);
+
+    /* Unsupported value shapes. */
+    MW_CHECK(parse("{\"a\":{\"b\":1}}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":[1]}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":true}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":null}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":-1}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":1.5}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":1e3}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":01}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":\"\\u0041\"}", &obj) == MW_ERR_PARSE);
+
+    /* Structural errors. */
+    MW_CHECK(parse("{\"a\" 1}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":1 \"b\":2}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":1,}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":\"b}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":\"b\x01c\"}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("{\"a\":1}x", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("x{\"a\":1}", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("", &obj) == MW_ERR_PARSE);
+
+    /* Argument checks. */
+    MW_CHECK(mw_json_parse(NULL, 0, &obj) == MW_ERR_INVALID);
+    MW_CHECK(mw_json_parse("{}", 2, NULL) == MW_ERR_INVALID);
+    MW_CHECK(mw_json_str(NULL, "a") == NULL);
+    MW_CHECK(mw_json_str(&obj, NULL) == NULL);
+    MW_CHECK(!mw_json_uint(&obj, "a", NULL));
+
+    /* Number boundaries. */
+    MW_CHECK(parse("{\"n\":18446744073709551615}", &obj) == MW_OK);
+    MW_CHECK(mw_json_uint(&obj, "n", &n) && n == UINT64_MAX);
+    MW_CHECK(parse("{\"n\":18446744073709551616}", &obj) == MW_ERR_RANGE);
+
+    /* Fixed-size limits: 31-char keys and 127-char values fit, 32/128 do not. */
+    {
+        char buf[512];
+        char key31[32];
+        char val[129];
+        size_t pos;
+
+        memset(key31, 'k', 31);
+        key31[31] = '\0';
+        pos = (size_t)snprintf(buf, sizeof buf, "{\"");
+        memcpy(buf + pos, key31, 31);
+        pos += 31;
+        memcpy(buf + pos, "\":1}", 4);
+        MW_CHECK(parse(buf, &obj) == MW_OK);
+        MW_CHECK(mw_json_uint(&obj, key31, &n) && n == 1);
+
+        pos = (size_t)snprintf(buf, sizeof buf, "{\"");
+        memset(buf + pos, 'k', 32);
+        pos += 32;
+        memcpy(buf + pos, "\":1}", 4);
+        MW_CHECK(parse(buf, &obj) == MW_ERR_RANGE);
+
+        memset(val, 'v', sizeof val);
+        pos = (size_t)snprintf(buf, sizeof buf, "{\"s\":\"");
+        memcpy(buf + pos, val, 127);
+        pos += 127;
+        memcpy(buf + pos, "\"}", 2);
+        MW_CHECK(parse(buf, &obj) == MW_OK);
+        {
+            const char *s = mw_json_str(&obj, "s");
+
+            MW_CHECK(s != NULL && strlen(s) == 127);
+        }
+
+        pos = (size_t)snprintf(buf, sizeof buf, "{\"s\":\"");
+        memcpy(buf + pos, val, 128);
+        pos += 128;
+        memcpy(buf + pos, "\"}", 2);
+        MW_CHECK(parse(buf, &obj) == MW_ERR_RANGE);
+    }
+
+    /* Member cap: 8 fit, 9 are rejected. */
+    {
+        char buf[256];
+        size_t pos = 0;
+        int i;
+
+        buf[pos++] = '{';
+        for (i = 0; i < 9; i++)
+            pos += (size_t)snprintf(buf + pos, sizeof buf - pos,
+                                    "%s\"m%d\":1", i ? "," : "", i);
+        pos += (size_t)snprintf(buf + pos, sizeof buf - pos, "}");
+        MW_CHECK(pos < sizeof buf);
+        MW_CHECK(parse(buf, &obj) == MW_ERR_RANGE);
+
+        buf[0] = '{';
+        pos = 1;
+        for (i = 0; i < 8; i++)
+            pos += (size_t)snprintf(buf + pos, sizeof buf - pos,
+                                    "%s\"m%d\":1", i ? "," : "", i);
+        pos += (size_t)snprintf(buf + pos, sizeof buf - pos, "}");
+        MW_CHECK(pos < sizeof buf);
+        MW_CHECK(parse(buf, &obj) == MW_OK);
+        MW_CHECK(obj.count == 8);
+    }
+
+    return mw_test_failures ? 1 : 0;
+}

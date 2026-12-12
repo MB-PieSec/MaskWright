@@ -35,7 +35,9 @@ void mw_ipc_server_close(mw_ipc_server *server);
 mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out);
 
 /* Connections (either side). recv returns a pointer into the connection that
- * stays valid until the next recv or close on that connection. */
+ * stays valid until the next recv or close on that connection. Both directions
+ * time out after a couple of seconds (MW_ERR_TIMEOUT), so a silent peer cannot
+ * stall the daemon. */
 int mw_ipc_conn_fd(const mw_ipc_conn *conn);
 const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn);
 mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len);

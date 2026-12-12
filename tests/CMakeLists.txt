@@ -20,13 +20,18 @@ target_compile_definitions(test_ipc_frames PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME ipc_frames COMMAND test_ipc_frames)
 
-# libFuzzer harness (M1.3). Clang-only and opt-in, so plain gcc builds and the
-# normal ctest run stay clean.
-option(MW_BUILD_FUZZER "Build the libFuzzer IPC parser target (requires Clang)" OFF)
+add_executable(test_json test_json.c)
+target_link_libraries(test_json PRIVATE mw_common mw_hardening)
+add_test(NAME json COMMAND test_json)
+
+# libFuzzer harnesses (M1.3/M1.4). Clang-only and opt-in, so plain gcc builds
+# and the normal ctest run stay clean.
+option(MW_BUILD_FUZZER "Build the libFuzzer IPC targets (requires Clang)" OFF)
 if(MW_BUILD_FUZZER)
     if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
         message(FATAL_ERROR "MW_BUILD_FUZZER=ON requires Clang for libFuzzer")
     endif()
+
     add_executable(fuzz_ipc_recv fuzz_ipc_recv.c
         ${CMAKE_SOURCE_DIR}/src/daemon/ipc_linux.c
         ${CMAKE_SOURCE_DIR}/src/common/mem.c)
@@ -38,4 +43,13 @@ if(MW_BUILD_FUZZER)
     # comes in at link time only.
     target_compile_options(fuzz_ipc_recv PRIVATE -fsanitize=fuzzer-no-link)
     target_link_options(fuzz_ipc_recv PRIVATE -fsanitize=fuzzer)
+
+    add_executable(fuzz_json fuzz_json.c
+        ${CMAKE_SOURCE_DIR}/src/common/json.c)
+    target_include_directories(fuzz_json PRIVATE
+        ${CMAKE_BINARY_DIR}/include
+        ${CMAKE_SOURCE_DIR}/include)
+    target_link_libraries(fuzz_json PRIVATE mw_hardening)
+    target_compile_options(fuzz_json PRIVATE -fsanitize=fuzzer-no-link)
+    target_link_options(fuzz_json PRIVATE -fsanitize=fuzzer)
 endif()

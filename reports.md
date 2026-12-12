@@ -380,3 +380,81 @@ cd ~/MaskWright
 - Non-blocking client writes avoid a single-process deadlock on large inputs.
 
 **Proposed next task:** M1.4 — `maskwrightctl status` talking to the daemon.
+
+---
+
+### M1.4 — maskwrightctl status talking to the daemon
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+Connected the pieces end to end. Added a small flat JSON parser for IPC bodies
+(strings and non-negative integers, fixed buffers, no allocation), moved the
+daemon from a blocking signal wait to a `poll` loop over a `signalfd` and the
+listening socket, and added a 2-second send/recv timeout on every connection so
+a silent client can no longer stall the daemon. Added `maskwrightctl status`,
+which sends `{"id":1,"cmd":"status"}` and prints the daemon's status, pid and
+version. Also added JSON unit tests and a second libFuzzer harness for the JSON
+parser.
+
+**Files changed**
+- `include/mw/json.h`, `src/common/json.c` — flat-object parser and lookups
+- `src/daemon/main.c` — signalfd + poll loop, request dispatch, error replies
+- `src/cli/main.c` — `maskwrightctl [--socket PATH] status`
+- `src/daemon/ipc_linux.c` — per-connection send/recv timeouts
+- `include/mw/err.h`, `src/common/err.c` — `MW_ERR_TIMEOUT`
+- `include/mw/ipc.h` — timeout documented
+- `tests/test_json.c`, `tests/fuzz_json.c`, `tests/fuzz/corpus/json/status-request`
+- `tests/fuzz/corpus/ipc/` — moved the framing seeds under `ipc/`
+- `tests/CMakeLists.txt` — json test, fuzz_json target
+- `CMakeLists.txt` — json in `mw_common`, `${slug}ctl` target
+- `scripts/fuzz.sh` — runs both fuzz targets, separate output corpora
+- `docs/PROGRESS.md` — M1.4 status
+
+**How I verified it**
+- `./scripts/ci.sh` → `1/5 config`, `2/5 mem`, `3/5 ipc`, `4/5 ipc_frames`,
+  `5/5 json` all Passed; 100% (5 tests)
+- Ran daemon on a temp socket, then `maskwrightctl --socket ... status` →
+  `status: running`, `pid: <pid>`, `version: 0.1.0`, exit 0
+- Raw framed request with unknown command → `{"id":7,"ok":0,"error":"unknown command"}`
+- Raw framed malformed body → `{"id":0,"ok":0,"error":"bad request"}`
+- Silent client held the socket for 2.4s; daemon logged
+  `request ... failed: timed out` and still answered the next status request
+- `SIGTERM` → daemon exit 0, logs `received signal 15, stopping` / `stopped`,
+  socket file removed
+- Missing daemon → `cannot connect ...: i/o error`, exit 1; unknown command →
+  exit 2; `--help` → exit 0
+- `./scripts/fuzz.sh -max_total_time=30` → IPC `Done 787194 runs`, JSON
+  `Done 4395693 runs`, no crash or sanitizer report
+- `grep -rn Maskwright src include packaging` → none
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+./build/maskwright-daemon --socket /tmp/mw.sock &
+./build/maskwrightctl --socket /tmp/mw.sock status
+kill %1
+```
+
+**Not tested / known gaps**
+- Daemon is single-threaded: a stalled client can delay others for up to 2s.
+- `SO_PEERCRED` is collected but not enforced; access relies on socket mode
+  `0660` and deployment group ownership (systemd `RuntimeDirectory` later).
+- Default `/run/<slug>/` directory is not created by the daemon; it expects the
+  deployment to own it (`--socket` exists for dev/testing).
+- JSON support is a deliberate flat subset: no nested objects, arrays, booleans,
+  `null`, floats or `\u` escapes. The `args` object from AGENTS §4 is not used
+  yet.
+- Only `status` exists; no install target or man page.
+- Fuzz output corpora are per-build, not accumulated in the repo.
+
+**Risks / decisions I made**
+- Wire body is flat JSON with numeric `ok` (1/0) and a string `error`; reply
+  messages are internal literals, so no user data is embedded unescaped.
+- Connection timeouts are a fixed 2 seconds for now.
+- The JSON parser rejects duplicate keys instead of picking one.
+- Client and daemon both accept `--socket PATH` for development; default path is
+  unchanged.
+
+**Proposed next task:** M2.1 — interface enumeration, tunnel/physical
+classification, and netlink events.

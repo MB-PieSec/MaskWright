@@ -14,7 +14,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M1.1 | Daemon skeleton, main loop, signal handling, systemd unit (not enabled yet) | confirmed |
 | M1.2 | IPC server/client library (Unix socket, SO_PEERCRED, framing, versioning) | confirmed |
 | M1.3 | IPC parser unit tests + fuzz target | confirmed |
-| M1.4 | maskwrightctl status talking to the daemon | pending |
+| M1.4 | maskwrightctl status talking to the daemon | confirmed |
 | M2.1 | Interface enumeration + tunnel/physical classification + netlink events | pending |
 | M2.2 | Public IP querying (configurable endpoints, HTTPS, timeouts) | pending |
 | M2.3 | mw_ip_state + change detection + IPC events + event log | pending |

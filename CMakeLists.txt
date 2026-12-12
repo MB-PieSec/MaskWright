@@ -38,6 +38,7 @@ add_library(mw_common STATIC
     src/common/log.c
     src/common/mem.c
     src/common/config.c
+    src/common/json.c
     src/daemon/ipc_linux.c
 )
 target_include_directories(mw_common
@@ -70,6 +71,9 @@ target_link_libraries(${MW_PRODUCT_SLUG} PRIVATE mw_common mw_hardening cui::cui
 
 add_executable(${MW_PRODUCT_SLUG}-daemon src/daemon/main.c)
 target_link_libraries(${MW_PRODUCT_SLUG}-daemon PRIVATE mw_common mw_hardening)
+
+add_executable(${MW_PRODUCT_SLUG}ctl src/cli/main.c)
+target_link_libraries(${MW_PRODUCT_SLUG}ctl PRIVATE mw_common mw_hardening)
 
 # Generated for reference; not installed or enabled yet (see M3.5 / M13.2).
 include(GNUInstallDirs)
