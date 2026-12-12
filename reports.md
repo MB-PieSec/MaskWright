@@ -524,7 +524,7 @@ HTTPS, timeouts).
 ---
 
 ### M2.2 — Public IP querying
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `1946745`
 
 **What I did**
 Added the lookup that answers "what public IP does the internet see?". The
