@@ -859,7 +859,7 @@ M3.1 — firewall backend interface + mock backend (no root, no nftables).
 ---
 
 ### M3.1 — Firewall backend interface + mock backend
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `8ced13e`
 
 **What I did**
 Added the firewall abstraction the kill switch will sit on. A backend takes a
