@@ -66,3 +66,13 @@ set_target_properties(cui PROPERTIES C_EXTENSIONS ON)
 add_executable(${MW_PRODUCT_SLUG} src/ui/main.c)
 cui_app_target(${MW_PRODUCT_SLUG})
 target_link_libraries(${MW_PRODUCT_SLUG} PRIVATE mw_common mw_hardening cui::cui)
+
+add_executable(${MW_PRODUCT_SLUG}-daemon src/daemon/main.c)
+target_link_libraries(${MW_PRODUCT_SLUG}-daemon PRIVATE mw_common mw_hardening)
+
+# Generated for reference; not installed or enabled yet (see M3.5 / M13.2).
+include(GNUInstallDirs)
+configure_file(
+    packaging/systemd/service.in
+    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.service
+)
