@@ -384,7 +384,7 @@ cd ~/MaskWright
 ---
 
 ### M1.4 — maskwrightctl status talking to the daemon
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `3d34f06`
 
 **What I did**
 Connected the pieces end to end. Added a small flat JSON parser for IPC bodies
