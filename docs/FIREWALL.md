@@ -1,7 +1,9 @@
 # Firewall (nftables)
 
-Status: the backend, the manual commands, and the daemon's kill switch exist.
-Nothing is installed at boot yet (M3.5).
+Status: the backend, the manual commands, the daemon's kill switch, and a
+systemd unit ordered before the network exist. The unit is generated but not
+installed or enabled yet (M13.2 packaging); nothing is persisted at boot on a
+machine that has not enabled it.
 
 ## What it touches
 
@@ -26,6 +28,7 @@ table inet maskwright {
     chain output {
         type filter hook output priority 0; policy drop;
         oifname "lo" accept
+        meta mark 0x4d570001 accept
         ip daddr 203.0.113.9 tcp dport 51820 accept
         ip daddr 203.0.113.9 udp dport 51820 accept
         ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 } accept
@@ -37,6 +40,10 @@ table inet maskwright {
 - Only **output** is filtered. Egress is where identity leaks happen; inbound
   filtering is not part of this ruleset.
 - Loopback is always allowed.
+- `meta mark 0x4d570001` is the daemon's own traffic: its HTTPS sockets and its
+  DNS lookups carry `SO_MARK` with that value. Without it the daemon could
+  never check the IP again, and the machine would stay blocked forever. A mark
+  is per-socket and unguessable for other programs; they cannot opt in.
 - `--pin IP:PORT` allows tcp and udp to that literal address and port (covers
   WireGuard and OpenVPN). Hostnames are rejected: resolving DNS to find the
   kill-switch exception would defeat it.
@@ -65,7 +72,7 @@ removes the rules.
 `maskwrightctl disarm` never talks to the daemon, so it works when the daemon is
 dead or was never started. It is the emergency recovery command.
 
-## Kill switch in the daemon (M3.4)
+## Kill switch in the daemon (M3.4, fail-closed in M3.5)
 
 With `--kill-switch` the daemon owns the table. It needs an explicit
 `--expect-ip` (nothing is adopted silently) and, with the nft backend, root:
@@ -76,20 +83,53 @@ maskwright-daemon --kill-switch --expect-ip 203.0.113.9 \
     [--fw-backend nft|mock] ...
 ```
 
-- At startup no rules are applied; the first successful IP check decides. If the
-  observed IP matches, the daemon stays armed and our table stays empty. If it
-  differs, the blocking ruleset is applied at once.
+- **Startup is fail-closed.** The blocking ruleset is installed before the first
+  check, with the current pins, so a restart while a block was left behind
+  cannot forget them. The first successful check either keeps the block (the
+  address differs) or removes it (`armed-ok`). If that check cannot run yet
+  (network down, VPN still connecting), the machine stays offline, as intended.
 - While armed nothing is filtered. A later mismatch applies the ruleset in one
   transaction; when the expected IP returns within `--auto-resume` seconds (or
   after a restart with a new `--expect-ip`), it is removed again.
 - A failed IP check is logged but does **not** block: it cannot be told apart
   from a broken endpoint, and there is no UI to resume yet (M5.2).
+- Checks keep working while blocked: the daemon resolves its endpoint hostnames
+  through its own marked DNS client (the system nameservers over TCP, preferring
+  systemd-resolved's upstream list) and its HTTPS sockets carry the same mark. A
+  normal `getaddrinfo()` would open an unmarked socket and be dropped, which
+  would make a hostname endpoint unrecoverable. The client is deliberately tiny
+  (no cache, no search domains, no `/etc/hosts`) and is replaced by the daemon
+  resolver in M4.
 - On a clean exit while blocked the rules are **left in place** (fail closed).
   `maskwrightctl disarm` is the local recovery command.
 - `maskwrightctl status` reports the state (`init`, `armed-ok`,
   `blocked-ip-changed`, ...) and the expected IP.
 - `--fw-backend mock` runs the same logic without touching the host. It is for
   development and the tests only.
+
+## Boot ordering (M3.5)
+
+`packaging/systemd/service.in` becomes `<slug>.service` in the build directory.
+It is **not installed or enabled**. When enabled it starts before the network:
+
+- `DefaultDependencies=no`, `Before=network-pre.target`, `Wants=network-pre.target`
+  and `Conflicts=shutdown.target`.
+- `Type=notify`: the daemon sends `READY=1` only after the blocking ruleset is
+  installed, so `network-pre.target` waits for filtering instead of racing it.
+  The datagram is sent directly; libsystemd is not linked.
+- `EnvironmentFile=-/etc/<slug>/daemon.conf` supplies `MW_DAEMON_ARGS`
+  (`--endpoint ... --expect-ip ... --pin ...`). The unit's `ExecStart` always
+  passes `--kill-switch`. Without the file the daemon exits and systemd retries.
+- Hardening: `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE`,
+  `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes` (the atomic nft
+  ruleset file goes to the private `/tmp`), `NoNewPrivileges=yes`.
+
+Enabling it today is a deliberate decision: with no VPN integration the first
+check can only succeed if the expected IP is already the real one. If it is not,
+the machine is offline until `maskwrightctl disarm` (or a reboot; the table is
+not persisted across reboots until M13.2). That failure mode is the point of a
+kill switch, but it is sharp; do not enable it on a machine you cannot get a
+console on.
 
 ## Testing policy
 
@@ -102,22 +142,36 @@ ip link set lo up
 # ... run apply/disarm here; nothing outside the namespace changes
 ```
 
-The backend executes the system `nft` binary found through `PATH`. The daemon's
-systemd unit (M3.5) must pin a `PATH` that includes `/usr/sbin`.
+The backend executes the system `nft` binary found through `PATH`. systemd's
+default service `PATH` includes `/usr/sbin`, so the unit needs no override.
+
+The daemon-level scenarios (block on a changed IP, auto-resume, the marked check
+and marked DNS, rules surviving a crash, boot recovery without a restart) were
+run in throwaway namespaces, with a local DNS server and HTTPS endpoint. The
+repeatable version belongs in `tests/integration/` (M3.6).
 
 ## Known limits
 
-- No boot persistence yet: a reboot clears the table and nothing reinstalls it
-  (M3.5).
+- Nothing is installed at boot: the systemd unit is generated but not packaged
+  or enabled (M13.2), and a reboot clears the table.
+- The marked DNS client is intentionally minimal: no cache, no `/etc/hosts`, no
+  NSS, TCP only, and it ignores search domains. With systemd-resolved it uses
+  `/run/systemd/resolve/resolv.conf` because the 127.0.0.53 stub forwards over
+  unmarked sockets. A local forwarder reached only through `/etc/resolv.conf`
+  (dnsmasq, NetworkManager's own stub) has the same problem and is not handled
+  yet; M4 replaces the client. The parser has unit tests but no fuzz target yet
+  (M13.1).
 - `fw status` reads `nft list table`'s exit status. If nft fails for another
-  reason it reads as "not armed"; this will be tightened with persistence.
+  reason it reads as "not armed".
 - Pins are limited to four, and the protocol is not selectable (tcp and udp are
   both allowed on the pinned port).
 - A failed IP check does not block. `BLOCKED_NO_CONNECTION` exists in the state
   machine but is not wired to a reliable link-down signal.
 - No pause or resume over IPC/UI yet (M5.2). Recovering from a block means
-  restarting with a new `--expect-ip` or running `disarm`.
-- Between daemon start and the first successful IP check, traffic is not
-  filtered. Fail-closed at boot is M3.5.
-- Traffic behaviour was checked in a two-namespace test, not on a host; the
-  repeatable version is M3.6.
+  restarting with a new `--expect-ip` or running `disarm`. After a `disarm`
+  while blocked, the daemon keeps reporting blocked until the next state change.
+- Traffic behaviour and the boot path were checked in network namespaces, not on
+  a host; the boot unit has never been enabled on a real machine.
+- `ProtectHome=yes` in the unit means a geo database under `/home` will not load
+  when the daemon runs as a service. Put it elsewhere (M2.4b's option is free
+  form).

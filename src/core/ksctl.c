@@ -6,10 +6,12 @@ static int same_ip(const mw_public_ip *a, const mw_public_ip *b)
     return a->family == b->family && strcmp(a->address, b->address) == 0;
 }
 
-/* Paused and INIT allow traffic; only the two blocked states filter. */
+/* INIT is included: until the first check verifies the expected IP, the
+ * blocking ruleset stays installed. Paused allows traffic; only blocked
+ * states filter once monitoring has started. */
 static int state_blocks(mw_ks_state state)
 {
-    return state == MW_KS_BLOCKED_IP_CHANGED ||
+    return state == MW_KS_INIT || state == MW_KS_BLOCKED_IP_CHANGED ||
            state == MW_KS_BLOCKED_NO_CONNECTION;
 }
 
@@ -19,7 +21,7 @@ static mw_err sync_fw(mw_ksctl *c)
     mw_err rc;
 
     if (state_blocks(c->ks.state)) {
-        if (c->applied && c->rules_current)
+        if (c->applied)
             return MW_OK;
         rc = mw_nft_ruleset(&c->cfg, rules, sizeof rules);
         if (rc != MW_OK)
@@ -28,25 +30,20 @@ static mw_err sync_fw(mw_ksctl *c)
         if (rc != MW_OK)
             return rc;
         c->applied = 1;
-        c->rules_current = 1;
         return MW_OK;
     }
-    if (!c->applied) {
-        c->rules_current = 1;
+    if (!c->applied)
         return MW_OK;
-    }
     rc = mw_fw_clear(c->fw);
     if (rc != MW_OK)
         return rc;
     c->applied = 0;
-    c->rules_current = 1;
     return MW_OK;
 }
 
 mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
                      const mw_public_ip *expected, unsigned auto_resume_secs)
 {
-    int armed = 0;
     mw_err rc;
 
     if (!c || !fw || !cfg || !expected)
@@ -62,15 +59,10 @@ mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
     c->cfg = *cfg;
     c->expected = *expected;
 
-    /* Rules left by an earlier run are kept (fail closed) but re-applied once
-     * before we trust them, since the pins may have changed. */
-    rc = mw_fw_is_armed(fw, &armed);
+    rc = mw_ks_init(&c->ks, auto_resume_secs);
     if (rc != MW_OK)
         return rc;
-    c->applied = armed;
-    c->rules_current = !armed;
-
-    return mw_ks_init(&c->ks, auto_resume_secs);
+    return sync_fw(c);
 }
 
 mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,

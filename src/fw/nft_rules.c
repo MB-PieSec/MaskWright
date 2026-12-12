@@ -134,6 +134,13 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
             "    chain output {\n"
             "        type filter hook output priority 0; policy drop;\n"
             "        oifname \"lo\" accept\n");
+    {
+        char line[64];
+
+        snprintf(line, sizeof line, "        meta mark 0x%08x accept\n",
+                 MW_FW_MARK);
+        put(&o, line);
+    }
 
     for (i = 0; i < cfg->pin_count; i++) {
         mw_err rc = put_pin(&o, &cfg->pins[i]);

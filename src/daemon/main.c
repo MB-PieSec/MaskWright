@@ -28,6 +28,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/signalfd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -38,6 +40,34 @@
 #define MW_INTERVAL_MAX_S    3600
 #define MW_EVENT_DELAY_MS    1000
 #define MW_KS_AUTO_RESUME_MAX 86400u
+
+/* Tells systemd that the ruleset is installed, so network-pre.target (and with
+ * it the network) only starts once traffic is filtered. Implemented directly
+ * instead of linking libsystemd for one datagram. */
+static void notify_ready(void)
+{
+    struct sockaddr_un sa;
+    const char *path = getenv("NOTIFY_SOCKET");
+    size_t len;
+    int fd;
+
+    if (!path || (path[0] != '/' && path[0] != '@'))
+        return;
+    len = strlen(path);
+    if (len >= sizeof sa.sun_path)
+        return;
+    memset(&sa, 0, sizeof sa);
+    sa.sun_family = AF_UNIX;
+    memcpy(sa.sun_path, path, len + 1);
+    if (path[0] == '@')
+        sa.sun_path[0] = '\0';
+    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return;
+    (void)sendto(fd, "READY=1", 7, MSG_NOSIGNAL, (struct sockaddr *)&sa,
+                 sizeof sa);
+    close(fd);
+}
 
 struct daemon {
     const char *endpoints[MW_MAX_ENDPOINTS];
@@ -589,9 +619,12 @@ int main(int argc, char **argv)
     if (d.ks_enabled)
         log_line(&d, MW_LOG_INFO,
                  "kill switch on (backend %s, expected %s, pins %zu, lan %s,"
-                 " auto-resume %us)",
+                 " auto-resume %us; blocked until the first check matches)",
                  d.fw_backend, expected.address, d.nft_cfg.pin_count,
                  d.nft_cfg.allow_lan ? "allowed" : "blocked", d.auto_resume);
+
+    /* The ruleset is in place (or deliberately off): let the boot continue. */
+    notify_ready();
 
     if (d.endpoint_count > 0) {
         check_ip(&d, "startup");

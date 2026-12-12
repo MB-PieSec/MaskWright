@@ -36,6 +36,13 @@ public IP. It does not change the IP; it aligns everything around it.
 - The firewall backend runs the system `nft` binary (found through `PATH`) and
   manages only its own dedicated table. Rulesets are replaced atomically; it
   never flushes or edits tables it did not create.
+- The blocking ruleset exempts one packet mark (`0x4d570001`). Only the daemon
+  sets it, on its own HTTPS and DNS sockets. Any process that can create a
+  socket with that mark (root or CAP_NET_ADMIN) can bypass the block by
+  definition; such a process could also edit the table directly.
+- DNS answers for the daemon's endpoint hostnames are untrusted. They are used
+  only to pick an address; TLS still verifies the hostname, so a forged answer
+  makes the check fail rather than trusting the wrong server.
 
 ## Update policy
 

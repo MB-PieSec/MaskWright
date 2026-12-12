@@ -17,10 +17,11 @@ typedef struct mw_ksctl {
     mw_nft_config cfg;
     mw_public_ip expected;
     int applied;       /* 1 while our blocking ruleset is applied */
-    int rules_current; /* 0 when rules left by an earlier run are unknown */
 } mw_ksctl;
 
-/* fw stays owned by the caller. auto_resume_secs = 0 disables auto-resume. */
+/* Installs the blocking ruleset immediately (INIT is fail-closed) and returns
+ * an error if it cannot, so a daemon that cannot protect must not keep running.
+ * fw stays owned by the caller. auto_resume_secs = 0 disables auto-resume. */
 mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
                      const mw_public_ip *expected, unsigned auto_resume_secs);
 

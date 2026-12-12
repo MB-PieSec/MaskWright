@@ -64,14 +64,16 @@ int main(void)
     MW_CHECK(mw_ksctl_observe(&ctl, NULL, 0, &r) == MW_ERR_INVALID);
     MW_CHECK(mw_ksctl_observe(&ctl, &expected, 0, NULL) == MW_ERR_INVALID);
 
-    /* INIT: nothing is applied, and the expected IP is exactly what was set. */
+    /* INIT is fail-closed: the blocking ruleset is installed before any check,
+     * and the expected IP is exactly what was set. */
     MW_CHECK(mw_ksctl_init(&ctl, fw, &cfg, &expected, 0) == MW_OK);
     MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_INIT);
-    MW_CHECK(fw_armed(fw) == 0);
+    MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+    MW_CHECK(fw_armed(fw) == 1);
     MW_CHECK_STR(mw_ksctl_expected(&ctl)->address, "198.51.100.7");
     MW_CHECK(mw_ksctl_expected(&ctl)->family == MW_IP_V4);
 
-    /* First matching observation arms; no rules are needed to allow traffic. */
+    /* First matching observation arms; the ruleset is removed. */
     MW_CHECK(mw_ksctl_observe(&ctl, &expected, 10, &r) == MW_OK);
     MW_CHECK(r.changed && r.from == MW_KS_INIT && r.to == MW_KS_ARMED_OK);
     MW_CHECK(mw_ksctl_applied(&ctl) == 0);
@@ -119,19 +121,18 @@ int main(void)
     MW_CHECK(mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(fw_armed(fw2) == 1);
 
-    /* A ruleset that cannot be rendered leaves the state blocked but does not
-     * claim the firewall changed; the next observation retries. */
+    /* A ruleset that cannot be rendered fails at init, before the daemon can
+     * run and pretend to be protected. */
     MW_CHECK(mw_fw_open("mock", &fw3) == MW_OK);
     bad_cfg = config();
     bad_cfg.pins[0].port = 0;
-    MW_CHECK(mw_ksctl_init(&ctl, fw3, &bad_cfg, &expected, 0) == MW_OK);
-    MW_CHECK(mw_ksctl_observe(&ctl, &other, 300, &r) == MW_ERR_INVALID);
-    MW_CHECK(r.changed && r.to == MW_KS_BLOCKED_IP_CHANGED);
+    MW_CHECK(mw_ksctl_init(&ctl, fw3, &bad_cfg, &expected, 0) ==
+             MW_ERR_INVALID);
     MW_CHECK(mw_ksctl_applied(&ctl) == 0);
     MW_CHECK(fw_armed(fw3) == 0);
 
-    /* Rules left by an earlier run: kept while blocked, removed as soon as
-     * the expected IP is seen, and re-applied from the current config. */
+    /* Rules left by an earlier run are replaced at init and removed as soon as
+     * the expected IP is seen. */
     MW_CHECK(mw_fw_open("mock", &fw4) == MW_OK);
     MW_CHECK(mw_fw_apply(fw4, "table inet probe { }\n") == MW_OK);
     MW_CHECK(mw_ksctl_init(&ctl, fw4, &cfg, &expected, 0) == MW_OK);

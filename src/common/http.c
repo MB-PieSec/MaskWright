@@ -1,12 +1,22 @@
 /* Minimal HTTPS GET for user-configured endpoints. libcurl handles TLS and
  * certificate verification; callers treat the body as hostile input. */
 
+/* glibc hides SO_MARK under strict -std=c99 (it is behind __USE_MISC). We need
+ * it to exempt the daemon's own check from its kill-switch ruleset. */
+#define _DEFAULT_SOURCE
+
 #include <mw/branding.h>
+#include <mw/dnsquery.h>
 #include <mw/http.h>
+#include <mw/nft_rules.h>
 #include <mw/version.h>
 #include <curl/curl.h>
+#include <arpa/inet.h>
+#include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 
 #define MW_HTTP_CONNECT_TIMEOUT 5L
 #define MW_HTTP_TIMEOUT        10L
@@ -32,6 +42,75 @@ static mw_err curl_ensure(void)
     return MW_OK;
 }
 
+#ifdef SO_MARK
+/* Mark the daemon's own sockets so the blocked ruleset lets its IP check out.
+ * Best effort: without CAP_NET_ADMIN the mark is not set, which only matters
+ * while our ruleset is applied. */
+static int on_sockopt(void *clientp, curl_socket_t fd, curlsocktype purpose)
+{
+    int mark = (int)(intptr_t)clientp;
+
+    (void)purpose;
+    (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
+    return CURL_SOCKOPT_OK;
+}
+#endif
+
+#ifdef SO_MARK
+/* CURLOPT_RESOLVE entry for the URL's host:port, resolved through the marked
+ * DNS client. libcurl still uses the name for SNI and certificate checks, so
+ * a wrong answer only makes the request fail. */
+static mw_err pin_host(CURL *curl, const char *url, struct curl_slist **out)
+{
+    struct in_addr v4;
+    struct in6_addr v6;
+    char host[256], spec[256];
+    char addrs[MW_DNS_MAX_ADDRS][MW_DNS_ADDR_MAX];
+    const char *start = url + 8;
+    const char *end = start + strcspn(start, "/:?#");
+    size_t hlen = (size_t)(end - start), count = 0, i, pos;
+    unsigned long port = 443;
+    int w;
+
+    if (hlen == 0 || hlen >= sizeof host)
+        return MW_ERR_INVALID;
+    memcpy(host, start, hlen);
+    host[hlen] = '\0';
+    if (host[0] == '[' || inet_pton(AF_INET, host, &v4) == 1 ||
+        inet_pton(AF_INET6, host, &v6) == 1)
+        return MW_OK; /* numeric host: no lookup */
+    if (*end == ':') {
+        char *ep;
+
+        port = strtoul(end + 1, &ep, 10);
+        if (ep == end + 1 || port < 1 || port > 65535)
+            return MW_ERR_INVALID;
+    }
+    if (mw_dns_query(host, addrs, MW_DNS_MAX_ADDRS, &count) != MW_OK ||
+        count == 0)
+        return MW_ERR_IO;
+    w = snprintf(spec, sizeof spec, "%s:%lu:", host, port);
+    if (w < 0 || (size_t)w >= sizeof spec)
+        return MW_ERR_RANGE;
+    pos = (size_t)w;
+    for (i = 0; i < count; i++) {
+        int v6a = strchr(addrs[i], ':') != NULL;
+
+        w = snprintf(spec + pos, sizeof spec - pos, "%s%s%s%s",
+                     i ? "," : "", v6a ? "[" : "", addrs[i], v6a ? "]" : "");
+        if (w < 0 || (size_t)w >= sizeof spec - pos)
+            return MW_ERR_RANGE;
+        pos += (size_t)w;
+    }
+    *out = curl_slist_append(NULL, spec);
+    if (!*out)
+        return MW_ERR_NOMEM;
+    if (curl_easy_setopt(curl, CURLOPT_RESOLVE, *out) != CURLE_OK)
+        return MW_ERR_IO;
+    return MW_OK;
+}
+#endif
+
 static size_t on_body(char *ptr, size_t size, size_t nmemb, void *userdata)
 {
     struct sink *sink = userdata;
@@ -53,10 +132,12 @@ static size_t on_body(char *ptr, size_t size, size_t nmemb, void *userdata)
 mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
 {
     struct sink sink;
+    struct curl_slist *resolve = NULL;
     char user_agent[64];
     CURL *curl;
     CURLcode cres;
     long status = 0;
+    mw_err rc;
 
     if (!url || !buf || cap == 0 || !len)
         return MW_ERR_INVALID;
@@ -70,6 +151,13 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     curl = curl_easy_init();
     if (!curl)
         return MW_ERR_IO;
+#ifdef SO_MARK
+    rc = pin_host(curl, url, &resolve);
+    if (rc != MW_OK) {
+        curl_easy_cleanup(curl);
+        return rc;
+    }
+#endif
     if (snprintf(user_agent, sizeof user_agent, "%s/%s", MW_PRODUCT_SLUG,
                  mw_version()) < 0)
         user_agent[0] = '\0';
@@ -90,6 +178,11 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     /* Ignore http_proxy/https_proxy: a proxy would add a party the user did
      * not choose and could rewrite the answer. */
     curl_easy_setopt(curl, CURLOPT_PROXY, "");
+#ifdef SO_MARK
+    curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, on_sockopt);
+    curl_easy_setopt(curl, CURLOPT_SOCKOPTDATA,
+                     (void *)(intptr_t)MW_FW_MARK);
+#endif
     curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, MW_HTTP_CONNECT_TIMEOUT);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT, MW_HTTP_TIMEOUT);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
@@ -99,25 +192,22 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
 
     cres = curl_easy_perform(curl);
-    if (cres == CURLE_WRITE_ERROR || sink.overflow) {
-        curl_easy_cleanup(curl);
-        return MW_ERR_RANGE;
-    }
-    if (cres == CURLE_OPERATION_TIMEDOUT) {
-        curl_easy_cleanup(curl);
-        return MW_ERR_TIMEOUT;
-    }
-    if (cres != CURLE_OK) {
-        curl_easy_cleanup(curl);
-        return MW_ERR_IO;
-    }
-    if (curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK ||
-        status != 200L) {
-        curl_easy_cleanup(curl);
-        return MW_ERR_IO;
+    if (cres == CURLE_WRITE_ERROR || sink.overflow)
+        rc = MW_ERR_RANGE;
+    else if (cres == CURLE_OPERATION_TIMEDOUT)
+        rc = MW_ERR_TIMEOUT;
+    else if (cres != CURLE_OK)
+        rc = MW_ERR_IO;
+    else if (curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) !=
+                 CURLE_OK ||
+             status != 200L)
+        rc = MW_ERR_IO;
+    else {
+        *len = sink.len;
+        rc = MW_OK;
     }
 
     curl_easy_cleanup(curl);
-    *len = sink.len;
-    return MW_OK;
+    curl_slist_free_all(resolve);
+    return rc;
 }

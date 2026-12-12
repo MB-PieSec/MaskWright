@@ -79,6 +79,10 @@ add_executable(test_ksctl test_ksctl.c)
 target_link_libraries(test_ksctl PRIVATE mw_common mw_hardening)
 add_test(NAME ksctl COMMAND test_ksctl)
 
+add_executable(test_dnsquery test_dnsquery.c)
+target_link_libraries(test_dnsquery PRIVATE mw_common mw_hardening)
+add_test(NAME dnsquery COMMAND test_dnsquery)
+
 # libFuzzer harnesses (M1.3/M1.4). Clang-only and opt-in, so plain gcc builds
 # and the normal ctest run stay clean.
 option(MW_BUILD_FUZZER "Build the libFuzzer IPC targets (requires Clang)" OFF)

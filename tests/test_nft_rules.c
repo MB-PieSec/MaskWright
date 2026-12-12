@@ -24,6 +24,12 @@ int main(void)
     expect(out, "type filter hook output priority 0; policy drop;");
     expect(out, "oifname \"lo\" accept");
     MW_CHECK(strstr(out, "10.0.0.0/8") == NULL);
+    {
+        char mark[48];
+
+        snprintf(mark, sizeof mark, "meta mark 0x%08x accept", MW_FW_MARK);
+        expect(out, mark);
+    }
 
     /* Pinned endpoints are emitted canonically as tcp and udp. */
     cfg.pin_count = 2;

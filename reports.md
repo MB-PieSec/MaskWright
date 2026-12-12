@@ -1278,3 +1278,117 @@ then `sudo ./build/maskwrightctl disarm`.
 
 **Proposed next task:** M3.5 — persistence across daemon crash and fail-closed
 at boot (systemd ordering, install the blocking ruleset before the network).
+
+---
+
+### M3.5 — Fail-closed at boot, rules survive a crash
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+The daemon now installs the blocking ruleset at startup, before its first IP
+check, and re-applies it from the current pins, so a restart cannot inherit
+stale exceptions. If the network is not up yet the machine simply stays
+blocked; when the network appears the daemon checks on its own and clears the
+rules, without a restart. Two things were needed for that not to be a permanent
+lockout: the daemon's own HTTPS sockets carry a firewall mark that the ruleset
+accepts, and a small DNS client resolves the endpoint hostnames over marked TCP
+(a normal `getaddrinfo()` socket is unmarked and would be dropped). With
+systemd-resolved, `/etc/resolv.conf` points at its 127.0.0.53 stub, which
+forwards over unmarked sockets, so the client prefers resolved's upstream list.
+The systemd unit now runs before `network-pre.target` and uses `Type=notify`;
+the daemon sends `READY=1` after the ruleset is in place, so the network waits
+for filtering instead of racing it. The datagram is sent directly, so no
+libsystemd dependency was added. The unit is generated but still not installed
+or enabled.
+
+A real bug turned up on the way: `SO_MARK` is hidden by glibc under strict
+`-std=c99`, so the mark callback was compiled out entirely and the daemon's
+check was blocked by its own ruleset. Fixed with `_DEFAULT_SOURCE` in the HTTP
+module.
+
+**Files changed**
+- `src/core/ksctl.c`, `include/mw/ksctl.h` — INIT now blocks; rules are applied
+  at init, not only on a mismatch
+- `src/fw/nft_rules.c`, `include/mw/nft_rules.h` — the mark rule and
+  `MW_FW_MARK`
+- `src/common/http.c` — mark fix, and `CURLOPT_RESOLVE` from the marked lookup
+  (numeric hosts are used as-is)
+- `src/net/dnsquery.c`, `include/mw/dnsquery.h` — marked TCP DNS client with a
+  separately tested answer parser
+- `src/daemon/main.c` — `READY=1` to systemd after the ruleset; startup log line
+- `tests/test_dnsquery.c`, `tests/test_ksctl.c`, `tests/test_nft_rules.c`,
+  `tests/CMakeLists.txt`, `CMakeLists.txt`
+- `packaging/systemd/service.in` — ordering, `Type=notify`, environment file,
+  hardening
+- `docs/FIREWALL.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md`
+
+**How I verified it**
+- `./scripts/ci.sh` → **18/18 passed**, ASan/UBSan clean.
+- DNS parser: A, AAAA, CNAME-then-A, class CH ignored, wrong rdlen ignored,
+  NXDOMAIN, a query instead of a response, short header, missing answer, a
+  truncated label, a pointer with no second byte, rdlen past the end, the record
+  cap, and NULL/zero arguments.
+- Namespace tests, real nft, with a local HTTPS endpoint and DNS server (the
+  host was never touched):
+  - IP-literal endpoint, **14/14**: blocks at startup, unmarked traffic dropped,
+    marked check survives, auto-resume, rules persist after the daemon exits,
+    restart with the new expected IP clears the stale table, `disarm`.
+  - Hostname endpoint, **11/11**: resolves and arms normally; on a mismatch the
+    table is applied and both unmarked DNS and HTTPS are dropped, while the
+    daemon's marked lookup still resolves and auto-resumes; no failed checks in
+    the log.
+  - Boot with no network at all, **6/6**: `INIT` blocks, the startup check fails
+    and is logged, then bringing the network up arms the daemon and removes the
+    rules with no restart.
+  - systemd shape (`/etc/resolv.conf` → stub, upstream file → real server),
+    **4/4**: the marked lookup still works while blocked and auto-resumes.
+  - `READY=1`, **3/3**: the datagram arrives, and at that moment
+    `nft list table` already shows `policy drop`.
+- `systemd-analyze verify` on the generated unit: only "binary is not installed"
+  (expected; nothing is installed yet).
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh                                  # 18/18
+./build/maskwrightctl fw dry-run | grep mark     # the exemption line
+./build/maskwright-daemon --kill-switch --expect-ip <your current IP> \
+  --fw-backend mock --endpoint https://<your endpoint>/ip \
+  --socket /tmp/mw-ks.sock --log /tmp/mw-ks.log
+./build/maskwrightctl --socket /tmp/mw-ks.sock status
+```
+`--fw-backend mock` filters nothing, so this is safe on the host. The real nft
+path should only be run in a namespace or VM, or with the revert timer and your
+go-ahead; I can wire the namespace test into `tests/integration/` next (M3.6).
+
+**Not tested / known gaps**
+- The unit has never been installed or enabled on a real machine; no real boot
+  was tested, only the namespace boot ordering.
+- No VPN is involved yet, so "the tunnel comes up and the check passes" is
+  simulated with a veth, not WireGuard/OpenVPN. Pins were verified as rules,
+  not through a reconnect.
+- A local forwarder reached only through `/etc/resolv.conf` (dnsmasq,
+  NetworkManager's stub) has the systemd problem without the systemd fix. M4's
+  resolver replaces this client.
+- The DNS client is TCP-only and has no cache; a nameserver that refuses TCP
+  cannot be used for the check.
+- No fuzz target for the DNS parser yet (M13.1).
+- The namespace tests are still throwaway scripts outside the repo (M3.6).
+- Enabling the unit today means a machine whose real IP differs from
+  `--expect-ip` has no internet until `disarm` or a reboot. That is the intended
+  failure mode, but there is no UI to resume yet (M5.2).
+
+**Risks / decisions I made**
+- Startup now blocks. M3.4 waited for the first check; that was fail-open and is
+  replaced.
+- The ruleset exempts one socket mark. The threat model now states plainly that
+  root/CAP_NET_ADMIN can use it, as it could edit the table anyway.
+- `READY=1` is sent by hand instead of adding libsystemd as a dependency.
+- The marked client prefers `/run/systemd/resolve/resolv.conf`, because the stub
+  cannot forward while blocked.
+- The unit keeps `ProtectHome=yes`, so a geo database under `/home` will not
+  load when run as a service; documented.
+
+**Proposed next task:** M3.6 — repeatable network-namespace integration test
+(the harness used here, committed under `tests/integration/` and gated by
+`MW_ALLOW_INTEGRATION=1`).
