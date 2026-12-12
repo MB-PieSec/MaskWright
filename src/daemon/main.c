@@ -7,6 +7,7 @@
 #include <mw/branding.h>
 #include <mw/eventlog.h>
 #include <mw/geo.h>
+#include <mw/geodb.h>
 #include <mw/ipcheck.h>
 #include <mw/ipmon.h>
 #include <mw/ipc.h>
@@ -42,6 +43,8 @@ struct daemon {
     mw_eventlog *events;
     mw_ip_state state;
     const char *geo_url;
+    const char *geodb_path;
+    mw_geodb *geodb;
     mw_geo geo;
     int geo_valid;
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
@@ -54,13 +57,15 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: %s-daemon [--socket PATH] [--log PATH] "
-            "[--endpoint URL]... [--interval SECONDS] [--geo-url URL]\n"
+            "[--endpoint URL]... [--interval SECONDS] [--geo-url URL] "
+            "[--geo-db PATH]\n"
             "  --endpoint may be repeated (max %d); no endpoint is contacted "
             "by default.\n"
             "  --interval is the fallback poll, %d-%d seconds (default %d); "
             "network events trigger a check after 1s.\n"
-            "  --geo-url is an https:// URL containing {ip}; no geo service "
-            "is contacted by default.\n",
+            "  --geo-url is an https:// URL containing {ip}; --geo-db is a "
+            "MaxMind DB file.\n"
+            "  Use one geo source at most; neither is on by default.\n",
             MW_PRODUCT_SLUG, MW_MAX_ENDPOINTS, MW_INTERVAL_MIN_S,
             MW_INTERVAL_MAX_S, MW_CHECK_INTERVAL_MS / 1000);
 }
@@ -274,10 +279,15 @@ static void fetch_geo(struct daemon *d)
     mw_geo geo;
     mw_err rc;
 
-    if (!d->geo_url || (d->state.flags & MW_IPSTATE_VALID) == 0)
+    if ((d->state.flags & MW_IPSTATE_VALID) == 0)
         return;
 
-    rc = mw_geo_fetch(d->geo_url, d->state.ip.address, &geo);
+    if (d->geodb)
+        rc = mw_geodb_lookup(d->geodb, d->state.ip.address, &geo);
+    else if (d->geo_url)
+        rc = mw_geo_fetch(d->geo_url, d->state.ip.address, &geo);
+    else
+        return;
     if (rc != MW_OK) {
         memset(&d->geo, 0, sizeof d->geo);
         d->geo_valid = 0;
@@ -370,6 +380,8 @@ int main(int argc, char **argv)
                 return EXIT_FAILURE;
             }
             d.geo_url = url;
+        } else if (strcmp(argv[i], "--geo-db") == 0 && i + 1 < argc) {
+            d.geodb_path = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 ||
                    strcmp(argv[i], "--help") == 0) {
             usage();
@@ -378,6 +390,17 @@ int main(int argc, char **argv)
             usage();
             return EXIT_FAILURE;
         }
+    }
+
+    if (d.geo_url && d.geodb_path) {
+        fprintf(stderr, "%s-daemon: use --geo-url or --geo-db, not both\n",
+                MW_PRODUCT_SLUG);
+        return EXIT_FAILURE;
+    }
+    if (d.geodb_path && mw_geodb_open(d.geodb_path, &d.geodb) != MW_OK) {
+        fprintf(stderr, "%s-daemon: cannot open geo database %s\n",
+                MW_PRODUCT_SLUG, d.geodb_path);
+        return EXIT_FAILURE;
     }
 
     if (!socket_path) {
@@ -434,7 +457,8 @@ int main(int argc, char **argv)
              "checks %s, interval %lldms, geo %s)",
              MW_PRODUCT_NAME, mw_version(), (long)getpid(), socket_path,
              d.endpoint_count, d.endpoint_count ? "on" : "off",
-             (long long)d.check_interval_ms, d.geo_url ? "on" : "off");
+             (long long)d.check_interval_ms,
+             d.geodb_path ? "offline" : d.geo_url ? "online" : "off");
 
     if (d.endpoint_count > 0) {
         check_ip(&d, "startup");
@@ -536,6 +560,7 @@ int main(int argc, char **argv)
     if (d.netmon)
         mw_netmon_close(d.netmon);
     mw_ipc_server_close(d.server);
+    mw_geodb_close(d.geodb);
     close(signal_fd);
     log_line(&d, MW_LOG_INFO, "stopped");
     mw_eventlog_close(d.events);

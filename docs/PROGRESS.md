@@ -19,7 +19,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M2.2 | Public IP querying (configurable endpoints, HTTPS, timeouts) | confirmed |
 | M2.3 | mw_ip_state + change detection + IPC events + event log | confirmed |
 | M2.4a | Geo derivation — online backend | confirmed |
-| M2.4b | Geo derivation — offline backend (GeoLite2, user-supplied) | pending |
+| M2.4b | Geo derivation — offline backend (GeoLite2, user-supplied) | awaiting-confirmation |
 | M3.1 | Firewall backend interface + mock backend | pending |
 | M3.2 | nftables backend: ruleset generator, atomic apply, --dry-run, --dev-revert-after, disarm | pending |
 | M3.3 | Kill switch state machine + unit tests | pending |
@@ -73,7 +73,7 @@ These are owner decisions; the agent must not guess them (AGENTS.md §15).
 
 | # | Decision | Needed by |
 |---|---|---|
-| D1 | Geo data source — decided: both, user-selectable. Online first (M2.4a). Offline = user-supplied GeoLite2-City MMDB, read-only, never bundled (license forbids redistribution). Language mapping deferred to the locale work. | M2.4a/M2.4b |
+| D1 | Geo data source — decided: both, user-selectable. Online first (M2.4a). Offline = user-supplied GeoLite2-City MMDB read by libmaxminddb (Apache-2.0, approved), read-only, never bundled (license forbids redistribution). Language mapping deferred to the locale work. | done |
 | D2 | CUI release tag to pin — decided: v1.5.0 | M0.2 |
 | D3 | History key storage (passphrase only vs OS keyring) | M7.1 |
 | D4 | Preferred IP-check endpoints / own server — decided: no defaults; ship suggestions and allow own HTTPS endpoints | M2.2 |

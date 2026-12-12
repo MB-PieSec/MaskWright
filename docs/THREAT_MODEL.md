@@ -30,6 +30,9 @@ public IP. It does not change the IP; it aligns everything around it.
   request changes over IPC.
 - All external input (IPC, config, extension messages, DNS, HTTP) is treated
   as hostile and validated.
+- The optional offline geo file (MaxMind DB) is user-supplied external input:
+  it is memory-mapped and read through libmaxminddb, and only fixed-size text
+  and numeric fields are copied out.
 
 ## Update policy
 

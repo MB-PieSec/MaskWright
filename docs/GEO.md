@@ -2,11 +2,11 @@
 
 The app can turn the current public IP into a country, region, city,
 approximate coordinates and IANA timezone. **Nothing is looked up unless you
-configure a source**, and the online source is queried **only when the public
-IP changes** (not on every poll).
+configure a source**, and the source is only queried **when the public IP
+changes** (not on every poll).
 
-Two modes are planned; **only the online mode exists today**. The user picks one
-in Settings later.
+Two modes exist; pick one. The user will be able to pick it in Settings later;
+today it is a daemon flag.
 
 ## Online mode (available)
 
@@ -42,10 +42,27 @@ server if that matters.
 Limits: 4 KiB response, 5s connect, 10s total, TLS verified, redirects refused,
 proxy environment variables ignored.
 
-## Offline mode (planned, M2.4b)
+## Offline mode (available)
 
-Read a local GeoLite2-City database (MMDB) that **you** download from MaxMind
-(free account required). The data is not bundled with the app because the
-GeoLite2 license does not allow redistribution without MaxMind's permission;
-the app will only read the file. GeoLite2 provides IANA timezones and both IPv4
-and IPv6 ranges. Exact scope is set when M2.4b starts.
+Point the daemon at a MaxMind DB file (MMDB):
+
+```
+maskwright-daemon --endpoint https://api.ipify.org \
+    --geo-db ~/GeoLite2-City.mmdb
+```
+
+**You** download the database from MaxMind (free GeoLite2 account). It is not
+bundled or redistributed with the app: the GeoLite2 license does not allow that
+without MaxMind's permission. The file is opened read-only and memory-mapped,
+and no network request is made for lookups.
+
+GeoLite2-City provides country, region, city, coordinates and an IANA timezone
+for IPv4 and IPv6. Other MMDB files work too but may leave fields empty:
+a Country-only database has no city, and a timezone-less database leaves
+`timezone` blank.
+
+An IP with no database entry produces no geo fields; the daemon logs
+`geo lookup failed: not found`. `--geo-db` and `--geo-url` cannot be combined.
+
+Building the daemon now needs `libmaxminddb-dev` (Apache-2.0) on top of
+libcurl; it is only used to open and query the file.

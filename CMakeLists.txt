@@ -17,6 +17,15 @@ set(CMAKE_C_EXTENSIONS OFF)
 # M2.2. It does not phone home on its own.
 find_package(CURL REQUIRED)
 
+# Offline geo reads a MaxMind DB file the user supplies. libmaxminddb
+# (Apache-2.0) only mmaps and queries it; no database is shipped.
+find_path(MW_MAXMINDDB_INCLUDE maxminddb.h)
+find_library(MW_MAXMINDDB_LIBRARY maxminddb)
+if(NOT MW_MAXMINDDB_INCLUDE OR NOT MW_MAXMINDDB_LIBRARY)
+    message(FATAL_ERROR
+        "libmaxminddb not found; install libmaxminddb-dev (Ubuntu/Debian)")
+endif()
+
 # AGENTS.md §8 hardening. An INTERFACE target keeps these on our code only:
 # third-party code (CUI) must not inherit -Werror or -Wpedantic.
 add_library(mw_hardening INTERFACE)
@@ -51,13 +60,17 @@ add_library(mw_common STATIC
     src/net/ipcheck.c
     src/net/ipmon.c
     src/net/geo.c
+    src/net/geodb.c
 )
 target_include_directories(mw_common
     PUBLIC
         ${CMAKE_BINARY_DIR}/include
         ${CMAKE_SOURCE_DIR}/include
+    PRIVATE
+        ${MW_MAXMINDDB_INCLUDE}
 )
-target_link_libraries(mw_common PRIVATE mw_hardening CURL::libcurl)
+target_link_libraries(mw_common PRIVATE mw_hardening CURL::libcurl
+    ${MW_MAXMINDDB_LIBRARY})
 
 include(CTest)
 if(BUILD_TESTING)

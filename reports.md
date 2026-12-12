@@ -764,3 +764,94 @@ kill %1
 **Proposed next task:** M2.4b — offline geo via libmaxminddb. Needs your OK for
 the dependency (`libmaxminddb-dev`, Apache-2.0) and a GeoLite2-City.mmdb file
 for testing. If you prefer, M3.1 (firewall interface + mock) can go first.
+
+---
+
+### M2.4b — Geo derivation, offline backend
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+Added an offline geo source on top of M2.4a. The daemon now accepts
+`--geo-db PATH` and reads a MaxMind DB file (GeoLite2-City) locally: country,
+first-level region, city, coordinates and IANA timezone. The file is opened
+read-only and memory-mapped through libmaxminddb, so lookups cost no network
+request and no per-query memory in our code. `--geo-db` and `--geo-url` are
+mutually exclusive; neither is on by default. The daemon uses whichever source
+is configured in exactly the same place, so `status`, events and the log show
+the same fields either way. Building now also needs `libmaxminddb-dev`
+(Apache-2.0), as approved.
+
+**Files changed**
+- `include/mw/geodb.h`, `src/net/geodb.c` — open, lookup, close
+- `src/net/geo_internal.h` — shared text sanitiser (length-aware, for MMDB
+  strings that are not NUL-terminated)
+- `src/net/geo.c` — sanitiser moved here, behaviour unchanged
+- `src/daemon/main.c` — `--geo-db`, one-source check, offline lookup, close
+- `CMakeLists.txt` — find and link libmaxminddb, fail with a clear message
+- `tests/test_geodb.c` — lookups and error paths against a fixture DB
+- `tests/fixtures/GeoLite2-City-Test.mmdb` + `README.md` — MaxMind's synthetic
+  Apache-2.0 test database (16 KB, not real GeoIP data)
+- `tests/CMakeLists.txt`
+- `docs/GEO.md`, `docs/PROGRESS.md`, `docs/THREAT_MODEL.md`
+
+**How I verified it**
+- `./scripts/ci.sh` → **12/12 passed** (added `geodb`)
+- Unit test: full IPv4 record (GB / England / Boxford / Europe/London /
+  51.75,-1.25), UTF-8 region (`Östergötland County`), US record, IPv6 record
+  with country+timezone only, unassigned IP → `not found`, malformed IP and
+  NULL arguments, missing file → error
+- Live offline run with `--geo-db` and a local HTTPS IP endpoint returning
+  `2.125.160.216`: log `geo GB / Boxford / Europe/London`, `status` showed
+  `country: GB`, `region: England`, `city: Boxford`,
+  `timezone: Europe/London`, `location: 51.750000,-1.250000`
+- Unmapped IP `203.0.113.1` → `WARN geo lookup failed: not found`, status had
+  no geo fields
+- Online mode re-run with the local server after the daemon change → still
+  works and carries geo
+- Bad flags: missing DB → exit 1 with message; `--geo-db` + `--geo-url` →
+  exit 1 with message; `--help` lists both
+- No hardcoded product name
+
+**How YOU can verify it**
+Download a real `GeoLite2-City.mmdb` from MaxMind (free account; it is not in
+the repo), then:
+```
+cd ~/MaskWright
+./scripts/ci.sh
+./build/maskwright-daemon --socket /tmp/mw.sock --log /tmp/mw.log \
+    --endpoint https://api.ipify.org --geo-db ~/GeoLite2-City.mmdb &
+./build/maskwrightctl --socket /tmp/mw.sock status
+kill %1
+```
+Without a real DB, the committed test database proves the reader:
+`./build/maskwright-daemon --socket /tmp/mw.sock --log /tmp/mw.log \
+ --endpoint https://api.ipify.org --geo-db tests/fixtures/GeoLite2-City-Test.mmdb`
+will log `not found` for your real IP (the fixture only contains synthetic
+ranges).
+
+**Not tested / known gaps**
+- No real GeoLite2 file was available, so only MaxMind's synthetic test DB was
+  used. The reader is the same code either way, but real-data volume and field
+  coverage were not exercised.
+- Lookups happen only when the IP changes; a database replaced on disk is not
+  picked up until the daemon restarts.
+- A missing entry is retried at the next IP change only.
+- No language/locale field (GeoLite2 has none); deferred to the locale work.
+- No Settings toggle yet: daemon flag only.
+- Country is truncated to two bytes; city/region/timezone to 63 bytes.
+- Region is `subdivisions[0]`, English name only.
+- No UI/CLI change in this task (status already printed geo from M2.4a).
+
+**Risks / decisions I made**
+- Rejected combining `--geo-db` with `--geo-url`: one explicit source avoids
+  silent fallback to a network request the user may not expect.
+- The DB file is treated as external input but not "hostile" in the same way
+  as HTTP: libmaxminddb bounds-checks the file, and we only copy fixed-size
+  fields out. A malformed file fails at open or lookup.
+- `MW_ERR_NOTFOUND` is logged at WARN for both sources; for offline it is a
+  normal "no entry", not a failure of the app.
+- The 16 KB MaxMind test fixture is committed with source URL, SHA-256 and
+  license note; no GeoLite2 data is bundled.
+
+**Proposed next task:** M2.4 is complete with this. Next milestone task is
+M3.1 — firewall backend interface + mock backend (no root, no nftables).

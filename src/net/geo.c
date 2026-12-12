@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 
+#include "geo_internal.h"
 #include <mw/geo.h>
 #include <mw/http.h>
 #include <mw/json.h>
@@ -12,15 +13,17 @@
 
 /* Third-party display strings are copied into our own replies, so drop the
  * characters that would need JSON escaping. */
-static void copy_safe(char *dst, size_t cap, const char *src)
+void mw_geo_text_copy_n(char *dst, size_t cap, const char *src, size_t len)
 {
     size_t n = 0;
 
+    if (!dst || cap == 0)
+        return;
     if (!src) {
         dst[0] = '\0';
         return;
     }
-    for (; *src != '\0' && n + 1 < cap; src++) {
+    for (; len > 0 && n + 1 < cap; src++, len--) {
         unsigned char ch = (unsigned char)*src;
 
         if (ch < 0x20 || ch == 0x7f || ch == '"' || ch == '\\')
@@ -28,6 +31,11 @@ static void copy_safe(char *dst, size_t cap, const char *src)
         dst[n++] = (char)ch;
     }
     dst[n] = '\0';
+}
+
+static void copy_safe(char *dst, size_t cap, const char *src)
+{
+    mw_geo_text_copy_n(dst, cap, src, src ? strlen(src) : 0);
 }
 
 int mw_geo_has_data(const mw_geo *geo)
