@@ -40,6 +40,7 @@ add_library(mw_common STATIC
     src/common/config.c
     src/common/json.c
     src/daemon/ipc_linux.c
+    src/net/netmon_linux.c
 )
 target_include_directories(mw_common
     PUBLIC

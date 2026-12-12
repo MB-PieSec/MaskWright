@@ -24,6 +24,10 @@ add_executable(test_json test_json.c)
 target_link_libraries(test_json PRIVATE mw_common mw_hardening)
 add_test(NAME json COMMAND test_json)
 
+add_executable(test_netmon test_netmon.c)
+target_link_libraries(test_netmon PRIVATE mw_common mw_hardening)
+add_test(NAME netmon COMMAND test_netmon)
+
 # libFuzzer harnesses (M1.3/M1.4). Clang-only and opt-in, so plain gcc builds
 # and the normal ctest run stay clean.
 option(MW_BUILD_FUZZER "Build the libFuzzer IPC targets (requires Clang)" OFF)

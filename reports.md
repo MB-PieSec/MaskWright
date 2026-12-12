@@ -458,3 +458,65 @@ kill %1
 
 **Proposed next task:** M2.1 — interface enumeration, tunnel/physical
 classification, and netlink events.
+
+---
+
+### M2.1 — Interface enumeration, classification, netlink events
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+Added the network-interface layer: a snapshot of current interfaces via
+`if_nameindex`, a name-based classifier for tunnel/physical/other, and a netlink
+route monitor (non-blocking fd for the daemon's future poll loop) that reports
+link, address and route changes as a bitmask. No daemon wiring yet; this is the
+library M2.2/M2.3 will build on. Verified real event delivery inside an
+unprivileged network namespace.
+
+**Files changed**
+- `include/mw/netmon.h` — interface types, classifier, snapshot, monitor API
+- `src/net/netmon_linux.c` — enumeration, classification, netlink socket/drain
+- `tests/test_netmon.c` — classification, enumeration, monitor open/drain
+- `CMakeLists.txt` — `netmon_linux.c` in `mw_common`
+- `tests/CMakeLists.txt` — `netmon` test
+- `docs/PROGRESS.md` — M2.1 status
+
+**How I verified it**
+- `./scripts/ci.sh` → `1/6 config` … `6/6 netmon`, 100% (6 tests)
+- Test asserts classification for `lo`, `docker0`, `br-*`, `tun0`, `tap0`,
+  `wg0`, `ppp0`, `nordlynx`, `tailscale0`, `eth0`, `enp3s0`, `wlp2s0`,
+  `wwan0`, plus NULL/empty
+- Test enumerates real interfaces: at least `lo` present, every index nonzero,
+  every kind matches the classifier
+- Monitor opens unprivileged, fd has `O_NONBLOCK`, `poll` drains cleanly
+- Manual netns check: opened monitor, brought `lo` up via `ip` in
+  `unshare -rn`, received `events=7` (LINK|ADDR|ROUTE), exit 0
+- No hardcoded product name in `src/`, `include/`, `packaging/`
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+```
+For the event path, the throwaway check is `/tmp/opencode/netmon_check.c`
+(compiled against `build/libmw_common.a`, run under `unshare -rn`).
+
+**Not tested / known gaps**
+- Classification is name-prefix only; interface flags, driver type and peer
+  info are not consulted. Unusual names land in `MW_IFACE_OTHER`.
+- The monitor is not wired into the daemon yet (M2.3).
+- No per-interface filtering; the mask reports "something changed", not which
+  interface.
+- No permanent integration test for netlink events yet; that harness is M3.6.
+- No Windows backend (M12).
+- Snapshot can race with interfaces appearing/disappearing; callers should
+  re-list.
+
+**Risks / decisions I made**
+- Prefix sets: tunnel `tun/tap/wg/ppp/ipsec/vti/gre/sit/nordlynx/tailscale/utun/zt`,
+  physical `eth/en/wl/ww`; everything else is `OTHER`.
+- `zt` and `utun` are broad prefixes; documented as heuristics.
+- Monitor groups: link, IPv4/IPv6 address, IPv4/IPv6 route.
+- One buffer, 8 KiB per recv; larger bursts are drained over multiple reads.
+
+**Proposed next task:** M2.2 — public IP querying (configurable endpoints,
+HTTPS, timeouts).
