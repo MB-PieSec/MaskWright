@@ -1100,7 +1100,7 @@ tests for every transition. It is pure logic and touches no system state.
 ---
 
 ### M3.3 — Kill switch state machine
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `9fec58c`
 
 **What I did**
 Added the pure state machine from F8. It knows five states and moves only on
