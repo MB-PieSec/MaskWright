@@ -1396,7 +1396,7 @@ go-ahead; I can wire the namespace test into `tests/integration/` next (M3.6).
 ---
 
 ### M3.6 — Repeatable network-namespace integration test
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `a325c02`
 
 **What I did**
 The throwaway scripts I used to verify M3.4 and M3.5 are now one committed test,
