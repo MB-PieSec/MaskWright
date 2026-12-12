@@ -1006,7 +1006,7 @@ explicit go-ahead.
 ---
 
 ### M3.2b — nftables backend: atomic apply, revert timer, disarm
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `f6f1e36`
 
 **What I did**
 Added the real nftables backend behind the M3.1 interface. Apply writes the
