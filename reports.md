@@ -855,3 +855,69 @@ ranges).
 
 **Proposed next task:** M2.4 is complete with this. Next milestone task is
 M3.1 — firewall backend interface + mock backend (no root, no nftables).
+
+---
+
+### M3.1 — Firewall backend interface + mock backend
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+Added the firewall abstraction the kill switch will sit on. A backend takes a
+complete ruleset as text and applies it atomically, so callers never patch
+rules incrementally and a crash cannot leave half a ruleset behind. The mock
+backend implements the same contract without touching the system: it records
+apply/clear calls and tracks whether rules are armed. The factory only knows
+`mock` for now; `nft` and WFP are added when they exist. An empty ruleset is
+rejected at the public API, so a bug cannot silently remove all protection.
+Nothing is wired into the daemon yet and no firewall code runs.
+
+**Files changed**
+- `include/mw/fw.h` — public API and contract
+- `src/fw/fw_internal.h` — ops vtable + backend struct (private)
+- `src/fw/fw.c` — factory, argument checks, dispatch
+- `src/fw/fw_mock.c` — in-memory backend (no system access)
+- `tests/test_fw.c` — factory, empty rules, apply/replace, clear, NULL safety
+- `CMakeLists.txt`, `tests/CMakeLists.txt`
+- `docs/PROGRESS.md`
+
+**How I verified it**
+- `./scripts/ci.sh` → **13/13 passed** (new `fw` test; ASan/UBSan clean, so
+  the apply/close path frees everything)
+- Test covers: unknown backend and bad arguments, empty/NULL rules rejected
+  without arming, apply arms, a second apply replaces rather than stacks,
+  clear is idempotent, close(NULL), is_armed NULL output
+- No firewall code was executed against the host; the mock makes no syscalls
+  beyond allocation
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+./build/tests/test_fw && echo "fw contract ok"
+```
+There is no UI or CLI surface yet; this is an internal layer.
+
+**Not tested / known gaps**
+- Only the mock exists; no real rules are ever generated or applied.
+- No daemon integration, no persistence, no `--dry-run`/`--dev-revert-after`
+  yet — those arrive with the nftables backend (M3.2).
+- The interface passes one text blob; nothing enforces its syntax. That is
+  the next backend's validation problem.
+- `apply`/`clear`/`armed` assume a single-threaded caller (the daemon).
+
+**Risks / decisions I made**
+- Text-in/atomic-apply instead of structured rule lists: matches nftables
+  `nft -f` and keeps the interface small; the rule compiler (M6.2) owns the
+  text.
+- The public API refuses empty/NULL rules so "clear everything" must be an
+  explicit `mw_fw_clear`.
+- `mw_fw_close` frees ctx via the backend and the backend struct itself;
+  caught by ASan on the first run, fixed before reporting.
+- No OS-specific header is included by the public interface, so Windows can
+  add a backend without touching callers.
+
+**Proposed next task:** M3.2 — nftables backend: ruleset generator, atomic
+apply, `--dry-run`, `--dev-revert-after`, `disarm`. This is the highest-risk
+code in the project; I will build the generator and dry-run first, and will
+not apply rules to your host without your explicit go-ahead and the revert
+timer.

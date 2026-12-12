@@ -20,7 +20,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M2.3 | mw_ip_state + change detection + IPC events + event log | confirmed |
 | M2.4a | Geo derivation — online backend | confirmed |
 | M2.4b | Geo derivation — offline backend (GeoLite2, user-supplied) | confirmed |
-| M3.1 | Firewall backend interface + mock backend | pending |
+| M3.1 | Firewall backend interface + mock backend | awaiting-confirmation |
 | M3.2 | nftables backend: ruleset generator, atomic apply, --dry-run, --dev-revert-after, disarm | pending |
 | M3.3 | Kill switch state machine + unit tests | pending |
 | M3.4 | Wire IP monitor to kill switch; VPN endpoint pinning | pending |

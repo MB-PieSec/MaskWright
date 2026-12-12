@@ -61,6 +61,8 @@ add_library(mw_common STATIC
     src/net/ipmon.c
     src/net/geo.c
     src/net/geodb.c
+    src/fw/fw.c
+    src/fw/fw_mock.c
 )
 target_include_directories(mw_common
     PUBLIC

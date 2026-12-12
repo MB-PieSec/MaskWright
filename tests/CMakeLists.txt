@@ -57,6 +57,10 @@ target_compile_definitions(test_geodb PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME geodb COMMAND test_geodb)
 
+add_executable(test_fw test_fw.c)
+target_link_libraries(test_fw PRIVATE mw_common mw_hardening)
+add_test(NAME fw COMMAND test_fw)
+
 # libFuzzer harnesses (M1.3/M1.4). Clang-only and opt-in, so plain gcc builds
 # and the normal ctest run stay clean.
 option(MW_BUILD_FUZZER "Build the libFuzzer IPC targets (requires Clang)" OFF)
