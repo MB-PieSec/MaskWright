@@ -520,3 +520,67 @@ For the event path, the throwaway check is `/tmp/opencode/netmon_check.c`
 
 **Proposed next task:** M2.2 — public IP querying (configurable endpoints,
 HTTPS, timeouts).
+
+---
+
+### M2.2 — Public IP querying
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+Added the lookup that answers "what public IP does the internet see?". The
+caller passes a list of user-chosen HTTPS URLs; they are tried in order and the
+first valid bare IP wins. Responses are capped at 128 bytes, must be HTTP 200,
+must be exactly one IPv4/IPv6 literal (surrounding whitespace trimmed), and are
+canonicalised with `inet_pton`/`inet_ntop`. TLS verification is on, redirects
+off, environment proxies ignored, libcurl signals off, with 5s connect and 10s
+total limits per endpoint. Added a suggestions document and a unit test; no
+endpoint is ever contacted by default.
+
+**Files changed**
+- `include/mw/ipcheck.h` — `mw_ip_parse`, `mw_ipcheck_fetch`
+- `src/net/ipcheck.c` — libcurl HTTPS fetch and validation
+- `tests/test_ipcheck.c` — literal parsing, junk rejection, scheme rejection,
+  unreachable endpoint
+- `docs/IP_ENDPOINTS.md` — suggested services and own-server guidance
+- `CMakeLists.txt` — `find_package(CURL REQUIRED)`, source in `mw_common`
+- `tests/CMakeLists.txt` — `ipcheck` test
+- `docs/PROGRESS.md` — M2.2 status; D4 recorded
+
+**How I verified it**
+- `./scripts/ci.sh` → `1/7 config` … `7/7 ipcheck`, 100% (7 tests)
+- Live fetch with two endpoints → `ip=2.29.207.147 family=v4`, exit 0
+- Failover check: first endpoint unreachable (`https://127.0.0.1:1/`), second
+  answered → same IP, exit 0
+- Unit test asserts `http://` is refused before any network call
+- Build clean under `-Wall -Wextra -Wpedantic -Werror` plus ASan/UBSan
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+```
+Live checks are the throwaway binaries `/tmp/opencode/ipcheck_live.c` and
+`/tmp/opencode/ipcheck_failover.c` (compiled against
+`build/libmw_common.a -lcurl`).
+
+**Not tested / known gaps**
+- Not wired to config, the daemon, or the UI yet; the caller supplies the URL
+  list in code. Endpoint configuration lands with M2.3/M5.4.
+- Tries endpoints until one works; it does not yet compare answers across
+  multiple endpoints (F1).
+- Timeouts and the 128-byte cap are fixed constants; not configurable.
+- Environment proxies are deliberately ignored; users behind a mandatory proxy
+  cannot use IP checks yet.
+- No IPv6-only mode; an endpoint returning IPv4 over a dual-stack host is fine.
+- GDPR/third-party exposure is documented in `docs/IP_ENDPOINTS.md`.
+
+**Risks / decisions I made**
+- Added libcurl (owner-approved for M2.2; curl license, MIT-like) as the only
+  network dependency. Runtime package is `libcurl4`/`libcurl4t64`.
+- Strict `https://` prefix check; uppercase schemes are rejected.
+- Proxy environment variables are cleared with `CURLOPT_PROXY ""` so an
+  unnoticed proxy cannot answer with its own address.
+- `curl_global_init` is lazy and single-threaded; revisit if threads are added.
+
+**Proposed next task:** M2.3 — `mw_ip_state`, change detection, IPC events and
+event log.

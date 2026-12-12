@@ -12,6 +12,11 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
+# HTTPS for user-configured IP checks. libcurl is the only approved
+# third-party network dependency (curl license, MIT-like), owner-approved for
+# M2.2. It does not phone home on its own.
+find_package(CURL REQUIRED)
+
 # AGENTS.md §8 hardening. An INTERFACE target keeps these on our code only:
 # third-party code (CUI) must not inherit -Werror or -Wpedantic.
 add_library(mw_hardening INTERFACE)
@@ -41,13 +46,14 @@ add_library(mw_common STATIC
     src/common/json.c
     src/daemon/ipc_linux.c
     src/net/netmon_linux.c
+    src/net/ipcheck.c
 )
 target_include_directories(mw_common
     PUBLIC
         ${CMAKE_BINARY_DIR}/include
         ${CMAKE_SOURCE_DIR}/include
 )
-target_link_libraries(mw_common PRIVATE mw_hardening)
+target_link_libraries(mw_common PRIVATE mw_hardening CURL::libcurl)
 
 include(CTest)
 if(BUILD_TESTING)
