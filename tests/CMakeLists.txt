@@ -61,6 +61,10 @@ add_executable(test_fw test_fw.c)
 target_link_libraries(test_fw PRIVATE mw_common mw_hardening)
 add_test(NAME fw COMMAND test_fw)
 
+add_executable(test_nft_rules test_nft_rules.c)
+target_link_libraries(test_nft_rules PRIVATE mw_common mw_hardening)
+add_test(NAME nft_rules COMMAND test_nft_rules)
+
 # libFuzzer harnesses (M1.3/M1.4). Clang-only and opt-in, so plain gcc builds
 # and the normal ctest run stay clean.
 option(MW_BUILD_FUZZER "Build the libFuzzer IPC targets (requires Clang)" OFF)

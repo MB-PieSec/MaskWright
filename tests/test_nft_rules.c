@@ -1,0 +1,73 @@
+#include "mw_test.h"
+#include <mw/branding.h>
+#include <mw/nft_rules.h>
+#include <stdio.h>
+#include <string.h>
+
+static void expect(const char *text, const char *needle)
+{
+    MW_CHECK(strstr(text, needle) != NULL);
+}
+
+int main(void)
+{
+    mw_nft_config cfg;
+    char out[4096];
+
+    memset(&cfg, 0, sizeof cfg);
+
+    /* Default: everything blocked except loopback, and the table is replaced
+     * as a whole so repeated applies cannot stack rules. */
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_OK);
+    expect(out, "table inet " MW_PRODUCT_SLUG);
+    expect(out, "delete table inet " MW_PRODUCT_SLUG);
+    expect(out, "type filter hook output priority 0; policy drop;");
+    expect(out, "oifname \"lo\" accept");
+    MW_CHECK(strstr(out, "10.0.0.0/8") == NULL);
+
+    /* Pinned endpoints are emitted canonically as tcp and udp. */
+    cfg.pin_count = 2;
+    snprintf(cfg.pins[0].addr, sizeof cfg.pins[0].addr, "%s", "203.0.113.9");
+    cfg.pins[0].port = 51820;
+    snprintf(cfg.pins[1].addr, sizeof cfg.pins[1].addr, "%s",
+             "2001:0db8:0:0:0:0:0:0001");
+    cfg.pins[1].port = 443;
+    cfg.allow_lan = 1;
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_OK);
+    expect(out, "ip daddr 203.0.113.9 tcp dport 51820 accept");
+    expect(out, "ip daddr 203.0.113.9 udp dport 51820 accept");
+    expect(out, "ip6 daddr 2001:db8::1 tcp dport 443 accept");
+    expect(out, "ip6 daddr 2001:db8::1 udp dport 443 accept");
+    expect(out, "ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 }"
+                " accept");
+    expect(out, "ip6 daddr { fc00::/7, fe80::/10 } accept");
+
+    /* Bad arguments. */
+    MW_CHECK(mw_nft_ruleset(NULL, out, sizeof out) == MW_ERR_INVALID);
+    MW_CHECK(mw_nft_ruleset(&cfg, NULL, 10) == MW_ERR_INVALID);
+    MW_CHECK(mw_nft_ruleset(&cfg, out, 0) == MW_ERR_INVALID);
+    cfg.pin_count = MW_NFT_MAX_PINS + 1;
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_ERR_RANGE);
+
+    /* Bad pins never reach the ruleset text. */
+    cfg.pin_count = 1;
+    snprintf(cfg.pins[0].addr, sizeof cfg.pins[0].addr, "%s", "203.0.113.9");
+    cfg.pins[0].port = 0;
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_ERR_INVALID);
+    cfg.pins[0].port = 65536;
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_ERR_INVALID);
+    cfg.pins[0].port = 51820;
+    snprintf(cfg.pins[0].addr, sizeof cfg.pins[0].addr, "%s",
+             "203.0.113.9 accept\n");
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_ERR_INVALID);
+    snprintf(cfg.pins[0].addr, sizeof cfg.pins[0].addr, "%s",
+             "vpn.example.com");
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_ERR_INVALID);
+
+    /* A short buffer fails instead of returning a truncated ruleset. */
+    cfg.pin_count = 0;
+    cfg.allow_lan = 0;
+    MW_CHECK(mw_nft_ruleset(&cfg, out, 16) == MW_ERR_RANGE);
+
+    return mw_test_failures ? 1 : 0;
+}

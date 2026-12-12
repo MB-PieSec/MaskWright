@@ -921,3 +921,84 @@ apply, `--dry-run`, `--dev-revert-after`, `disarm`. This is the highest-risk
 code in the project; I will build the generator and dry-run first, and will
 not apply rules to your host without your explicit go-ahead and the revert
 timer.
+
+---
+
+### M3.2a — nftables ruleset generator + dry-run
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+Split M3.2 in two so you can see the exact rules before anything is applied.
+This half only renders text: it builds the "blocked" kill-switch ruleset
+(policy drop on output, allow loopback, optional pinned VPN endpoints, optional
+LAN ranges) and a new local `maskwrightctl fw dry-run` command prints it. No
+socket is opened and no nft process is run, so the command needs no root and
+cannot change the host. The text starts by replacing our own table as a whole
+(`table ... { }` / `delete table ...` / `table ... { ... }`), which makes later
+applies atomic and repeatable. Pinned endpoints must be literal IPv4/IPv6
+addresses (IPv6 in brackets) with a port; hostnames are rejected on purpose,
+because resolving them at apply time is exactly what a kill switch cannot do.
+A pin allows both tcp and udp on that port, covering WireGuard and OpenVPN.
+
+**Files changed**
+- `include/mw/nft_rules.h` — config struct + generator contract
+- `src/fw/nft_rules.c` — renders the ruleset, validates and canonicalises pins
+- `src/cli/main.c` — `fw dry-run`, `--pin IP:PORT`, `--allow-lan`, usage text
+- `tests/test_nft_rules.c` — default, pins, LAN, invalid input, small buffer
+- `CMakeLists.txt`, `tests/CMakeLists.txt`
+- `docs/PROGRESS.md` — split M3.2 into a/b
+
+**How I verified it**
+- `./scripts/ci.sh` → **14/14 passed** (new `nft_rules`; ASan/UBSan clean)
+- Unit test: default table/policy/loopback, IPv4 + IPv6 pins emitted as tcp and
+  udp, IPv6 canonicalisation (`2001:0db8:...:1` → `2001:db8::1`), LAN ranges,
+  NULL/zero-cap arguments, too many pins, port 0/65536, hostname, and an
+  address containing `accept` rejected, short buffer → `MW_ERR_RANGE`
+- Rendered a ruleset with two pins and `--allow-lan`, then inside
+  `unshare -rmn` (throwaway network namespace, not the host): `nft -c -f`
+  → 0, `nft -f` → 0, `nft list table inet maskwright` shows exactly the
+  generated rules, `nft delete table` → 0
+- Ran it a second time in the same namespace: applies cleanly again (table
+  replacement, no stacking)
+- CLI errors exercised: port 0, hostname, missing port, `[v6]` without port,
+  five pins, unknown `fw` subcommand — all exit 2 with a message
+- No hardcoded product name; table name and comment come from `MW_PRODUCT_SLUG`
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+./build/maskwrightctl fw dry-run --pin 203.0.113.9:51820 --allow-lan
+```
+To syntax-check without touching your firewall (namespace only):
+```
+./build/maskwrightctl fw dry-run --pin 203.0.113.9:51820 --allow-lan \
+    > /tmp/mw.nft
+unshare -rmn nft -c -f /tmp/mw.nft && echo "ruleset is valid"
+```
+
+**Not tested / known gaps**
+- Nothing is applied to the host yet: there is no backend, no `--dev-revert-after`
+  and no `disarm` in this half (M3.2b).
+- The chain filters output only. That is where leaks happen; inbound filtering
+  is not part of this ruleset.
+- LAN mode always adds IPv6 ULA/link-local ranges; the IPv6 kill switch itself
+  is M4.4.
+- A pin allows the whole port on both protocols; the protocol is not selectable.
+- The generated text is syntax-checked but no traffic test was run (M3.6).
+- No rule compiler or profiles yet: config comes from flags.
+
+**Risks / decisions I made**
+- Split M3.2 rather than land ~600 lines of firewall code at once. You see and
+  approve the ruleset before any apply path exists.
+- Table replacement uses `table { }` + `delete table` + `table { ... }` in one
+  transaction; verified idempotent twice in a namespace.
+- Rejected hostname pins: a kill switch that resolves DNS to find its exception
+  defeats itself.
+- Four pins maximum keeps the text buffer and flag parsing simple.
+- `fw dry-run` deliberately ignores `--socket`; it is local and read-only.
+
+**Proposed next task:** M3.2b — nft backend (`nft -f` via exec, temp file,
+atomic), `fw apply --dev-revert-after=<seconds>`, `maskwrightctl disarm`,
+fake-nft unit tests, and a namespace smoke test. No host apply without your
+explicit go-ahead.
