@@ -462,7 +462,7 @@ classification, and netlink events.
 ---
 
 ### M2.1 — Interface enumeration, classification, netlink events
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `98757dd`
 
 **What I did**
 Added the network-interface layer: a snapshot of current interfaces via
