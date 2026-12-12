@@ -1178,7 +1178,7 @@ approval for the blocked ruleset and a host-test plan.
 ---
 
 ### M3.4 — IP monitor wired to the kill switch; VPN endpoint pinning
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `524708a`
 
 **What I did**
 The daemon can now own the kill switch. With `--kill-switch --expect-ip IP`,
