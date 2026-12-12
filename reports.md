@@ -768,7 +768,7 @@ for testing. If you prefer, M3.1 (firewall interface + mock) can go first.
 ---
 
 ### M2.4b — Geo derivation, offline backend
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `d6c6a83`
 
 **What I did**
 Added an offline geo source on top of M2.4a. The daemon now accepts
