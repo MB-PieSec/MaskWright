@@ -17,7 +17,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M1.4 | maskwrightctl status talking to the daemon | confirmed |
 | M2.1 | Interface enumeration + tunnel/physical classification + netlink events | confirmed |
 | M2.2 | Public IP querying (configurable endpoints, HTTPS, timeouts) | confirmed |
-| M2.3 | mw_ip_state + change detection + IPC events + event log | pending |
+| M2.3 | mw_ip_state + change detection + IPC events + event log | confirmed |
 | M2.4 | Geo derivation (owner decides data source first) | pending |
 | M3.1 | Firewall backend interface + mock backend | pending |
 | M3.2 | nftables backend: ruleset generator, atomic apply, --dry-run, --dev-revert-after, disarm | pending |

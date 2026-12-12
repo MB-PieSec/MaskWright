@@ -1,0 +1,119 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include <mw/eventlog.h>
+#include <mw/mem.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#define MW_EVENTLOG_LINE_MAX 512
+
+struct mw_eventlog {
+    int fd;
+};
+
+static const char *level_name(mw_log_level level)
+{
+    switch (level) {
+    case MW_LOG_ERROR: return "ERROR";
+    case MW_LOG_WARN:  return "WARN";
+    case MW_LOG_INFO:  return "INFO";
+    case MW_LOG_DEBUG: return "DEBUG";
+    }
+    return "INFO";
+}
+
+static mw_err write_all(int fd, const char *buf, size_t len)
+{
+    while (len > 0) {
+        ssize_t n = write(fd, buf, len);
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return MW_ERR_IO;
+        }
+        if (n == 0)
+            return MW_ERR_IO;
+        buf += (size_t)n;
+        len -= (size_t)n;
+    }
+    return MW_OK;
+}
+
+mw_err mw_eventlog_open(const char *path, mw_eventlog **out)
+{
+    mw_eventlog *log;
+    int fd;
+
+    if (!path || !out)
+        return MW_ERR_INVALID;
+    *out = NULL;
+
+    fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return MW_ERR_IO;
+    /* The log may contain network history: keep it private even if the file
+     * already existed with broader permissions. */
+    if (fchmod(fd, 0600) != 0) {
+        close(fd);
+        return MW_ERR_IO;
+    }
+
+    log = mw_calloc(1, sizeof *log);
+    if (!log) {
+        close(fd);
+        return MW_ERR_NOMEM;
+    }
+    log->fd = fd;
+    *out = log;
+    return MW_OK;
+}
+
+mw_err mw_eventlog_write(mw_eventlog *log, mw_log_level level,
+                         const char *fmt, ...)
+{
+    char msg[MW_EVENTLOG_LINE_MAX];
+    char line[MW_EVENTLOG_LINE_MAX];
+    char stamp[32];
+    struct tm tm;
+    time_t now;
+    va_list ap;
+    int n;
+
+    if (!log || !fmt)
+        return MW_ERR_INVALID;
+
+    va_start(ap, fmt);
+    n = vsnprintf(msg, sizeof msg, fmt, ap);
+    va_end(ap);
+    if (n < 0 || (size_t)n >= sizeof msg)
+        return MW_ERR_RANGE; /* refuse to log a silently truncated entry */
+
+    now = time(NULL);
+    if (!gmtime_r(&now, &tm))
+        return MW_ERR_IO;
+    if (strftime(stamp, sizeof stamp, "%Y-%m-%dT%H:%M:%SZ", &tm) == 0)
+        return MW_ERR_IO;
+
+    n = snprintf(line, sizeof line, "%s %-5s %s\n", stamp, level_name(level),
+                 msg);
+    if (n < 0 || (size_t)n >= sizeof line)
+        return MW_ERR_RANGE;
+    return write_all(log->fd, line, (size_t)n);
+}
+
+void mw_eventlog_close(mw_eventlog *log)
+{
+    if (!log)
+        return;
+    if (log->fd >= 0)
+        close(log->fd);
+    free(log);
+}

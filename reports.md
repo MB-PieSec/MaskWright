@@ -584,3 +584,97 @@ Live checks are the throwaway binaries `/tmp/opencode/ipcheck_live.c` and
 
 **Proposed next task:** M2.3 — `mw_ip_state`, change detection, IPC events and
 event log.
+
+---
+
+### M2.3 — IP state, change detection, IPC events, event log
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+The daemon now knows the current public IP. It checks at startup, every 5s
+(configurable with `--interval 1..3600`), and about 1s after a netlink
+link/address/route event. When the address changes
+it logs it and pushes an unsolicited event to subscribed IPC clients. Added a
+small `mw_ip_state` module (change detection, event JSON) and an append-only
+event log (0600, UTC timestamps, one line per entry). `maskwrightctl status`
+now shows the IP, whether a tunnel interface is present, and when the address
+was first seen. The daemon takes `--endpoint URL` (repeatable, max 4),
+`--interval SECONDS` and `--log PATH`; without endpoints it contacts nothing
+and checks are off.
+
+**Files changed**
+- `include/mw/ipmon.h`, `src/net/ipmon.c` — state update + event JSON
+- `include/mw/eventlog.h`, `src/common/eventlog.c` — open/append/close, 0600
+- `src/daemon/main.c` — poll loop with signal/IPC/netlink fds, dispatch,
+  startup/periodic/event-triggered checks, `--interval`, subscriber broadcast
+- `src/cli/main.c` — status prints ip/tunnel/since
+- `include/mw/json.h` — member cap 8 → 16 (status reply is 9 members)
+- `tests/test_ipmon.c`, `tests/test_eventlog.c`, `tests/test_json.c`
+- `CMakeLists.txt`, `tests/CMakeLists.txt` — sources and new tests
+- `docs/PROGRESS.md` — M2.3 status
+
+**How I verified it**
+- `./scripts/ci.sh` → `1/9 config` … `9/9 eventlog`, 100% (9 tests)
+- Live daemon with `https://api.ipify.org`: status showed the real IP, tunnel
+  `no`, stable `since` across two calls; SIGTERM exit 0, socket removed,
+  `events.log` present with mode 0600 and startup/IP/stop lines
+- No endpoints: status shows `ip: unknown`, log says `checks off`
+- Full event path in a throwaway `unshare -rmn` namespace with a local HTTPS
+  server and a private CA: startup IP `198.51.100.1`, subscriber ack, changed
+  server answer to `.2`, added an address to `lo` (netlink), daemon rechecked
+  after ~1s, subscriber received
+  `{"event":"ip-changed","ip":"198.51.100.2","family":4,"tunnel":0,"since":...}`
+- Event log unit test covers 0600 mode, timestamp/level format, append on
+  reopen, overlong entry rejection
+- `--interval 1` with no netlink event: daemon rechecked and the subscriber
+  received the event within ~1s, proving the fallback poll path
+- `--interval 0`, `--interval abc`, `--interval 9999` → exit 1 with a clear
+  message; `--help` lists the 1-3600 range
+- No hardcoded product name in `src/`, `include/`, `packaging/`
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+./build/maskwright-daemon --socket /tmp/mw.sock --log /tmp/mw.log \
+    --endpoint https://api.ipify.org &
+./build/maskwrightctl --socket /tmp/mw.sock status
+kill %1
+cat /tmp/mw.log
+```
+The event/subscriber harness is throwaway: `/tmp/opencode/mw23_sub.c`,
+`/tmp/opencode/mw23_server.py`, run under `unshare -rmn`.
+
+**Not tested / known gaps**
+- The daemon is still single-threaded: an IP check (up to ~10s per endpoint,
+  4 endpoints) blocks IPC and signal handling while it runs.
+- Dead subscribers are only reaped on the next broadcast; slots can stay
+  occupied until then (max 8).
+- No endpoint or interval configuration file or UI yet (M5.4); both come from
+  argv. A 5s poll is ~17k requests/day to the chosen endpoint.
+- The default log path `/var/log/<slug>/events.log` assumes the deployment
+  created the directory; the daemon does not create it.
+- Only the address and tunnel *presence* are tracked; which route actually
+  carries traffic is not (that arrives with the firewall work).
+- No IPv6-specific state or dual-stack comparison across endpoints (F1).
+- Event log has no rotation or size limit yet.
+- Windows backend still absent (M12).
+
+**Risks / decisions I made**
+- Default check interval 5s; netlink events shorten the next check to 1s;
+  `--interval` allows 1-3600s.
+- Status reply grew to 9 members, so the JSON parser cap rose to 16; the
+  "9 members are rejected" test now uses `MW_JSON_MAX_MEMBERS`.
+- Event bodies are unsolicited and have no `id`; they are identified by the
+  `event` key. Replies still echo `id`. One command per connection; only
+  `subscribe` keeps the connection open.
+- Event log lines use UTC (`...Z`) while stderr log lines stay plain.
+- `tunnel` means "a clearly tunnel-named interface exists", not "traffic goes
+  through it". The UI will need exact wording later.
+- This task is larger than the ~300-line guideline (roughly 700 lines with new
+  files); M2.3 was kept whole as defined. Say if you want smaller tasks split
+  up front next time.
+
+**Proposed next task:** M2.4 — geo derivation. **D1 is still open**: pick the
+data source (offline database you update vs an online endpoint) and its
+license before I start.

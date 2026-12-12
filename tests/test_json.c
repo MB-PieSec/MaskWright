@@ -109,14 +109,14 @@ int main(void)
         MW_CHECK(parse(buf, &obj) == MW_ERR_RANGE);
     }
 
-    /* Member cap: 8 fit, 9 are rejected. */
+    /* Member cap: MW_JSON_MAX_MEMBERS fit, one more is rejected. */
     {
-        char buf[256];
+        char buf[512];
         size_t pos = 0;
         int i;
 
         buf[pos++] = '{';
-        for (i = 0; i < 9; i++)
+        for (i = 0; i < MW_JSON_MAX_MEMBERS + 1; i++)
             pos += (size_t)snprintf(buf + pos, sizeof buf - pos,
                                     "%s\"m%d\":1", i ? "," : "", i);
         pos += (size_t)snprintf(buf + pos, sizeof buf - pos, "}");
@@ -125,13 +125,13 @@ int main(void)
 
         buf[0] = '{';
         pos = 1;
-        for (i = 0; i < 8; i++)
+        for (i = 0; i < MW_JSON_MAX_MEMBERS; i++)
             pos += (size_t)snprintf(buf + pos, sizeof buf - pos,
                                     "%s\"m%d\":1", i ? "," : "", i);
         pos += (size_t)snprintf(buf + pos, sizeof buf - pos, "}");
         MW_CHECK(pos < sizeof buf);
         MW_CHECK(parse(buf, &obj) == MW_OK);
-        MW_CHECK(obj.count == 8);
+        MW_CHECK(obj.count == MW_JSON_MAX_MEMBERS);
     }
 
     return mw_test_failures ? 1 : 0;

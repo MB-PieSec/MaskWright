@@ -29,8 +29,11 @@ int main(int argc, char **argv)
     uint64_t id = 0;
     uint64_t ok = 0;
     uint64_t pid = 0;
+    uint64_t tunnel = 0;
+    uint64_t since = 0;
     const char *status;
     const char *version;
+    const char *ip;
     const char *error;
     mw_err rc;
     int i;
@@ -111,5 +114,14 @@ int main(int argc, char **argv)
 
     printf("status: %s\npid: %llu\nversion: %s\n", status,
            (unsigned long long)pid, version);
+
+    ip = mw_json_str(&obj, "ip");
+    (void)mw_json_uint(&obj, "tunnel", &tunnel);
+    (void)mw_json_uint(&obj, "since", &since);
+    if (ip && ip[0] != '\0')
+        printf("ip: %s\ntunnel: %s\nsince: %llu\n", ip,
+               tunnel ? "yes" : "no", (unsigned long long)since);
+    else
+        printf("ip: unknown (no endpoints configured or no answer yet)\n");
     return 0;
 }

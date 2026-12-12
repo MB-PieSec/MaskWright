@@ -32,6 +32,16 @@ add_executable(test_ipcheck test_ipcheck.c)
 target_link_libraries(test_ipcheck PRIVATE mw_common mw_hardening)
 add_test(NAME ipcheck COMMAND test_ipcheck)
 
+add_executable(test_ipmon test_ipmon.c)
+target_link_libraries(test_ipmon PRIVATE mw_common mw_hardening)
+add_test(NAME ipmon COMMAND test_ipmon)
+
+add_executable(test_eventlog test_eventlog.c)
+target_link_libraries(test_eventlog PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_eventlog PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME eventlog COMMAND test_eventlog)
+
 # libFuzzer harnesses (M1.3/M1.4). Clang-only and opt-in, so plain gcc builds
 # and the normal ctest run stay clean.
 option(MW_BUILD_FUZZER "Build the libFuzzer IPC targets (requires Clang)" OFF)
