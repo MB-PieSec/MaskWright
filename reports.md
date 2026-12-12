@@ -1,0 +1,324 @@
+# Completion Reports
+
+Durable log of each task's completion report, milestone-coded as `M<milestone>.<task>`
+(or `Setup` for pre-milestone work). New reports are appended at the end, in the
+order the tasks were completed.
+
+A report's status is the status **at the time it was written**. The source of
+truth for current task status is `docs/PROGRESS.md`; `docs/THREAT_MODEL.md` holds
+permanent limits.
+
+---
+
+## Setup (pre-M0)
+
+### Setup — install dependencies
+**Status:** done
+
+**What I did**
+`apt` needed a sudo password I don't have, so I installed CMake through `pipx`
+(already present, isolated venv, no system changes, reversible with
+`pipx uninstall cmake`). Got CMake/CTest 4.5.1 on PATH. Fixed `.env` from mode
+664 (world-readable) to `600` and confirmed `gcc` 13 is present. Did not touch
+git at that point.
+
+**Files changed**
+- `.env` — permissions only, 664 → 600. Contents never read or printed.
+
+**How I verified it**
+- `pipx install cmake` → cmake 4.5.1, apps `cmake`, `ctest`, `cpack`, `ccmake`
+- `bash -lc 'command -v cmake && cmake --version'` → 4.5.1
+- `gcc -dumpversion` → 13; `stat .env` → 600
+
+**Not tested / known gaps**
+- Didn't use apt (password-gated). Didn't test the repo token against GitHub.
+- `nft` (1.0.9) and `gh` (absent) untouched; `gh` not needed with a token.
+
+**Risks / decisions I made**
+- pipx-installed CMake, not distro CMake. Fine for local dev; use system CMake
+  if CI/packaging needs it later.
+- `.env` must be git-ignored before any commit; handled in M0.1.
+
+**Proposed next task:** M0.1.
+
+---
+
+## M0 — Foundation
+
+### M0.1 — Repo scaffold, CMake, flags, docs, branding
+**Status:** confirmed · **Commit:** `e2865ed`
+
+**What I did**
+Set up the project skeleton: a CMake build in C99 with the §8 warning/hardening
+flags (and ASan+UBSan in Debug), the temporary product name defined in one place
+and generated into `branding.h`, a `PROGRESS.md` with every milestone task listed,
+an honest `THREAT_MODEL.md` stub, and a `.gitignore` that keeps the token out of
+git. Initialized a local git repo on `main` and added the GitHub repo as
+`origin`, without committing or pushing. The build produces `libmw_common.a`
+with a `mw_version()` helper.
+
+**Files changed**
+- `CMakeLists.txt` — C99, flags, Debug sanitizers, generates `branding.h`, `mw_common`
+- `include/mw/branding.h.in` — name/slug/version template (single source = CMake)
+- `include/mw/version.h`, `src/common/version.c` — `mw_version()`
+- `docs/PROGRESS.md` — all M0–M13 tasks, statuses, open decisions
+- `docs/THREAT_MODEL.md` — stub
+- `.gitignore` — `/.env`, `/build/`
+
+**How I verified it**
+- `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j` → `[100%] Built target mw_common`
+- `grep -rn Maskwright src include docs` → none (name only in `CMakeLists.txt`)
+- `nm build/libmw_common.a | grep mw_version` → `T mw_version`
+- `git check-ignore -v .env` → ignored
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j
+cat build/include/mw/branding.h
+git status --short      # .env must NOT appear
+git remote -v
+```
+
+**Not tested / known gaps**
+- No executable yet, so link-side hardening (`-pie`, full RELRO, ASan link) was
+  defined but not exercised (first binary was M0.2).
+- `ctest` ran zero tests (harness was M0.4).
+- Didn't test the token against GitHub and didn't push.
+
+**Risks / decisions I made**
+- Debug sanitizers gated on `CMAKE_BUILD_TYPE == Debug`, assuming a single-config
+  generator; left a `shortcut:` comment.
+- `branding.h` generated at build time (CMake is the only place the name appears).
+- `.env` is 600 and git-ignored; the token is never read or logged.
+
+**Proposed next task:** M0.2 (needs D2, the CUI release tag).
+
+---
+
+### M0.2 — Add pinned CUI + hello window
+**Status:** confirmed · **Commit:** `539dea0`
+
+**What I did**
+Added CUI at release **v1.5.0** via `FetchContent` and built a small native
+window on top of it. The window shows the product name (from `branding.h`), a
+greeting, and the version from `mw_version()`. Moved the hardening flags into an
+`mw_hardening` INTERFACE target so third-party CUI is not compiled with
+`-Werror`/`-Wpedantic`, and let CUI use GNU extensions since it relies on POSIX
+APIs. Verified with CUI's screenshot mode.
+
+**Files changed**
+- `CMakeLists.txt` — `mw_hardening`; CUI `FetchContent` pinned to `v1.5.0`; `maskwright` executable
+- `src/ui/main.c` — hello window
+- `docs/PROGRESS.md` — M0.2 status; D2 recorded as v1.5.0
+
+**How I verified it**
+- Configure found X11; build reached `[100%] Built target maskwright` with `-Werror` clean
+- `CUI_SCREENSHOT=/tmp/opencode/hello.png CUI_SCREENSHOT_FRAMES=10 ./build/maskwright` → exit 0, 12,504-byte PNG
+- PNG showed "Maskwright", "Hello window.", "Version 0.1.0"
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j
+./build/maskwright
+```
+
+**Not tested / known gaps**
+- X11 only, software screenshot; no Wayland, Windows, interactive input, or resize.
+- Debug (ASan/UBSan) build only; no Release size check.
+- First configure needs network to fetch CUI (pinned tag, cached in `build/_deps`).
+
+**Risks / decisions I made**
+- `FetchContent` (CUI's recommended path) rather than vendoring.
+- CUI target set to `C_EXTENSIONS ON`; our code stays strict C99.
+- Executable name from `MW_PRODUCT_SLUG`; M13.3 renames from one place.
+- The verification run briefly opened a window on the display.
+
+**Proposed next task:** M0.3.
+
+---
+
+### M0.3 — Common library: errors, logging, memory, config
+**Status:** confirmed · **Commit:** `a595808`
+
+**What I did**
+Added the first shared modules under `mw_common`: explicit error codes with
+readable text, a leveled logger to stderr, overflow-checked memory helpers, and a
+config loader. The loader parses `key = value` text, skips blank lines and `#`
+comments, trims whitespace, and treats input as untrusted with hard length
+limits. Not wired into a consumer yet.
+
+**Files changed**
+- `include/mw/err.h`, `src/common/err.c`
+- `include/mw/log.h`, `src/common/log.c`
+- `include/mw/mem.h`, `src/common/mem.c`
+- `include/mw/config.h`, `src/common/config.c`
+- `CMakeLists.txt`, `docs/PROGRESS.md`
+
+**How I verified it**
+- `cmake --build build -j` → clean under `-Wall -Wextra -Wpedantic -Werror`
+- Ad-hoc assert self-check → PASS (missing file, parse, duplicate-wins, empty
+  value, trimming, unknown key, overflow, `mw_strerror`)
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+cmake --build build -j
+cc -std=c99 -Wall -Wextra -Wpedantic -Werror -Iinclude -Ibuild/include \
+   src/common/{err,log,mem,config,version}.c /tmp/opencode/test_config.c \
+   -o /tmp/opencode/test_config && /tmp/opencode/test_config && echo PASS
+```
+
+**Not tested / known gaps**
+- Self-check lived in `/tmp`; permanent harness is M0.4.
+- Logging is stderr only; append-only event log (F20) is later.
+- `mw_memzero` is a volatile-write stopgap; becomes `sodium_memzero` at M7.1.
+- ASCII whitespace only; log level not thread-synchronized.
+
+**Risks / decisions I made**
+- Config format is `key = value` (AGENTS didn't specify). Limits: 256 entries,
+  1024-byte lines, 128-byte keys, 1024-byte values; duplicates: last wins.
+- Error codes are a fixed enum; new ones get appended.
+
+**Proposed next task:** M0.4.
+
+---
+
+### M0.4 — Test harness + CI-style script
+**Status:** confirmed · **Commit:** `fcc50a9`
+
+**What I did**
+Added a tiny in-repo test harness (no framework) and two unit tests wired into
+CTest: config loader and memory/error helpers. Added `scripts/ci.sh`, which
+configures a Debug build (ASan/UBSan), builds, and runs the suite.
+
+**Files changed**
+- `tests/mw_test.h`, `tests/test_config.c`, `tests/test_mem.c`
+- `tests/data/config_basic.conf`, `tests/data/config_bad.conf`
+- `tests/CMakeLists.txt`, `scripts/ci.sh`
+- `CMakeLists.txt`, `docs/PROGRESS.md`
+
+**How I verified it**
+- `./scripts/ci.sh` → `1/2 config Passed`, `2/2 mem Passed`, 100% passed
+- Test targets build under `-Werror` and run with ASan/UBSan; clean
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+```
+
+**Not tested / known gaps**
+- Release/MinSizeRel builds not run (Debug only).
+- No fuzzing (M1.3, needs D5).
+- `scripts/ci.sh` assumes a single-config generator and rebuilds `build/` as Debug.
+
+**Risks / decisions I made**
+- Harness is a header with a `static` counter, one translation unit per test.
+- Fixture path is baked in via `-DMW_TEST_DATA_DIR=...`.
+
+**Proposed next task:** M1.1.
+
+---
+
+## M1 — Daemon and IPC
+
+### M1.1 — Daemon skeleton + systemd unit
+**Status:** confirmed · **Commit:** `9100d15`
+
+**What I did**
+Added a foreground daemon that logs its start, blocks `SIGINT`/`SIGTERM`, and
+waits for them synchronously with `sigwaitinfo` (no async-handler race), then
+logs and exits. No IPC or timers yet. Added a systemd unit template generated
+into the build dir from branding variables; not installed or enabled.
+
+**Files changed**
+- `src/daemon/main.c`
+- `packaging/systemd/service.in`
+- `CMakeLists.txt` — `${slug}-daemon`, `GNUInstallDirs`, `configure_file`
+- `docs/PROGRESS.md`
+
+**How I verified it**
+- Build → `[100%] Built target maskwright-daemon`
+- SIGTERM → exit 0, logs start / received SIGTERM / stopped
+- SIGINT → exit 0, same shape
+- `ps -eo pid,comm | grep -i maskwright` → none left
+- `grep -rn Maskwright src include packaging` → none
+- `./scripts/ci.sh` → 100% (2 tests)
+- Generated unit: `ExecStart=/usr/local/bin/maskwright-daemon`
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+cmake --build build -j
+./build/maskwright-daemon        # logs start; Ctrl+C for clean shutdown
+cat build/maskwright.service
+```
+
+**Not tested / known gaps**
+- Unit generated but not installed/enabled; not tested under real systemd.
+- Daemon runs as root for now; capability dropping is a later task.
+- No IPC, timers, or state machine.
+- Windows service is M12.3.
+
+**Risks / decisions I made**
+- `sigwaitinfo` + blocked signals to avoid the check-then-pause race; future
+  threads must inherit the mask.
+- No daemonization; foreground is correct for systemd `Type=simple`.
+- `${slug}-daemon` and `${slug}.service`, derived for M13.3.
+- `_POSIX_C_SOURCE 200809L` because the build is strict C99.
+
+**Proposed next task:** M1.2.
+
+---
+
+### M1.2 — IPC server/client library
+**Status:** confirmed · **Commit:** `efd4a9b`
+
+**What I did**
+Added a Unix-domain-socket IPC library. Wire format is a 6-byte frame header —
+2-byte big-endian version + 4-byte big-endian body length — then the body,
+capped at 64 KiB. The server binds the socket, chmods it `0660`, refuses to
+clobber a non-socket file, and reads `SO_PEERCRED` for pid/uid/gid. Send/recv
+handle partial I/O, `EINTR`, and `SIGPIPE` (`MSG_NOSIGNAL`). The body is opaque
+here; JSON parsing is M1.3.
+
+**Files changed**
+- `include/mw/ipc.h`
+- `src/daemon/ipc_linux.c`
+- `tests/test_ipc.c`
+- `tests/CMakeLists.txt`
+- `CMakeLists.txt`
+- `docs/PROGRESS.md`
+
+**How I verified it**
+- `./scripts/ci.sh` → `1/3 config`, `2/3 mem`, `3/3 ipc` all Passed; 100% (3 tests)
+- `ipc` test checks: default path ends in `/daemon.sock`; a regular file at the
+  path is refused and not deleted; bound socket is a socket with mode 0660;
+  client/server `"hello"` round-trip; `SO_PEERCRED` uid matches; a bad version
+  byte is rejected with `MW_ERR_PARSE`
+- No leftover `.sock` files
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+```
+
+**Not tested / known gaps**
+- No JSON body parsing/validation (M1.3, with fuzzing).
+- Oversize-length rejection isn't directly unit-tested (version mismatch is).
+- Not wired into the daemon or a CLI (M1.4).
+- Library does not set socket group ownership; 0660 relies on deployment.
+- `recv` is blocking with no timeout; a silent client could stall a synchronous
+  accept loop. Poll/timeout handling is future work (M1.4+).
+
+**Risks / decisions I made**
+- Frame format `version(2, BE) + length(4, BE) + body`, max 64 KiB.
+- `recv` returns a pointer into the connection's reusable buffer, valid until the
+  next `recv`/`close`.
+- Server only removes a stale entry if it is a socket.
+- Linux-only `SOCK_CLOEXEC`, `accept4`, `SO_PEERCRED`, `MSG_NOSIGNAL`; Windows M12.3.
+
+**Proposed next task:** M1.3 (needs D5: libFuzzer vs AFL).
