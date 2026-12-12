@@ -1096,3 +1096,81 @@ removes the rules even if you close the terminal.
 **Proposed next task:** M3.3 — kill switch state machine (`INIT`, `ARMED_OK`,
 `BLOCKED_IP_CHANGED`, `BLOCKED_NO_CONNECTION`, `PAUSED_BY_USER`) with unit
 tests for every transition. It is pure logic and touches no system state.
+
+---
+
+### M3.3 — Kill switch state machine
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+Added the pure state machine from F8. It knows five states and moves only on
+explicit events: `INIT` waits for a successful arming; `ARMED_OK` blocks on an
+IP change or a lost connection; either blocked state resumes only on an
+explicit user confirmation or (if enabled) when the expected IP returns within
+the configured window. Auto-resume is off by default. A pause is timed and
+remembers the state it came from; if the IP changes or the connection drops
+while paused, the pause ends in the matching blocked state instead of silently
+accepting the new identity. The module never touches the firewall or the
+network; it only reports transitions so the daemon can act on them in M3.4.
+`mw_ks_result` carries from/to/changed for logging.
+
+**Files changed**
+- `include/mw/killswitch.h` — states, events, contract and transition diagram
+- `src/core/killswitch.c` — transitions, auto-resume window, pause handling
+- `tests/test_ks.c` — transition and edge-case tests
+- `CMakeLists.txt`, `tests/CMakeLists.txt`
+- `docs/PROGRESS.md`
+
+**How I verified it**
+- `./scripts/ci.sh` → **16/16 passed** (new `ks`; ASan/UBSan clean)
+- Tested every transition plus ignored events: INIT only accepts ARMED; ARMED
+  blocks on IP change and connection loss; both blocked states resume on user
+  confirmation; blocked states switch to the more accurate state and restart
+  the window; auto-resume off, off-by-one at the window edge, timestamp before
+  the block, and auto-resume after a lost connection
+- Pause: entry from armed and blocked, early expiry ignored, expiry restores
+  the previous state, extension keeps the original state, invalid/oversized/
+  overflow durations rejected, pausing from INIT rejected
+- Pause + change: IP change and connection loss while paused end blocked on
+  expiry or explicit resume; expected IP returning during the pause clears the
+  pending block; pause-until is 0 outside a pause
+- State names and all argument checks; `mw_ks_step`/`mw_ks_pause` always fill
+  the result struct
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+./build/tests/test_ks && echo "state machine ok"
+```
+There is no UI or CLI surface yet; this is internal logic.
+
+**Not tested / known gaps**
+- Not wired to the IP monitor, firewall, event log, or UI. Nothing observes a
+  real IP yet; M3.4 does that.
+- Pause expiry is event-driven: the daemon must send `PAUSE_EXPIRED` when the
+  time passes (M3.4). No timer lives in this module.
+- No persistence across daemon restarts (M3.5).
+- No integration test with real network events (M3.6).
+
+**Risks / decisions I made**
+- `CONNECTION_OK` means "the expected IP is reachable", not "any connection
+  works"; the caller compares the observed IP.
+- Auto-resume requires `auto_resume_secs > 0`, is inclusive at N seconds from
+  the block, and a repeated `IP_CHANGED` does not reset the window (only a
+  different blocked state does).
+- Pausing while blocked returns to blocked on expiry: the user confirmed the
+  pause, not the IP.
+- If the IP changes during a pause and then the expected IP returns, the pause
+  is clean again and ends in the state before the pause.
+- Latest change during a pause wins when both an IP change and a connection
+  loss occur.
+- Pause is capped at one day to keep the timer bounded.
+- The struct is public by value (no allocation); the header marks fields as
+  private.
+
+**Proposed next task:** M3.4 — wire the IP monitor to the state machine:
+compare the observed IP with the expected one, feed events, apply the blocked
+or armed ruleset through the M3.2 backend, and log every transition. This is
+the first task that makes the daemon change the firewall, so it needs explicit
+approval for the blocked ruleset and a host-test plan.

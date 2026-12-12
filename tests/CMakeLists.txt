@@ -71,6 +71,10 @@ target_compile_definitions(test_fw_nft PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME fw_nft COMMAND test_fw_nft)
 
+add_executable(test_ks test_ks.c)
+target_link_libraries(test_ks PRIVATE mw_common mw_hardening)
+add_test(NAME ks COMMAND test_ks)
+
 # libFuzzer harnesses (M1.3/M1.4). Clang-only and opt-in, so plain gcc builds
 # and the normal ctest run stay clean.
 option(MW_BUILD_FUZZER "Build the libFuzzer IPC targets (requires Clang)" OFF)

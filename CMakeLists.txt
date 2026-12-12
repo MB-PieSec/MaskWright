@@ -61,6 +61,7 @@ add_library(mw_common STATIC
     src/net/ipmon.c
     src/net/geo.c
     src/net/geodb.c
+    src/core/killswitch.c
     src/fw/fw.c
     src/fw/fw_mock.c
     src/fw/fw_nft.c
