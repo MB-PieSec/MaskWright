@@ -1,0 +1,5 @@
+# Never commit local secrets (GitHub token lives here).
+/.env
+
+# Build output.
+/build/

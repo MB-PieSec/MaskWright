@@ -1,0 +1,16 @@
+#ifndef MW_BRANDING_H
+#define MW_BRANDING_H
+
+/*
+ * Generated from CMakeLists.txt. Do not edit the generated header.
+ * Change MW_PRODUCT_NAME / MW_PRODUCT_SLUG in CMakeLists.txt instead.
+ */
+#define MW_PRODUCT_NAME "@MW_PRODUCT_NAME@"
+#define MW_PRODUCT_SLUG "@MW_PRODUCT_SLUG@"
+
+#define MW_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define MW_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define MW_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define MW_VERSION_STRING "@PROJECT_VERSION@"
+
+#endif /* MW_BRANDING_H */

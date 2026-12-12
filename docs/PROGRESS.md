@@ -1,0 +1,80 @@
+# Progress
+
+Status values: `pending`, `in-progress`, `awaiting-confirmation`, `confirmed`.
+
+The owner, not the agent, marks a task `confirmed`. The agent moves a task to
+`awaiting-confirmation` and stops.
+
+| Task | Title | Status |
+|---|---|---|
+| M0.1 | Repo scaffold, CMake, compiler flags, PROGRESS.md, THREAT_MODEL.md stub, branding macro | confirmed |
+| M0.2 | Add CUI (pinned), hello window, confirm it builds and runs on Linux | pending |
+| M0.3 | Common library: logging, error codes, safe memory helpers, config loader | pending |
+| M0.4 | Test harness + CI-style script (ctest, ASan/UBSan debug preset) | pending |
+| M1.1 | Daemon skeleton, main loop, signal handling, systemd unit (not enabled yet) | pending |
+| M1.2 | IPC server/client library (Unix socket, SO_PEERCRED, framing, versioning) | pending |
+| M1.3 | IPC parser unit tests + fuzz target | pending |
+| M1.4 | maskwrightctl status talking to the daemon | pending |
+| M2.1 | Interface enumeration + tunnel/physical classification + netlink events | pending |
+| M2.2 | Public IP querying (configurable endpoints, HTTPS, timeouts) | pending |
+| M2.3 | mw_ip_state + change detection + IPC events + event log | pending |
+| M2.4 | Geo derivation (owner decides data source first) | pending |
+| M3.1 | Firewall backend interface + mock backend | pending |
+| M3.2 | nftables backend: ruleset generator, atomic apply, --dry-run, --dev-revert-after, disarm | pending |
+| M3.3 | Kill switch state machine + unit tests | pending |
+| M3.4 | Wire IP monitor to kill switch; VPN endpoint pinning | pending |
+| M3.5 | Persistence across daemon crash + fail-closed at boot (systemd ordering) | pending |
+| M3.6 | Integration test in a network namespace | pending |
+| M4.1 | Local resolver/forwarder (plain DNS first) | pending |
+| M4.2 | System resolver integration (systemd-resolved / NetworkManager / resolv.conf) with restore | pending |
+| M4.3 | DNS leak firewall rules | pending |
+| M4.4 | IPv6 block/allow-in-tunnel | pending |
+| M4.5 | DoT/DoH upstream | pending |
+| M5.1 | UI app skeleton, daemon connection state, dashboard (read-only) | pending |
+| M5.2 | Kill switch status + pause/panic controls | pending |
+| M5.3 | Event log screen | pending |
+| M5.4 | Settings screen (endpoints, intervals, interfaces to protect) | pending |
+| M6.1 | Profile data model + storage + UI | pending |
+| M6.2 | Rule model + compiler + golden tests | pending |
+| M6.3 | Rules UI | pending |
+| M6.4 | Apply rules to firewall/resolver | pending |
+| M7.1 | Encrypted history file (libsodium) + unlock flow | pending |
+| M7.2 | PSL domain extraction | pending |
+| M7.3 | Mismatch detection in the resolver (halt) + UI dialog with descriptive message | pending |
+| M7.4 | Allow once / remember / block actions, wipe/export/forget | pending |
+| M8.1 | TZ backend (Linux timedate1 D-Bus), store/revert original | pending |
+| M8.2 | Global toggle + auto-revert + panic revert | pending |
+| M8.3 | Profile-driven timezone modes | pending |
+| M9.1 | cgroup v2 launcher + env (TZ, LANG) | pending |
+| M9.2 | Per-app firewall rules via cgroup match | pending |
+| M9.3 | Optional network namespace mode | pending |
+| M10.1 | Native messaging host (C) + manifests for Firefox/Chromium | pending |
+| M10.2 | Extension: WebRTC policy | pending |
+| M10.3 | Extension: geolocation + timezone + locale overrides | pending |
+| M10.4 | Extension: hostname reporting + interstitial page | pending |
+| M10.5 | Hardened browser profile launcher | pending |
+| M10.6 | Fingerprint consistency (fixed per-profile seed) | pending |
+| M11.1 | Leak self-test + kill switch drill | pending |
+| M11.2 | Reconnect command + endpoint pinning UX | pending |
+| M11.3 | IP reputation check (optional) | pending |
+| M11.4 | Panic shortcut / global hotkey helper (separate approval) | pending |
+| M12.1 | Windows build of UI/CUI | pending |
+| M12.2 | WFP firewall backend + persistent boot filters | pending |
+| M12.3 | Windows timezone, named pipe IPC, service | pending |
+| M12.4 | Per-app rules via WFP app-id | pending |
+| M13.1 | Security review pass, threat model update, fuzzing run | pending |
+| M13.2 | Packaging (deb/AppImage/installer), user docs, recovery guide | pending |
+| M13.3 | Final name decision and rename | pending |
+
+## Open decisions
+
+These are owner decisions; the agent must not guess them (AGENTS.md §15).
+
+| # | Decision | Needed by |
+|---|---|---|
+| D1 | Geo data source (offline database vs online endpoint) and its license | M2.4 |
+| D2 | CUI release tag to pin | M0.2 |
+| D3 | History key storage (passphrase only vs OS keyring) | M7.1 |
+| D4 | Preferred IP-check endpoints / own server | M2.2 |
+| D5 | Fuzzing tool (libFuzzer vs AFL) | M1.3 |
+| D6 | Final product name | M13.3 |
