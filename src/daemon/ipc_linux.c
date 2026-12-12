@@ -1,0 +1,354 @@
+/* Linux Unix-domain-socket IPC. Uses SO_PEERCRED and accept4, so ask for the
+ * GNU interfaces explicitly; our build is otherwise strict C99. */
+#define _GNU_SOURCE
+
+#include <mw/branding.h>
+#include <mw/ipc.h>
+#include <mw/mem.h>
+#include <errno.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#define MW_IPC_HEADER   6u
+#define MW_IPC_BACKLOG  16
+#define MW_IPC_SUN_MAX  (sizeof(((struct sockaddr_un *)0)->sun_path))
+
+struct mw_ipc_server {
+    int fd;
+    char path[MW_IPC_SUN_MAX];
+};
+
+struct mw_ipc_conn {
+    int fd;
+    mw_ipc_peer peer;
+    uint8_t *buf;
+    size_t cap;
+};
+
+static void put_u16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v >> 8);
+    p[1] = (uint8_t)v;
+}
+
+static void put_u32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)v;
+}
+
+static uint16_t get_u16(const uint8_t *p)
+{
+    return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static uint32_t get_u32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
+           ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+}
+
+static mw_err send_all(int fd, const void *buf, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+
+    while (len > 0) {
+        ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return MW_ERR_IO;
+        }
+        if (n == 0)
+            return MW_ERR_IO;
+        p += (size_t)n;
+        len -= (size_t)n;
+    }
+    return MW_OK;
+}
+
+static mw_err recv_all(int fd, void *buf, size_t len)
+{
+    uint8_t *p = (uint8_t *)buf;
+
+    while (len > 0) {
+        ssize_t n = recv(fd, p, len, 0);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return MW_ERR_IO;
+        }
+        if (n == 0)
+            return MW_ERR_IO; /* peer closed */
+        p += (size_t)n;
+        len -= (size_t)n;
+    }
+    return MW_OK;
+}
+
+static void read_peer(int fd, mw_ipc_peer *peer)
+{
+    struct ucred cred;
+    socklen_t cred_len = sizeof cred;
+
+    peer->pid = (pid_t)-1;
+    peer->uid = (uid_t)-1;
+    peer->gid = (gid_t)-1;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) == 0) {
+        peer->pid = cred.pid;
+        peer->uid = cred.uid;
+        peer->gid = cred.gid;
+    }
+}
+
+static mw_err conn_new(int fd, mw_ipc_conn **out)
+{
+    mw_ipc_conn *conn = mw_calloc(1, sizeof *conn);
+
+    if (!conn)
+        return MW_ERR_NOMEM;
+    conn->fd = fd;
+    read_peer(fd, &conn->peer);
+    *out = conn;
+    return MW_OK;
+}
+
+static void make_addr(const char *path, size_t path_len,
+                      struct sockaddr_un *addr, socklen_t *addr_len)
+{
+    memset(addr, 0, sizeof *addr);
+    addr->sun_family = AF_UNIX;
+    memcpy(addr->sun_path, path, path_len + 1);
+    *addr_len = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + path_len + 1);
+}
+
+mw_err mw_ipc_default_path(char *buf, size_t len)
+{
+    int n;
+
+    if (!buf)
+        return MW_ERR_INVALID;
+    n = snprintf(buf, len, "/run/%s/daemon.sock", MW_PRODUCT_SLUG);
+    if (n < 0 || (size_t)n >= len)
+        return MW_ERR_RANGE;
+    return MW_OK;
+}
+
+mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out)
+{
+    struct sockaddr_un addr;
+    socklen_t addr_len;
+    mw_ipc_server *server;
+    struct stat st;
+    size_t path_len;
+    int fd;
+
+    if (!path || !out)
+        return MW_ERR_INVALID;
+    *out = NULL;
+    path_len = strlen(path);
+    if (path_len == 0 || path_len >= MW_IPC_SUN_MAX)
+        return MW_ERR_RANGE;
+
+    server = mw_calloc(1, sizeof *server);
+    if (!server)
+        return MW_ERR_NOMEM;
+    server->fd = -1;
+
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        goto fail;
+    make_addr(path, path_len, &addr, &addr_len);
+
+    /* Remove a stale socket from a previous run, but never delete a regular
+     * file or anything else that happens to sit at the path. */
+    if (lstat(path, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode))
+            goto fail;
+        if (unlink(path) != 0)
+            goto fail;
+    } else if (errno != ENOENT) {
+        goto fail;
+    }
+    if (bind(fd, (struct sockaddr *)&addr, addr_len) != 0)
+        goto fail;
+    if (chmod(path, 0660) != 0)
+        goto fail;
+    if (listen(fd, MW_IPC_BACKLOG) != 0)
+        goto fail;
+
+    server->fd = fd;
+    memcpy(server->path, path, path_len + 1);
+    *out = server;
+    return MW_OK;
+
+fail:
+    if (fd >= 0)
+        close(fd);
+    free(server);
+    return MW_ERR_IO;
+}
+
+int mw_ipc_server_fd(const mw_ipc_server *server)
+{
+    return server ? server->fd : -1;
+}
+
+mw_err mw_ipc_server_accept(mw_ipc_server *server, mw_ipc_conn **out)
+{
+    int fd;
+    mw_err rc;
+
+    if (!server || !out)
+        return MW_ERR_INVALID;
+    *out = NULL;
+
+    do {
+        fd = accept4(server->fd, NULL, NULL, SOCK_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
+    if (fd < 0)
+        return MW_ERR_IO;
+
+    rc = conn_new(fd, out);
+    if (rc != MW_OK)
+        close(fd);
+    return rc;
+}
+
+void mw_ipc_server_close(mw_ipc_server *server)
+{
+    if (!server)
+        return;
+    if (server->fd >= 0)
+        close(server->fd);
+    if (server->path[0] != '\0')
+        unlink(server->path);
+    free(server);
+}
+
+mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out)
+{
+    struct sockaddr_un addr;
+    socklen_t addr_len;
+    size_t path_len;
+    int fd;
+    int rc;
+    mw_err err;
+
+    if (!path || !out)
+        return MW_ERR_INVALID;
+    *out = NULL;
+    path_len = strlen(path);
+    if (path_len == 0 || path_len >= MW_IPC_SUN_MAX)
+        return MW_ERR_RANGE;
+
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return MW_ERR_IO;
+    make_addr(path, path_len, &addr, &addr_len);
+
+    do {
+        rc = connect(fd, (struct sockaddr *)&addr, addr_len);
+    } while (rc != 0 && errno == EINTR);
+    if (rc != 0) {
+        close(fd);
+        return MW_ERR_IO;
+    }
+
+    err = conn_new(fd, out);
+    if (err != MW_OK)
+        close(fd);
+    return err;
+}
+
+int mw_ipc_conn_fd(const mw_ipc_conn *conn)
+{
+    return conn ? conn->fd : -1;
+}
+
+const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn)
+{
+    return conn ? &conn->peer : NULL;
+}
+
+mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
+{
+    uint8_t header[MW_IPC_HEADER];
+    mw_err rc;
+
+    if (!conn)
+        return MW_ERR_INVALID;
+    if (len > MW_IPC_MAX_BODY)
+        return MW_ERR_RANGE;
+    if (len > 0 && !body)
+        return MW_ERR_INVALID;
+
+    put_u16(header, MW_IPC_VERSION);
+    put_u32(header + 2, (uint32_t)len);
+
+    rc = send_all(conn->fd, header, sizeof header);
+    if (rc != MW_OK || len == 0)
+        return rc;
+    return send_all(conn->fd, body, len);
+}
+
+mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
+{
+    uint8_t header[MW_IPC_HEADER];
+    uint32_t size;
+    mw_err rc;
+
+    if (!conn || !body || !len)
+        return MW_ERR_INVALID;
+    *body = NULL;
+    *len = 0;
+
+    rc = recv_all(conn->fd, header, sizeof header);
+    if (rc != MW_OK)
+        return rc;
+    if (get_u16(header) != MW_IPC_VERSION)
+        return MW_ERR_PARSE;
+
+    size = get_u32(header + 2);
+    if (size > MW_IPC_MAX_BODY)
+        return MW_ERR_RANGE;
+
+    if ((size_t)size > conn->cap) {
+        size_t want = size ? (size_t)size : 1;
+        uint8_t *grown = mw_realloc_array(conn->buf, want, 1);
+        if (!grown)
+            return MW_ERR_NOMEM;
+        conn->buf = grown;
+        conn->cap = want;
+    }
+
+    if (size > 0) {
+        rc = recv_all(conn->fd, conn->buf, size);
+        if (rc != MW_OK)
+            return rc;
+    }
+
+    *body = conn->buf;
+    *len = (size_t)size;
+    return MW_OK;
+}
+
+void mw_ipc_conn_close(mw_ipc_conn *conn)
+{
+    if (!conn)
+        return;
+    if (conn->fd >= 0)
+        close(conn->fd);
+    free(conn->buf);
+    mw_memzero(conn, sizeof *conn);
+    free(conn);
+}

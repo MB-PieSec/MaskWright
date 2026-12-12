@@ -38,6 +38,7 @@ add_library(mw_common STATIC
     src/common/log.c
     src/common/mem.c
     src/common/config.c
+    src/daemon/ipc_linux.c
 )
 target_include_directories(mw_common
     PUBLIC
