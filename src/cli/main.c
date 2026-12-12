@@ -34,6 +34,11 @@ int main(int argc, char **argv)
     const char *status;
     const char *version;
     const char *ip;
+    const char *country;
+    const char *region;
+    const char *city;
+    const char *timezone;
+    const char *loc;
     const char *error;
     mw_err rc;
     int i;
@@ -123,5 +128,23 @@ int main(int argc, char **argv)
                tunnel ? "yes" : "no", (unsigned long long)since);
     else
         printf("ip: unknown (no endpoints configured or no answer yet)\n");
+
+    country = mw_json_str(&obj, "country");
+    region = mw_json_str(&obj, "region");
+    city = mw_json_str(&obj, "city");
+    timezone = mw_json_str(&obj, "timezone");
+    loc = mw_json_str(&obj, "loc");
+    if ((country && country[0] != '\0') || (timezone && timezone[0] != '\0')) {
+        if (country && country[0] != '\0')
+            printf("country: %s\n", country);
+        if (region && region[0] != '\0')
+            printf("region: %s\n", region);
+        if (city && city[0] != '\0')
+            printf("city: %s\n", city);
+        if (timezone && timezone[0] != '\0')
+            printf("timezone: %s\n", timezone);
+        if (loc && loc[0] != '\0')
+            printf("location: %s\n", loc);
+    }
     return 0;
 }

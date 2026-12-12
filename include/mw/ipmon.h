@@ -2,6 +2,7 @@
 #define MW_IPMON_H
 
 #include <mw/err.h>
+#include <mw/geo.h>
 #include <mw/ipcheck.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -21,8 +22,10 @@ typedef struct mw_ip_state {
 int mw_ip_state_update(mw_ip_state *state, const mw_public_ip *ip,
                        uint64_t changed_at);
 
-/* Formats the unsolicited IPC event body for the current state.
- * Returns MW_ERR_RANGE when cap is too small. */
-mw_err mw_ip_event_json(const mw_ip_state *state, char *buf, size_t cap);
+/* Formats the unsolicited IPC event body for the current state. Geo fields are
+ * added when geo is non-NULL and carries data. Returns MW_ERR_RANGE when cap
+ * is too small. */
+mw_err mw_ip_event_json(const mw_ip_state *state, const mw_geo *geo,
+                        char *buf, size_t cap);
 
 #endif /* MW_IPMON_H */

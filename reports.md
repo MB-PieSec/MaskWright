@@ -678,3 +678,89 @@ The event/subscriber harness is throwaway: `/tmp/opencode/mw23_sub.c`,
 **Proposed next task:** M2.4 — geo derivation. **D1 is still open**: pick the
 data source (offline database you update vs an online endpoint) and its
 license before I start.
+
+---
+
+### M2.4a — Geo derivation, online backend
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+Added online geo lookup on top of the public-IP monitor. You give the daemon an
+HTTPS URL template containing `{ip}`; when the IP changes (only then), it
+fetches a flat JSON object with `country`, `region`, `city`, `loc` ("lat,lon")
+and `timezone`, validates and sanitises it, and exposes it in `status` and in
+the IP-changed event. Values from the provider are truncated to 63 bytes and
+quotes, backslashes and control characters are dropped, because they are
+re-emitted in our own JSON. Also extracted the HTTPS GET used by M2.2 into
+`mw_http_get` so both lookups share one hardened path. Offline geo is M2.4b.
+
+**Files changed**
+- `include/mw/geo.h`, `src/net/geo.c` — record, parser, template expansion, fetch
+- `include/mw/http.h`, `src/common/http.c` — shared HTTPS GET (moved from ipcheck)
+- `src/net/ipcheck.c` — now calls `mw_http_get`, behaviour unchanged
+- `src/net/ipmon.c`, `include/mw/ipmon.h` — event JSON takes optional geo
+- `src/daemon/main.c` — `--geo-url`, fetch on change, status/event fields
+- `src/cli/main.c` — status prints country/region/city/timezone/location
+- `tests/test_geo.c`, `tests/test_http.c`, `tests/test_ipmon.c`
+- `CMakeLists.txt`, `tests/CMakeLists.txt`
+- `docs/GEO.md` — response contract, privacy, offline plan
+- `docs/PROGRESS.md` — M2.4 split into a/b, D1 recorded
+
+**How I verified it**
+- `./scripts/ci.sh` → `1/11 config` … `11/11 geo`, 100% (11 tests)
+- Live daemon with `--endpoint https://api.ipify.org` and
+  `--geo-url https://ipinfo.io/{ip}/json`: status showed
+  `country: FI`, `region: Uusimaa`, `city: Helsinki`,
+  `timezone: Europe/Helsinki`, `location: 60.169500,24.935400`
+- Bad templates (`http://`, missing `{ip}`) → exit 1 with a clear message
+- Local HTTPS server in `unshare -rmn`: status and subscriber event both
+  carried `country/city/timezone/loc`; server hit counts were **3 IP, 2 geo**
+  over the run, proving geo is fetched on startup + change, not every poll
+- Unit tests: ipinfo-shaped body, partial answers, empty/unknown/malformed
+  bodies, bad `loc` values, quote/backslash/control stripping, truncation,
+  template/argument rejection, refused connection
+- `http` test asserts only `https://` is accepted and bad args are rejected
+- No hardcoded product name
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+./build/maskwright-daemon --socket /tmp/mw.sock --log /tmp/mw.log \
+    --endpoint https://api.ipify.org \
+    --geo-url 'https://ipinfo.io/{ip}/json' &
+./build/maskwrightctl --socket /tmp/mw.sock status
+kill %1
+```
+
+**Not tested / known gaps**
+- Offline mode is not implemented yet (M2.4b). No language/locale derivation:
+  GeoLite2 has no language field; that belongs with the locale work.
+- A failed geo lookup is not retried until the IP changes again; status simply
+  has no geo fields.
+- The response contract is ipinfo-shaped (`loc` is a string). Services that
+  return numeric `latitude`/`longitude` do not fit: the flat JSON parser has no
+  float type.
+- 4 KiB response cap, 16 JSON members (ipinfo uses 8-9).
+- Geo lookup blocks the single-threaded daemon for up to 10s.
+- No persistence/caching across restarts, no UI toggle yet (flags only).
+- Online mode tells the geo provider the IP on each change; documented, no
+  default endpoint.
+- Older tests and the M2.2 report still describe the old ipcheck internals; the
+  behaviour and public API are unchanged.
+
+**Risks / decisions I made**
+- Split M2.4 into a (online, this task) and b (offline) as proposed.
+- The provider response is treated as hostile: fixed buffers, no allocation,
+  sanitised strings, bounded body.
+- `loc` stays a string to avoid adding floats to the IPC/JSON subset; status
+  and event carry `loc` as `"lat,lon"`.
+- Country is truncated to two bytes; values over 63 bytes are truncated.
+- Geo is fetched after logging the IP and before broadcasting the event, so
+  subscribers receive one complete message.
+- `mw_http_get` was introduced by moving the IP-check fetch logic; live IP
+  check and all tests were re-run to confirm no regression.
+
+**Proposed next task:** M2.4b — offline geo via libmaxminddb. Needs your OK for
+the dependency (`libmaxminddb-dev`, Apache-2.0) and a GeoLite2-City.mmdb file
+for testing. If you prefer, M3.1 (firewall interface + mock) can go first.

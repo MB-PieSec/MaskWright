@@ -45,10 +45,12 @@ add_library(mw_common STATIC
     src/common/config.c
     src/common/json.c
     src/common/eventlog.c
+    src/common/http.c
     src/daemon/ipc_linux.c
     src/net/netmon_linux.c
     src/net/ipcheck.c
     src/net/ipmon.c
+    src/net/geo.c
 )
 target_include_directories(mw_common
     PUBLIC

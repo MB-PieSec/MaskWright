@@ -6,6 +6,7 @@
 
 #include <mw/branding.h>
 #include <mw/eventlog.h>
+#include <mw/geo.h>
 #include <mw/ipcheck.h>
 #include <mw/ipmon.h>
 #include <mw/ipc.h>
@@ -40,6 +41,9 @@ struct daemon {
     mw_netmon *netmon;
     mw_eventlog *events;
     mw_ip_state state;
+    const char *geo_url;
+    mw_geo geo;
+    int geo_valid;
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -50,11 +54,13 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: %s-daemon [--socket PATH] [--log PATH] "
-            "[--endpoint URL]... [--interval SECONDS]\n"
+            "[--endpoint URL]... [--interval SECONDS] [--geo-url URL]\n"
             "  --endpoint may be repeated (max %d); no endpoint is contacted "
             "by default.\n"
             "  --interval is the fallback poll, %d-%d seconds (default %d); "
-            "network events trigger a check after 1s.\n",
+            "network events trigger a check after 1s.\n"
+            "  --geo-url is an https:// URL containing {ip}; no geo service "
+            "is contacted by default.\n",
             MW_PRODUCT_SLUG, MW_MAX_ENDPOINTS, MW_INTERVAL_MIN_S,
             MW_INTERVAL_MAX_S, MW_CHECK_INTERVAL_MS / 1000);
 }
@@ -117,14 +123,17 @@ static void reply_error(struct daemon *d, mw_ipc_conn *conn, uint64_t id,
 
 static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
-    char buf[320];
+    char buf[768];
+    char loc[MW_GEO_LOC_MAX];
+    const mw_geo *geo = d->geo_valid ? &d->geo : NULL;
+    size_t used;
     int n;
 
     if ((d->state.flags & MW_IPSTATE_VALID) != 0) {
         n = snprintf(buf, sizeof buf,
                      "{\"id\":%llu,\"ok\":1,\"pid\":%ld,\"version\":\"%s\","
                      "\"status\":\"running\",\"ip\":\"%s\",\"family\":%d,"
-                     "\"tunnel\":%d,\"since\":%llu}",
+                     "\"tunnel\":%d,\"since\":%llu",
                      (unsigned long long)id, (long)getpid(), mw_version(),
                      d->state.ip.address, (int)d->state.ip.family,
                      d->state.tunnel,
@@ -133,13 +142,39 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         n = snprintf(buf, sizeof buf,
                      "{\"id\":%llu,\"ok\":1,\"pid\":%ld,\"version\":\"%s\","
                      "\"status\":\"running\",\"ip\":\"\",\"family\":0,"
-                     "\"tunnel\":0,\"since\":0}",
+                     "\"tunnel\":0,\"since\":0",
                      (unsigned long long)id, (long)getpid(), mw_version());
     }
-    if (n > 0 && (size_t)n < sizeof buf)
-        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
-    else
+    if (n < 0 || (size_t)n >= sizeof buf) {
         log_line(d, MW_LOG_ERROR, "ipc: status reply buffer too small");
+        return;
+    }
+    used = (size_t)n;
+
+    if (geo && mw_geo_has_data(geo)) {
+        if (geo->has_coords) {
+            if (snprintf(loc, sizeof loc, "%.6f,%.6f", geo->lat, geo->lon) < 0)
+                loc[0] = '\0';
+        } else {
+            loc[0] = '\0';
+        }
+        n = snprintf(buf + used, sizeof buf - used,
+                     ",\"country\":\"%s\",\"region\":\"%s\",\"city\":\"%s\","
+                     "\"timezone\":\"%s\",\"loc\":\"%s\"",
+                     geo->country, geo->region, geo->city, geo->timezone, loc);
+        if (n < 0 || (size_t)n >= sizeof buf - used) {
+            log_line(d, MW_LOG_ERROR, "ipc: status reply buffer too small");
+            return;
+        }
+        used += (size_t)n;
+    }
+
+    n = snprintf(buf + used, sizeof buf - used, "}");
+    if (n < 0 || (size_t)n >= sizeof buf - used) {
+        log_line(d, MW_LOG_ERROR, "ipc: status reply buffer too small");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
 }
 
 /* Returns 1 when the connection must stay open (a subscriber). */
@@ -208,11 +243,12 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn)
 
 static void broadcast(struct daemon *d)
 {
-    char body[192];
+    char body[512];
+    const mw_geo *geo = d->geo_valid ? &d->geo : NULL;
     mw_err rc;
     size_t i;
 
-    rc = mw_ip_event_json(&d->state, body, sizeof body);
+    rc = mw_ip_event_json(&d->state, geo, body, sizeof body);
     if (rc != MW_OK) {
         log_line(d, MW_LOG_ERROR, "cannot format ip event: %s",
                  mw_strerror(rc));
@@ -229,6 +265,29 @@ static void broadcast(struct daemon *d)
             d->subs[i] = NULL;
         }
     }
+}
+
+/* Only called when the IP changed, so a third-party geo service sees at most
+ * one request per change. */
+static void fetch_geo(struct daemon *d)
+{
+    mw_geo geo;
+    mw_err rc;
+
+    if (!d->geo_url || (d->state.flags & MW_IPSTATE_VALID) == 0)
+        return;
+
+    rc = mw_geo_fetch(d->geo_url, d->state.ip.address, &geo);
+    if (rc != MW_OK) {
+        memset(&d->geo, 0, sizeof d->geo);
+        d->geo_valid = 0;
+        log_line(d, MW_LOG_WARN, "geo lookup failed: %s", mw_strerror(rc));
+        return;
+    }
+    d->geo = geo;
+    d->geo_valid = 1;
+    log_line(d, MW_LOG_INFO, "geo %s / %s / %s", geo.country, geo.city,
+             geo.timezone);
 }
 
 static void check_ip(struct daemon *d, const char *reason)
@@ -254,6 +313,7 @@ static void check_ip(struct daemon *d, const char *reason)
         log_line(d, MW_LOG_INFO, "public IP %s (v%d, tunnel %s, %s)",
                  ip.address, (int)ip.family,
                  d->state.tunnel ? "yes" : "no", reason);
+        fetch_geo(d);
         broadcast(d);
     }
 }
@@ -300,6 +360,16 @@ int main(int argc, char **argv)
                 return EXIT_FAILURE;
             }
             d.check_interval_ms = (int64_t)secs * 1000;
+        } else if (strcmp(argv[i], "--geo-url") == 0 && i + 1 < argc) {
+            const char *url = argv[++i];
+
+            if (strncmp(url, "https://", 8) != 0 || !strstr(url, "{ip}")) {
+                fprintf(stderr,
+                        "%s-daemon: --geo-url must start with https:// and "
+                        "contain {ip}\n", MW_PRODUCT_SLUG);
+                return EXIT_FAILURE;
+            }
+            d.geo_url = url;
         } else if (strcmp(argv[i], "-h") == 0 ||
                    strcmp(argv[i], "--help") == 0) {
             usage();
@@ -361,10 +431,10 @@ int main(int argc, char **argv)
 
     log_line(&d, MW_LOG_INFO,
              "%s daemon %s starting (pid %ld, socket %s, endpoints %zu, "
-             "checks %s, interval %lldms)",
+             "checks %s, interval %lldms, geo %s)",
              MW_PRODUCT_NAME, mw_version(), (long)getpid(), socket_path,
              d.endpoint_count, d.endpoint_count ? "on" : "off",
-             (long long)d.check_interval_ms);
+             (long long)d.check_interval_ms, d.geo_url ? "on" : "off");
 
     if (d.endpoint_count > 0) {
         check_ip(&d, "startup");

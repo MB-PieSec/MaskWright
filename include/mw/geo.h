@@ -1,0 +1,35 @@
+#ifndef MW_GEO_H
+#define MW_GEO_H
+
+#include <mw/err.h>
+#include <stddef.h>
+
+/* Approximate location derived from the public IP. The online source is
+ * user-configured; nothing is contacted unless a template is set. */
+#define MW_GEO_COUNTRY_MAX 3
+#define MW_GEO_TEXT_MAX    64
+#define MW_GEO_LOC_MAX     32
+
+typedef struct mw_geo {
+    char country[MW_GEO_COUNTRY_MAX]; /* ISO 3166-1 alpha-2 */
+    char region[MW_GEO_TEXT_MAX];
+    char city[MW_GEO_TEXT_MAX];
+    char timezone[MW_GEO_TEXT_MAX];   /* IANA id, e.g. Europe/Berlin */
+    double lat;
+    double lon;
+    int has_coords;
+} mw_geo;
+
+/* True when at least one meaningful field is set. */
+int mw_geo_has_data(const mw_geo *geo);
+
+/* Parses the documented flat JSON response (see docs/GEO.md).
+ * Strings are sanitised: quotes, backslashes and control bytes are dropped.
+ * Returns MW_ERR_NOTFOUND when the object carries no usable field. */
+mw_err mw_geo_parse(const char *body, size_t len, mw_geo *out);
+
+/* Expands the first "{ip}" in an https:// template, fetches it, and parses
+ * the reply. The template must start with https:// and contain {ip}. */
+mw_err mw_geo_fetch(const char *url_template, const char *ip, mw_geo *out);
+
+#endif /* MW_GEO_H */

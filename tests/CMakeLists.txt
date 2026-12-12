@@ -42,6 +42,14 @@ target_compile_definitions(test_eventlog PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME eventlog COMMAND test_eventlog)
 
+add_executable(test_http test_http.c)
+target_link_libraries(test_http PRIVATE mw_common mw_hardening)
+add_test(NAME http COMMAND test_http)
+
+add_executable(test_geo test_geo.c)
+target_link_libraries(test_geo PRIVATE mw_common mw_hardening)
+add_test(NAME geo COMMAND test_geo)
+
 # libFuzzer harnesses (M1.3/M1.4). Clang-only and opt-in, so plain gcc builds
 # and the normal ctest run stay clean.
 option(MW_BUILD_FUZZER "Build the libFuzzer IPC targets (requires Clang)" OFF)
