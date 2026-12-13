@@ -245,6 +245,71 @@ int main(void)
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
     }
 
+    {
+        uint64_t value;
+        const char *stored;
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":7,\"cmd\":\"dns-settings\"}",
+                           7, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 0);
+
+        /* A plain forwarder on an ephemeral port; no takeover (needs port 53). */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":1,"
+                           "\"mode\":0,\"takeover\":0,"
+                           "\"listen\":\"127.0.0.1:0\","
+                           "\"upstream\":\"127.0.0.1:9\",\"doh\":\"\","
+                           "\"dot\":\"\"}", 7, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":7,\"cmd\":\"dns-settings\"}",
+                           7, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 0);
+        stored = mw_json_str(&reply, "upstream");
+        MW_CHECK(stored && strcmp(stored, "127.0.0.1:9") == 0);
+
+        /* DoH needs an https:// URL. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":1,"
+                           "\"mode\":1,\"takeover\":0,"
+                           "\"listen\":\"127.0.0.1:0\",\"upstream\":\"\","
+                           "\"doh\":\"http://127.0.0.1/dns\",\"dot\":\"\"}",
+                           7, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":1,"
+                           "\"mode\":1,\"takeover\":0,"
+                           "\"listen\":\"127.0.0.1:0\",\"upstream\":\"\","
+                           "\"doh\":\"https://127.0.0.1/dns\",\"dot\":\"\"}",
+                           7, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":7,\"cmd\":\"dns-settings\"}",
+                           7, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 1);
+
+        /* Takeover without a usable nameserver address is refused. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":1,"
+                           "\"mode\":0,\"takeover\":1,"
+                           "\"listen\":\"127.0.0.1:0\","
+                           "\"upstream\":\"127.0.0.1:9\",\"doh\":\"\","
+                           "\"dot\":\"\"}", 7, &reply) == -1);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":0,"
+                           "\"mode\":0,\"takeover\":0,\"listen\":\"\","
+                           "\"upstream\":\"\",\"doh\":\"\",\"dot\":\"\"}",
+                           7, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":7,\"cmd\":\"dns-settings\"}",
+                           7, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 0);
+    }
+
     MW_CHECK(send_json(socket_path,
                        "{\"id\":2,\"cmd\":\"pause\",\"seconds\":1}",
                        2, &reply) == -1);

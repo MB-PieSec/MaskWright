@@ -2629,3 +2629,53 @@ Settings → IP check endpoints → "Fill with suggested endpoints" button; the 
 M6.2: rule model + compiler + golden tests.
 
 Confirmed by owner: 2026-12-13 (chat: "works fine. populates the endpoints. confirmed, commit and push")
+
+---
+
+## Task M5.7: UI settings for the DNS forwarder (enable, plain/DoT/DoH, takeover) — awaiting your confirmation (2026-12-13 21:58 +0330)
+
+**What I did**
+Settings now has a "DNS settings" card that drives the daemon's DNS forwarder over IPC: turn it on, pick plain / DoH / DoT, type the listen address and the upstream, and optionally point the whole system at it (takeover). The daemon gained two commands, `dns-settings` and `set-dns`, and a runtime path that opens the new listener, swaps the old one, and moves the system takeover with it; on a bad address the old settings are put back and nothing changes. Enabling at startup with `--dns-*` still works and now seeds the same fields the card edits. The takeover reuses the existing resolv.conf / NetworkManager / systemd-resolved helpers, so a clean stop or turning DNS off in the UI restores the system exactly as before; a crash is still recovered with `maskwrightctl dns-restore`. Settings are runtime only until M5.9 persists them.
+
+**Files changed**
+- `src/daemon/main.c` — runtime DNS fields, `open_dns`/`start_takeover`/`stop_takeover`/`set_dns_runtime`/`clear_dns_runtime`, the `dns-settings`/`set-dns` IPC commands, startup seeding, and a single `stop_takeover()` used by the shutdown path.
+- `src/ui/main.c` — `dns_settings_state`, read/write helpers, the DNS settings card, and its strings.
+- `tests/test_daemon_controls.c` — IPC round-trip: enable plain, switch to DoH, reject a non-https DoH URL, refuse a takeover that cannot resolve a nameserver, and disable again.
+- `docs/DNS.md` — a short note that the UI card drives the same options.
+- `docs/PROGRESS.md` — M5.7 moved to awaiting-confirmation; the endpoint-fill extra renamed from "M5.7" to "H3" to free the milestone id.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake --build build -j` — clean, no warnings.
+- `ctest --test-dir build --output-on-failure` — 28 tests: 27 passed, `integration_killswitch` skipped as designed.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+sudo ./build/maskwright-daemon --log /tmp/mw-dns.log --profiles /tmp/mw-dns-profiles.conf &
+./build/maskwright
+```
+Settings → DNS settings: enable the forwarder, mode Plain, listen `127.0.0.1:53`, upstream `9.9.9.9:53`, Apply; `/tmp/mw-dns.log` shows the forwarder line and `dig @127.0.0.1 example.com` answers. Switch to DoH with `https://dns.quad9.net/dns-query` and Apply. Turn on the system takeover and check `/etc/resolv.conf` now points at the listener; turn it off (or stop the daemon) and it is restored. Run it as a normal user to see the takeover refused with an error instead (port 53 needs root); the mock/ephemeral case is covered by the test.
+On non-systemd or NetworkManager hosts the takeover still works through resolv.conf; anything resolvectl refuses is one warning line, not a failure.
+
+**UI delivered**
+Settings → DNS settings card: enable switch, Plain/DoH/DoT selector, listen and upstream fields, takeover switch, Apply, with success/invalid/unreachable alerts.
+
+**Not tested / known gaps**
+- No real system takeover was run: binding port 53 and editing resolv.conf needs root, which this environment does not have. The takeover refusals and the listener swap are covered by `daemon_controls`; the restore itself is the existing code already covered by the `resolvconf` unit test and integration scenario G.
+- The card was not opened on a display; layout and widget behavior are unverified (same as the other settings cards).
+- TCP DNS (answers over 4096 bytes) is still not handled — that is the pre-existing M4.1 limitation, unchanged by this task.
+- Nothing is persisted yet: a daemon restart forgets the DNS settings (M5.9).
+- `--dns-*` flags and the UI can disagree if both are used; the last change wins, and the card shows whatever the daemon currently has.
+
+**Risks or decisions I made**
+- The runtime path stops the old takeover before swapping the listener, then starts the new one, so resolv.conf never points at a closed socket for longer than the swap. If the new listener cannot open, the old listener and takeover are put back.
+- The takeover is refused unless the listen address is one address on port 53, matching resolv.conf's limits (the daemon replies "cannot change dns settings").
+- Disabling DNS from the UI also turns the takeover off and restores the system, so there is no way to be left pointed at a dead listener by accident.
+- The daemon validates every field again; the UI only rejects quotes to keep the JSON well-formed.
+
+**Proposed next task**
+M5.8: UI geo source settings (online URL, offline DB, or off).
+
+Confirmed by owner: 2026-12-13 (chat: "confirmed. commit and continue")

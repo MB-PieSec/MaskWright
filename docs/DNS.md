@@ -3,8 +3,17 @@
 Status: the daemon has a local forwarder (M4.1) and can point `/etc/resolv.conf`
 at it (M4.2a), plus systemd-resolved through `resolvectl` (M4.2b).
 NetworkManager integration, leak rules and encrypted upstreams are M4.2c, M4.3
-and M4.5a/b. Nothing is pointed at the listener unless you ask for it with
-`--dns-takeover`.
+and M4.5a/b. The UI settings card is M5.7. Nothing is pointed at the listener
+unless you ask for it with `--dns-takeover` or the takeover switch.
+
+## From the UI (M5.7)
+
+Settings → DNS settings drives the same forwarder over IPC (`dns-settings` /
+`set-dns`): enable it, pick plain / DoH / DoT, enter the listen address and the
+upstream, and optionally take the system over. Changes are applied immediately
+and are runtime only — M5.9 persists them. The card mirrors the flags below, so
+the rest of this document applies to both. Starting with `--dns-*` seeds the
+same fields; the UI can replace them while the daemon runs.
 
 ## What runs today
 

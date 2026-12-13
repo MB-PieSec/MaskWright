@@ -95,6 +95,12 @@ struct daemon {
     const char *dns_doh;
     const char *dns_dot;
     mw_dns *dns;
+    /* Runtime DNS settings (M5.7): --dns-* seed these, set-dns replaces them. */
+    char dns_listen_text[64];
+    char dns_upstream_text[256];
+    char dns_doh_text[MW_ENDPOINT_URL_MAX];
+    char dns_dot_text[256];
+    int dns_mode; /* 0 plain, 1 DoH, 2 DoT */
     int dns_failing; /* only the first failure in a row is logged */
     const char *resolvconf_path; /* --resolvconf, only with --dns-takeover */
     const char *nm_conf_path;    /* --nm-conf, only with --dns-takeover */
@@ -743,6 +749,10 @@ static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
 }
 
 /* Returns 1 when the connection must stay open (a subscriber). */
+static void reply_dns_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id);
+static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
+                                const mw_json_obj *req, uint64_t id);
+
 static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     const void *body = NULL;
     size_t len = 0;
@@ -804,6 +814,14 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "set-profiles") == 0) {
         handle_profiles(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "dns-settings") == 0) {
+        reply_dns_settings(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "set-dns") == 0) {
+        handle_dns_settings(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "subscribe") == 0) {
@@ -1036,6 +1054,214 @@ static void apply_nm(struct daemon *d, const char *path)
 /* Points systemd-resolved's default-route links at the forwarder. Called at
  * startup and again after link/route events: at boot the default route usually
  * does not exist yet, and DHCP or NetworkManager re-applies its own DNS later. */
+/* Opens the forwarder from the runtime DNS fields. The listener comes first,
+ * so a bad upstream can never leave the machine blocked by a daemon that then
+ * refuses to start (or a half-applied runtime change). */
+static void apply_resolved(struct daemon *d, const char *when);
+
+static mw_err open_dns(struct daemon *d)
+{
+    if (d->dns_mode == 1)
+        return mw_dns_open_doh(d->dns_listen_text, d->dns_doh_text, &d->dns);
+    if (d->dns_mode == 2)
+        return mw_dns_open_dot(d->dns_listen_text, d->dns_dot_text, &d->dns);
+    return mw_dns_open(d->dns_listen_text, d->dns_upstream_text, &d->dns);
+}
+
+/* Takes the system DNS over to the forwarder. Reuses the startup helpers so a
+ * runtime takeover behaves exactly like a boot-time one. */
+static mw_err start_takeover(struct daemon *d)
+{
+    char ns[64];
+    mw_err rc = mw_dns_nameserver(d->dns, ns, sizeof ns);
+
+    if (rc != MW_OK)
+        return MW_ERR_INVALID;
+    if (d->resolved || d->takeover_active)
+        return MW_ERR_INVALID; /* already taken over */
+    {
+        const char *nmp = d->nm_conf_path;
+        char nm_path[MW_RC_PATH_MAX];
+
+        if (!nmp && mw_nm_default_path(nm_path, sizeof nm_path) == MW_OK)
+            nmp = nm_path;
+        if (nmp)
+            apply_nm(d, nmp);
+        takeover_resolvconf(d, ns);
+        if (!d->takeover_active)
+            return MW_ERR_IO;
+        if (mw_resolved_open(ns, &d->resolved) == MW_OK)
+            apply_resolved(d, "startup");
+    }
+    return MW_OK;
+}
+
+/* Gives the system DNS back, in the reverse order of start_takeover. */
+static void stop_takeover(struct daemon *d)
+{
+    if (d->resolved) {
+        if (mw_resolved_revert(d->resolved) != MW_OK)
+            log_line(d, MW_LOG_WARN,
+                     "resolved: could not revert every interface; check"
+                     " 'resolvectl status'");
+        mw_resolved_close(d->resolved);
+        d->resolved = NULL;
+    }
+    if (d->nm.active) {
+        if (mw_nm_restore(&d->nm) == MW_OK)
+            log_line(d, MW_LOG_INFO,
+                     "nm: DNS management returned to NetworkManager");
+        else
+            log_line(d, MW_LOG_WARN,
+                     "nm: could not restore NetworkManager's DNS settings");
+    }
+    mw_nm_free(&d->nm);
+    if (d->takeover_active) {
+        if (mw_rc_restore(&d->resolvconf) == MW_OK)
+            log_line(d, MW_LOG_INFO, "dns takeover: resolv.conf restored");
+        else
+            log_line(d, MW_LOG_ERROR,
+                     "dns: cannot restore resolv.conf; run '%sctl"
+                     " dns-restore'", MW_PRODUCT_SLUG);
+        d->takeover_active = 0;
+    }
+    mw_rc_free(&d->resolvconf);
+}
+
+/* Applies a runtime DNS change. Order matters: the old takeover goes first
+ * (it points at the old listener), then the listener is swapped, then the new
+ * takeover. On a failed open the old settings are put back. */
+static mw_err set_dns_runtime(struct daemon *d, const char *listen,
+                             int mode, const char *upstream, const char *doh,
+                             const char *dot, int takeover)
+{
+    char old_listen[sizeof d->dns_listen_text];
+    char old_up[sizeof d->dns_upstream_text];
+    char old_doh[sizeof d->dns_doh_text];
+    char old_dot[sizeof d->dns_dot_text];
+    int old_mode = d->dns_mode;
+    mw_dns *old = d->dns;
+    mw_err rc;
+
+    (void)snprintf(old_listen, sizeof old_listen, "%s", d->dns_listen_text);
+    (void)snprintf(old_up, sizeof old_up, "%s", d->dns_upstream_text);
+    (void)snprintf(old_doh, sizeof old_doh, "%s", d->dns_doh_text);
+    (void)snprintf(old_dot, sizeof old_dot, "%s", d->dns_dot_text);
+
+    stop_takeover(d);
+    d->dns = NULL;
+    (void)snprintf(d->dns_listen_text, sizeof d->dns_listen_text, "%s", listen);
+    (void)snprintf(d->dns_upstream_text, sizeof d->dns_upstream_text, "%s",
+                   upstream ? upstream : "");
+    (void)snprintf(d->dns_doh_text, sizeof d->dns_doh_text, "%s",
+                   doh ? doh : "");
+    (void)snprintf(d->dns_dot_text, sizeof d->dns_dot_text, "%s", dot ? dot : "");
+    d->dns_mode = mode;
+    rc = open_dns(d);
+    if (rc != MW_OK) {
+        (void)snprintf(d->dns_listen_text, sizeof d->dns_listen_text, "%s",
+                       old_listen);
+        (void)snprintf(d->dns_upstream_text, sizeof d->dns_upstream_text, "%s",
+                       old_up);
+        (void)snprintf(d->dns_doh_text, sizeof d->dns_doh_text, "%s", old_doh);
+        (void)snprintf(d->dns_dot_text, sizeof d->dns_dot_text, "%s", old_dot);
+        d->dns_mode = old_mode;
+        d->dns = old;
+        if (old && takeover)
+            (void)start_takeover(d);
+        return rc;
+    }
+    mw_dns_close(old);
+    if (takeover) {
+        rc = start_takeover(d);
+        if (rc != MW_OK) {
+            log_line(d, MW_LOG_ERROR,
+                     "dns: forwarder is up but the takeover failed: %s",
+                     mw_strerror(rc));
+            return rc;
+        }
+    }
+    log_line(d, MW_LOG_INFO, "dns settings changed over ipc: %s -> %s%s",
+             d->dns_listen_text,
+             d->dns_mode == 1 ? "DoH (HTTPS)" :
+             d->dns_mode == 2 ? "DoT (TLS)" : d->dns_upstream_text,
+             takeover ? " (system takeover)" : "");
+    return MW_OK;
+}
+
+/* Turns the forwarder off (and gives DNS back). */
+static void clear_dns_runtime(struct daemon *d)
+{
+    stop_takeover(d);
+    mw_dns_close(d->dns);
+    d->dns = NULL;
+    d->dns_listen_text[0] = '\0';
+    d->dns_upstream_text[0] = '\0';
+    d->dns_doh_text[0] = '\0';
+    d->dns_dot_text[0] = '\0';
+    log_line(d, MW_LOG_INFO, "dns forwarder stopped over ipc");
+}
+
+static void reply_dns_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    char buf[1024];
+    int n;
+
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"enabled\":%d,\"mode\":%d,"
+                 "\"listening\":%d,\"takeover\":%d,\"listen\":\"%s\","
+                 "\"upstream\":\"%s\",\"doh\":\"%s\",\"dot\":\"%s\"}",
+                 (unsigned long long)id, d->dns != NULL, d->dns_mode,
+                 d->dns != NULL, d->takeover_active, d->dns_listen_text,
+                 d->dns_upstream_text, d->dns_doh_text, d->dns_dot_text);
+    if (n <= 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "dns settings reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
+                                const mw_json_obj *req, uint64_t id)
+{
+    uint64_t enabled, mode, takeover;
+    const char *listen, *upstream, *doh, *dot;
+    mw_err rc;
+
+    if (!mw_json_uint(req, "enabled", &enabled) || enabled > 1 ||
+        !mw_json_uint(req, "mode", &mode) || mode > 2 ||
+        !mw_json_uint(req, "takeover", &takeover) || takeover > 1 ||
+        (listen = mw_json_str(req, "listen")) == NULL ||
+        (upstream = mw_json_str(req, "upstream")) == NULL ||
+        (doh = mw_json_str(req, "doh")) == NULL ||
+        (dot = mw_json_str(req, "dot")) == NULL) {
+        reply_error(d, conn, id, "invalid dns settings");
+        return;
+    }
+    if (!enabled) {
+        clear_dns_runtime(d);
+        reply_ok(conn, id);
+        return;
+    }
+    if (strlen(listen) >= sizeof d->dns_listen_text ||
+        strlen(upstream) >= sizeof d->dns_upstream_text ||
+        strlen(doh) >= sizeof d->dns_doh_text ||
+        strlen(dot) >= sizeof d->dns_dot_text ||
+        ((mode == 0 && upstream[0] == '\0') ||
+         (mode == 1 && strncmp(doh, "https://", 8) != 0) ||
+         (mode == 2 && dot[0] == '\0'))) {
+        reply_error(d, conn, id, "invalid dns settings");
+        return;
+    }
+    rc = set_dns_runtime(d, listen, (int)mode, upstream, doh, dot,
+                         (int)takeover);
+    if (rc != MW_OK) {
+        reply_error(d, conn, id, "cannot change dns settings");
+        return;
+    }
+    reply_ok(conn, id);
+}
+
 static void apply_resolved(struct daemon *d, const char *when)
 {
     unsigned changed = 0;
@@ -1258,12 +1484,21 @@ int main(int argc, char **argv)
     if (d.dns_listen) {
         mw_err dns_rc;
 
-        if (d.dns_doh)
-            dns_rc = mw_dns_open_doh(d.dns_listen, d.dns_doh, &d.dns);
-        else if (d.dns_dot)
-            dns_rc = mw_dns_open_dot(d.dns_listen, d.dns_dot, &d.dns);
-        else
-            dns_rc = mw_dns_open(d.dns_listen, d.dns_upstream, &d.dns);
+        (void)snprintf(d.dns_listen_text, sizeof d.dns_listen_text, "%s",
+                       d.dns_listen);
+        if (d.dns_doh) {
+            d.dns_mode = 1;
+            (void)snprintf(d.dns_doh_text, sizeof d.dns_doh_text, "%s",
+                           d.dns_doh);
+        } else if (d.dns_dot) {
+            d.dns_mode = 2;
+            (void)snprintf(d.dns_dot_text, sizeof d.dns_dot_text, "%s",
+                           d.dns_dot);
+        } else {
+            (void)snprintf(d.dns_upstream_text, sizeof d.dns_upstream_text,
+                           "%s", d.dns_upstream);
+        }
+        dns_rc = open_dns(&d);
 
         if (dns_rc != MW_OK) {
             fprintf(stderr,
@@ -1390,8 +1625,9 @@ int main(int argc, char **argv)
                  d.nft_cfg.allow_lan ? "allowed" : "blocked", d.auto_resume);
     if (d.dns)
         log_line(&d, MW_LOG_INFO, "dns forwarder on %s -> %s",
-                 d.dns_listen, d.dns_doh ? "DoH (HTTPS)" :
-                               d.dns_dot ? "DoT (TLS)" : d.dns_upstream);
+                 d.dns_listen_text, d.dns_mode == 1 ? "DoH (HTTPS)" :
+                                   d.dns_mode == 2 ? "DoT (TLS)" :
+                                                    d.dns_upstream_text);
 
     /* Last step that can still change the system, and after everything that
      * can fail fatally: a resolv.conf we cannot manage is an error in the log,
@@ -1571,31 +1807,7 @@ int main(int argc, char **argv)
         mw_netmon_close(d.netmon);
     /* Reverse of startup: links first, then NetworkManager (its reload may
      * re-apply DNS), and the file last so a reload cannot overwrite it. */
-    if (d.resolved) {
-        if (mw_resolved_revert(d.resolved) != MW_OK)
-            log_line(&d, MW_LOG_WARN,
-                     "resolved: could not revert every interface; check"
-                     " 'resolvectl status'");
-        mw_resolved_close(d.resolved);
-    }
-    if (d.nm.active) {
-        if (mw_nm_restore(&d.nm) == MW_OK)
-            log_line(&d, MW_LOG_INFO,
-                     "nm: DNS management returned to NetworkManager");
-        else
-            log_line(&d, MW_LOG_WARN,
-                     "nm: could not restore NetworkManager's DNS settings");
-    }
-    mw_nm_free(&d.nm);
-    if (d.takeover_active) {
-        if (mw_rc_restore(&d.resolvconf) == MW_OK)
-            log_line(&d, MW_LOG_INFO, "dns takeover: resolv.conf restored");
-        else
-            log_line(&d, MW_LOG_ERROR,
-                     "dns: cannot restore resolv.conf; run '%sctl"
-                     " dns-restore'", MW_PRODUCT_SLUG);
-    }
-    mw_rc_free(&d.resolvconf);
+    stop_takeover(&d);
     mw_dns_close(d.dns);
     mw_ipc_server_close(d.server);
     mw_geodb_close(d.geodb);

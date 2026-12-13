@@ -104,6 +104,21 @@ typedef struct ui_strings {
     const char *tz_follow_ip;
     const char *tz_system;
     const char *tz_custom;
+    const char *dns_settings;
+    const char *dns_description;
+    const char *dns_unavailable;
+    const char *dns_enable;
+    const char *dns_takeover;
+    const char *dns_listen;
+    const char *dns_upstream;
+    const char *dns_doh;
+    const char *dns_dot;
+    const char *dns_mode_plain;
+    const char *dns_mode_doh;
+    const char *dns_mode_dot;
+    const char *dns_save;
+    const char *dns_saved;
+    const char *dns_invalid;
 } ui_strings;
 
 static const ui_strings text = {
@@ -194,7 +209,22 @@ static const ui_strings text = {
     "Locale",
     "Follow the current IP",
     "Keep the system timezone",
-    "Custom timezone"
+    "Custom timezone",
+    "DNS settings",
+    "Run the local resolver that DNS leak rules and the block ruleset expect, and optionally point the system at it. The takeover needs root and a listener on port 53.",
+    "Could not read or change DNS settings.",
+    "Enable the local DNS forwarder",
+    "Point the system DNS at the forwarder",
+    "Listen address (ADDR:PORT; port 53 for the takeover)",
+    "Upstream DNS server (ADDR:PORT)",
+    "DNS over HTTPS URL",
+    "DNS over TLS server (HOST:PORT)",
+    "Plain",
+    "DoH",
+    "DoT",
+    "Apply DNS settings",
+    "DNS settings applied.",
+    "Check the listen address, the upstream, and that DoH is an https:// URL."
 };
 
 /* Sends one request over a fresh connection and parses the reply. Returns 1
@@ -547,6 +577,79 @@ static int write_kill_switch_settings(const char *socket_path,
     return send_control(socket_path, request, 6);
 }
 
+typedef struct dns_settings_state {
+    int ok;
+    int loaded;
+    int enabled;
+    int mode;     /* 0 plain, 1 DoH, 2 DoT */
+    int takeover;
+    char listen[64];
+    char upstream[256];
+    char doh[MW_ENDPOINT_URL_MAX];
+    char dot[256];
+    cui_tone notice_tone;
+    const char *notice;
+} dns_settings_state;
+
+static int read_dns_settings(const char *socket_path, dns_settings_state *s,
+                             int load_form)
+{
+    static const char request[] = "{\"id\":7,\"cmd\":\"dns-settings\"}";
+    mw_json_obj parsed;
+    uint64_t enabled, mode, listening, takeover;
+    const char *value;
+
+    if (!s)
+        return 0;
+    if (call_daemon(socket_path, request, 7, &parsed) != 1)
+        return 0;
+    if (!mw_json_uint(&parsed, "enabled", &enabled) || enabled > 1 ||
+        !mw_json_uint(&parsed, "mode", &mode) || mode > 2 ||
+        !mw_json_uint(&parsed, "listening", &listening) || listening > 1 ||
+        !mw_json_uint(&parsed, "takeover", &takeover) || takeover > 1)
+        return 0;
+    s->ok = 1;
+    if (!load_form)
+        return 1;
+    s->enabled = (int)enabled;
+    s->mode = (int)mode;
+    s->takeover = (int)takeover;
+    value = mw_json_str(&parsed, "listen");
+    if (!value || snprintf(s->listen, sizeof s->listen, "%s", value) < 0)
+        return 0;
+    value = mw_json_str(&parsed, "upstream");
+    if (!value || snprintf(s->upstream, sizeof s->upstream, "%s", value) < 0)
+        return 0;
+    value = mw_json_str(&parsed, "doh");
+    if (!value || snprintf(s->doh, sizeof s->doh, "%s", value) < 0)
+        return 0;
+    value = mw_json_str(&parsed, "dot");
+    if (!value || snprintf(s->dot, sizeof s->dot, "%s", value) < 0)
+        return 0;
+    return 1;
+}
+
+static int write_dns_settings(const char *socket_path,
+                              const dns_settings_state *s)
+{
+    char request[1200];
+    int n;
+
+    /* The daemon validates too; this only keeps JSON metacharacters out. */
+    if (strchr(s->listen, '"') || strchr(s->upstream, '"') ||
+        strchr(s->doh, '"') || strchr(s->dot, '"'))
+        return -1;
+    n = snprintf(request, sizeof request,
+                 "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":%d,\"mode\":%d,"
+                 "\"takeover\":%d,\"listen\":\"%s\",\"upstream\":\"%s\","
+                 "\"doh\":\"%s\",\"dot\":\"%s\"}",
+                 s->enabled, s->mode, s->takeover, s->listen, s->upstream,
+                 s->doh, s->dot);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    return send_control(socket_path, request, 7);
+}
+
 typedef struct profiles_state {
     mw_profile_set set;
     int ok;
@@ -609,6 +712,7 @@ typedef struct dashboard_state {
     char events[MW_JSON_STR_MAX];
     settings_state settings;
     kill_switch_settings_state kill_switch;
+    dns_settings_state dns;
     profiles_state profiles;
     int connected;
     int events_ok;
@@ -804,7 +908,8 @@ static void draw_event_log(cui_ctx *ui, dashboard_state *dashboard)
 
 static void draw_settings(cui_ctx *ui, const char *socket_path,
                           settings_state *settings,
-                          kill_switch_settings_state *kill_switch)
+                          kill_switch_settings_state *kill_switch,
+                          dns_settings_state *dns)
 {
     char lines[MW_JSON_STR_MAX];
     char *line;
@@ -1025,6 +1130,62 @@ static void draw_settings(cui_ctx *ui, const char *socket_path,
                                   .tone = kill_switch->notice_tone);
                 }
             }
+
+            cui_card(ui, .id = "dns-settings", .pad = 12, .gap = 8,
+                     .width = CUI_FILL) {
+                static const char *const modes[] = { "Plain", "DoH", "DoT" };
+                cui_heading(ui, text.dns_settings, 3);
+                cui_secondary(ui, text.dns_description);
+                if (!dns->ok) {
+                    cui_alert(ui, text.dns_unavailable, .tone = CUI_TONE_DANGER);
+                } else {
+                    bool on = dns->enabled != 0;
+                    bool take = dns->takeover != 0;
+                    int mode = dns->mode;
+
+                    if (cui_switch(ui, text.dns_enable, &on,
+                                   .description = NULL))
+                        dns->enabled = on ? 1 : 0;
+                    if (dns->enabled) {
+                        (void)cui_segmented(ui, "dns-mode", modes, 3, &mode,
+                                            .full_width = true);
+                        dns->mode = mode;
+                        cui_input(ui, "dns-listen", dns->listen,
+                                  sizeof dns->listen, .label = text.dns_listen,
+                                  .placeholder = "127.0.0.53:53");
+                        if (dns->mode == 0)
+                            cui_input(ui, "dns-upstream", dns->upstream,
+                                      sizeof dns->upstream,
+                                      .label = text.dns_upstream,
+                                      .placeholder = "9.9.9.9:53");
+                        else if (dns->mode == 1)
+                            cui_input(ui, "dns-doh", dns->doh, sizeof dns->doh,
+                                      .label = text.dns_doh,
+                                      .placeholder = "https://");
+                        else
+                            cui_input(ui, "dns-dot", dns->dot, sizeof dns->dot,
+                                      .label = text.dns_dot,
+                                      .placeholder = "9.9.9.9:853");
+                        if (cui_switch(ui, text.dns_takeover, &take,
+                                       .description = NULL))
+                            dns->takeover = take ? 1 : 0;
+                    }
+                    if (cui_button(ui, text.dns_save,
+                                   .variant = CUI_BUTTON_PRIMARY)) {
+                        int rc = write_dns_settings(socket_path, dns);
+
+                        dns->notice = rc == 1 ? text.dns_saved :
+                                      rc < 0 ? text.dns_invalid :
+                                               text.dns_unavailable;
+                        dns->notice_tone = rc == 1 ? CUI_TONE_INFO :
+                                                     CUI_TONE_DANGER;
+                        if (rc == 1)
+                            (void)read_dns_settings(socket_path, dns, 1);
+                    }
+                    if (dns->notice)
+                        cui_alert(ui, dns->notice, .tone = dns->notice_tone);
+                }
+            }
         }
     }
 }
@@ -1199,13 +1360,19 @@ int main(void)
                 dashboard.kill_switch.ok =
                     read_kill_switch_settings(socket_path, &dashboard.kill_switch,
                                               !dashboard.kill_switch.loaded);
+                dashboard.dns.ok =
+                    read_dns_settings(socket_path, &dashboard.dns,
+                                      !dashboard.dns.loaded);
                 if (dashboard.settings.ok)
                     dashboard.settings.loaded = 1;
                 if (dashboard.kill_switch.ok)
                     dashboard.kill_switch.loaded = 1;
+                if (dashboard.dns.ok)
+                    dashboard.dns.loaded = 1;
             } else {
                 dashboard.settings.loaded = 0; /* reload the form next visit */
                 dashboard.kill_switch.loaded = 0;
+                dashboard.dns.loaded = 0;
             }
             if (dashboard.tab == 3 && !dashboard.profiles.loaded) {
                 dashboard.profiles.ok =
@@ -1229,7 +1396,7 @@ int main(void)
             draw_event_log(ui, &dashboard);
         else if (dashboard.tab == 2)
             draw_settings(ui, socket_path, &dashboard.settings,
-                          &dashboard.kill_switch);
+                          &dashboard.kill_switch, &dashboard.dns);
         else
             draw_profiles(ui, socket_path, &dashboard.profiles);
         cui_request_wakeup(ui, 1.0f);
