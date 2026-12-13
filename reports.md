@@ -1474,7 +1474,7 @@ DNS policy is enforced.
 ---
 
 ### M4.1 — Local DNS forwarder (plain DNS first)
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `b516f48`
 
 **What I did**
 The daemon can now run the local DNS forwarder the rest of the project assumes:

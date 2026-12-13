@@ -27,7 +27,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M3.4 | Wire IP monitor to kill switch; VPN endpoint pinning | confirmed |
 | M3.5 | Persistence across daemon crash + fail-closed at boot (systemd ordering) | confirmed |
 | M3.6 | Integration test in a network namespace | confirmed |
-| M4.1 | Local resolver/forwarder (plain DNS first) | awaiting-confirmation |
+| M4.1 | Local resolver/forwarder (plain DNS first) | confirmed |
 | M4.2 | System resolver integration (systemd-resolved / NetworkManager / resolv.conf) with restore | pending |
 | M4.3 | DNS leak firewall rules | pending |
 | M4.4 | IPv6 block/allow-in-tunnel | pending |
