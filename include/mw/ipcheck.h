@@ -6,6 +6,13 @@
 
 #define MW_IP_TEXT_MAX 46 /* INET6_ADDRSTRLEN */
 
+/* Settings limits shared by the daemon, its IPC settings command and the UI.
+ * Endpoint URLs must be https:// and fit in MW_ENDPOINT_URL_MAX-1 bytes. */
+#define MW_ENDPOINT_MAX     4
+#define MW_ENDPOINT_URL_MAX 256
+#define MW_POLL_MIN_S       1
+#define MW_POLL_MAX_S       3600
+
 typedef enum mw_ip_family {
     MW_IP_V4 = 4,
     MW_IP_V6 = 6

@@ -38,7 +38,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M5.1 | UI app skeleton, daemon connection state, dashboard (read-only) | confirmed |
 | M5.2 | Kill switch status + pause/panic controls | confirmed |
 | M5.3 | Event log screen | confirmed |
-| M5.4 | Settings screen (endpoints, intervals, interfaces to protect) | pending |
+| M5.4 | Settings screen (endpoints, intervals, interfaces to protect) | confirmed |
 | M6.1 | Profile data model + storage + UI | pending |
 | M6.2 | Rule model + compiler + golden tests | pending |
 | M6.3 | Rules UI | pending |

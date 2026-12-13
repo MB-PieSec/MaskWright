@@ -103,6 +103,12 @@ static const char *ks_state(const mw_json_obj *reply)
     return mw_json_str(reply, "killswitch");
 }
 
+static int settings(const char *socket_path, mw_json_obj *reply)
+{
+    return send_json(socket_path, "{\"id\":4,\"cmd\":\"settings\"}", 4,
+                     reply);
+}
+
 int main(void)
 {
     char dir[] = MW_TEST_TMP_DIR "/daemon-controls-XXXXXX";
@@ -132,6 +138,49 @@ int main(void)
     MW_CHECK(status(socket_path, &reply) == 1);
     MW_CHECK_STR(ks_state(&reply), "init");
     MW_CHECK(read_events_reply(socket_path, &reply) == 1);
+
+    {
+        uint64_t value;
+
+        MW_CHECK(settings(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "endpoint_count", &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, "interval", &value) && value == 5);
+        MW_CHECK(mw_json_str(&reply, "interfaces") != NULL);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "\"interval\":7,\"endpoint_count\":1,"
+                           "\"endpoint0\":\"https://127.0.0.1:1/ip\"}",
+                           4, &reply) == 1);
+        MW_CHECK(settings(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "interval", &value) && value == 7);
+        MW_CHECK(mw_json_uint(&reply, "endpoint_count", &value) && value == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "endpoint0"),
+                     "https://127.0.0.1:1/ip");
+
+        /* A rejected change must leave the old settings in place. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "\"interval\":7,\"endpoint_count\":1,"
+                           "\"endpoint0\":\"http://127.0.0.1:1/ip\"}",
+                           4, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "\"interval\":0,\"endpoint_count\":0}",
+                           4, &reply) == -1);
+        MW_CHECK(settings(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "interval", &value) && value == 7);
+        MW_CHECK(mw_json_uint(&reply, "endpoint_count", &value) && value == 1);
+
+        /* Clearing the endpoints turns checks off. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "\"interval\":5,\"endpoint_count\":0}",
+                           4, &reply) == 1);
+        MW_CHECK(settings(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "endpoint_count", &value) && value == 0);
+    }
+
     MW_CHECK(send_json(socket_path,
                        "{\"id\":2,\"cmd\":\"pause\",\"seconds\":1}",
                        2, &reply) == -1);

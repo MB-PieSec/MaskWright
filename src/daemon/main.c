@@ -37,11 +37,8 @@
 #include <time.h>
 #include <unistd.h>
 
-#define MW_MAX_ENDPOINTS     4
 #define MW_MAX_SUBS          8
 #define MW_CHECK_INTERVAL_MS 5000
-#define MW_INTERVAL_MIN_S    1
-#define MW_INTERVAL_MAX_S    3600
 #define MW_EVENT_DELAY_MS    1000
 #define MW_KS_AUTO_RESUME_MAX 86400u
 
@@ -74,7 +71,8 @@ static void notify_ready(void)
 }
 
 struct daemon {
-    const char *endpoints[MW_MAX_ENDPOINTS];
+    char endpoint_text[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
+    const char *endpoints[MW_ENDPOINT_MAX]; /* point into endpoint_text */
     size_t endpoint_count;
     mw_ipc_server *server;
     mw_netmon *netmon;
@@ -147,7 +145,7 @@ static void usage(void)
             "  The kill switch needs root with the nft backend; it holds "
             "traffic until the observed IP matches --expect-ip.\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
-            MW_MAX_ENDPOINTS, MW_INTERVAL_MIN_S, MW_INTERVAL_MAX_S,
+            MW_ENDPOINT_MAX, MW_POLL_MIN_S, MW_POLL_MAX_S,
             MW_CHECK_INTERVAL_MS / 1000, MW_PRODUCT_SLUG);
 }
 
@@ -172,6 +170,26 @@ static void log_line(struct daemon *d, mw_log_level level, const char *fmt, ...)
     mw_log(level, "%s", msg);
     if (d->events)
         (void)mw_eventlog_write(d->events, level, "%s", msg);
+}
+
+/* Endpoints come from argv or IPC, so they are validated before use: https
+ * only, bounded length, and no bytes that would break the JSON reply. */
+static int endpoint_valid(const char *url)
+{
+    size_t len, i;
+
+    if (!url || strncmp(url, "https://", 8) != 0)
+        return 0;
+    len = strlen(url);
+    if (len >= MW_ENDPOINT_URL_MAX)
+        return 0;
+    for (i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)url[i];
+
+        if (ch <= 0x20 || ch >= 0x7f || ch == '"' || ch == '\\')
+            return 0;
+    }
+    return 1;
 }
 
 static int tunnel_present(void)
@@ -207,26 +225,18 @@ static void reply_error(struct daemon *d, mw_ipc_conn *conn, uint64_t id,
         log_line(d, MW_LOG_ERROR, "ipc: error reply buffer too small");
 }
 
-static void reply_events(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+/* Writes len bytes of in to out as a JSON string body. Newline, quote and
+ * backslash are escaped; other control bytes are dropped. Returns the written
+ * length; out is always NUL-terminated. cap must be nonzero. */
+static size_t json_escape(char *out, size_t cap, const char *in, size_t len)
 {
-    /* Every log byte can become two escaped bytes, so the tail is half the
-     * reply string limit. */
-    char tail[MW_JSON_STR_MAX / 2];
-    char escaped[MW_JSON_STR_MAX];
-    char buf[MW_JSON_STR_MAX + 64];
-    size_t used = 0;
     size_t i, j = 0;
-    int n;
 
-    if (mw_eventlog_tail(d->events, tail, sizeof tail, &used) != MW_OK) {
-        reply_error(d, conn, id, "cannot read event log");
-        return;
-    }
-
-    for (i = 0; i < used; i++) {
-        unsigned char ch = (unsigned char)tail[i];
+    for (i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)in[i];
         char plain[2] = { (char)ch, '\0' };
         const char *seq = plain;
+        size_t seq_len;
 
         if (ch == '\n')
             seq = "\\n";
@@ -235,13 +245,32 @@ static void reply_events(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         else if (ch == '"')
             seq = "\\\"";
         else if (ch < 0x20)
-            continue; /* other control characters would break the JSON body */
-        if (j + strlen(seq) >= sizeof escaped)
+            continue;
+        seq_len = strlen(seq);
+        if (j + seq_len >= cap)
             break;
-        memcpy(escaped + j, seq, strlen(seq));
-        j += strlen(seq);
+        memcpy(out + j, seq, seq_len);
+        j += seq_len;
     }
-    escaped[j] = '\0';
+    out[j] = '\0';
+    return j;
+}
+
+static void reply_events(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    /* Every log byte can become two escaped bytes, so the tail is half the
+     * reply string limit. */
+    char tail[MW_JSON_STR_MAX / 2];
+    char escaped[MW_JSON_STR_MAX];
+    char buf[MW_JSON_STR_MAX + 64];
+    size_t used = 0;
+    int n;
+
+    if (mw_eventlog_tail(d->events, tail, sizeof tail, &used) != MW_OK) {
+        reply_error(d, conn, id, "cannot read event log");
+        return;
+    }
+    json_escape(escaped, sizeof escaped, tail, used);
 
     n = snprintf(buf, sizeof buf,
                  "{\"id\":%llu,\"ok\":1,\"events\":\"%s\"}",
@@ -251,6 +280,58 @@ static void reply_events(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         return;
     }
     (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+static void reply_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    char ifaces[1024];
+    char escaped[2048];
+    char buf[MW_JSON_STR_MAX];
+    mw_iface *list = NULL;
+    size_t count = 0, used = 0, i;
+    int n;
+
+    ifaces[0] = '\0';
+    if (mw_iface_list(&list, &count) == MW_OK) {
+        for (i = 0; i < count && used < sizeof ifaces; i++) {
+            n = snprintf(ifaces + used, sizeof ifaces - used, "%s %d\n",
+                         list[i].name, (int)list[i].kind);
+            if (n < 0 || (size_t)n >= sizeof ifaces - used)
+                break;
+            used += (size_t)n;
+        }
+        mw_iface_list_free(list);
+    }
+    json_escape(escaped, sizeof escaped, ifaces, used);
+
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"interval\":%lld,\"endpoint_count\":%zu",
+                 (unsigned long long)id,
+                 (long long)(d->check_interval_ms / 1000), d->endpoint_count);
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "settings reply too large");
+        return;
+    }
+    used = (size_t)n;
+
+    for (i = 0; i < d->endpoint_count; i++) {
+        /* endpoint_valid() keeps URLs free of JSON metacharacters. */
+        n = snprintf(buf + used, sizeof buf - used, ",\"endpoint%zu\":\"%s\"",
+                     i, d->endpoints[i]);
+        if (n < 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "settings reply too large");
+            return;
+        }
+        used += (size_t)n;
+    }
+
+    n = snprintf(buf + used, sizeof buf - used, ",\"interfaces\":\"%s\"}",
+                 escaped);
+    if (n < 0 || (size_t)n >= sizeof buf - used) {
+        reply_error(d, conn, id, "settings reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
 }
 
 static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
@@ -358,6 +439,51 @@ static void reply_ok(mw_ipc_conn *conn, uint64_t id)
         (void)mw_ipc_conn_send(conn, buf, (size_t)n);
 }
 
+/* Applies settings from IPC atomically: everything is validated into locals
+ * before the daemon state changes. */
+static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
+                            const mw_json_obj *req, uint64_t id)
+{
+    char urls[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
+    char key[24];
+    uint64_t interval, count, i;
+
+    if (!mw_json_uint(req, "interval", &interval) ||
+        interval < MW_POLL_MIN_S || interval > MW_POLL_MAX_S) {
+        reply_error(d, conn, id, "interval out of range");
+        return;
+    }
+    if (!mw_json_uint(req, "endpoint_count", &count) ||
+        count > MW_ENDPOINT_MAX) {
+        reply_error(d, conn, id, "bad endpoint count");
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        const char *url;
+
+        (void)snprintf(key, sizeof key, "endpoint%u", (unsigned)i);
+        url = mw_json_str(req, key);
+        if (!endpoint_valid(url)) {
+            reply_error(d, conn, id, "endpoint must be an https:// URL");
+            return;
+        }
+        (void)snprintf(urls[i], sizeof urls[i], "%s", url);
+    }
+
+    for (i = 0; i < count; i++) {
+        (void)snprintf(d->endpoint_text[i], MW_ENDPOINT_URL_MAX, "%s",
+                       urls[i]);
+        d->endpoints[i] = d->endpoint_text[i];
+    }
+    d->endpoint_count = count;
+    d->check_interval_ms = (int64_t)interval * 1000;
+    d->next_check = d->endpoint_count ? mono_ms() : 0;
+    log_line(d, MW_LOG_INFO,
+             "settings changed over ipc: %zu endpoint(s), interval %llu s",
+             d->endpoint_count, (unsigned long long)interval);
+    reply_ok(conn, id);
+}
+
 static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
                               const mw_json_obj *req, const char *cmd,
                               uint64_t id)
@@ -439,6 +565,14 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn)
     }
     if (strcmp(cmd, "events") == 0) {
         reply_events(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "settings") == 0) {
+        reply_settings(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "set-settings") == 0) {
+        handle_settings(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "subscribe") == 0) {
@@ -719,12 +853,23 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc) {
             log_path = argv[++i];
         } else if (strcmp(argv[i], "--endpoint") == 0 && i + 1 < argc) {
-            if (d.endpoint_count >= MW_MAX_ENDPOINTS) {
+            const char *url = argv[++i];
+
+            if (d.endpoint_count >= MW_ENDPOINT_MAX) {
                 fprintf(stderr, "%s-daemon: too many --endpoint (max %d)\n",
-                        MW_PRODUCT_SLUG, MW_MAX_ENDPOINTS);
+                        MW_PRODUCT_SLUG, MW_ENDPOINT_MAX);
                 return EXIT_FAILURE;
             }
-            d.endpoints[d.endpoint_count++] = argv[++i];
+            if (!endpoint_valid(url)) {
+                fprintf(stderr,
+                        "%s-daemon: --endpoint must be an https:// URL under"
+                        " %d bytes\n", MW_PRODUCT_SLUG, MW_ENDPOINT_URL_MAX);
+                return EXIT_FAILURE;
+            }
+            (void)snprintf(d.endpoint_text[d.endpoint_count], MW_ENDPOINT_URL_MAX,
+                           "%s", url);
+            d.endpoints[d.endpoint_count] = d.endpoint_text[d.endpoint_count];
+            d.endpoint_count++;
         } else if (strcmp(argv[i], "--interval") == 0 && i + 1 < argc) {
             char *end = NULL;
             long secs;
@@ -732,10 +877,10 @@ int main(int argc, char **argv)
             errno = 0;
             secs = strtol(argv[++i], &end, 10);
             if (errno != 0 || end == argv[i] || *end != '\0' ||
-                secs < MW_INTERVAL_MIN_S || secs > MW_INTERVAL_MAX_S) {
+                secs < MW_POLL_MIN_S || secs > MW_POLL_MAX_S) {
                 fprintf(stderr, "%s-daemon: --interval must be %d-%d seconds\n",
-                        MW_PRODUCT_SLUG, MW_INTERVAL_MIN_S,
-                        MW_INTERVAL_MAX_S);
+                        MW_PRODUCT_SLUG, MW_POLL_MIN_S,
+                        MW_POLL_MAX_S);
                 return EXIT_FAILURE;
             }
             d.check_interval_ms = (int64_t)secs * 1000;

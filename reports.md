@@ -2070,3 +2070,56 @@ Click the "Event log" tab: it should list the newest daemon log lines and stay p
 - A parse/connect failure is shown as an error, never as "no events".
 
 **Proposed next task:** M5.4 — Settings screen (endpoints, intervals, interfaces to protect).
+
+---
+
+### M5.4 — Settings screen (endpoints and interval; interfaces shown read-only)
+**Status:** confirmed · **Commit:** `ui: add settings screen (task M5.4)` on `main`
+
+**Scope agreed with the owner:** settings are editable for the running daemon but not saved; interface selection is a separate firewall task, so M5.4 only lists interfaces.
+
+**What I did**
+Added a Settings tab to the CUI window. It edits the daemon's IP-check endpoints (up to four https:// URLs, empty rows ignored) and the fallback poll interval, sends them over IPC with a new `set-settings` command, and lists the machine's interfaces with their tunnel/physical/other classification. The daemon validates the whole request before changing anything: an out-of-range interval or a non-https/badly formed URL is rejected and the old settings stay. Settings apply to the running daemon and are lost on restart, which the screen says in plain language; saving them and per-interface protection are not implemented.
+
+**Files changed**
+- `docs/PROGRESS.md` — M5.4 moved to awaiting confirmation.
+- `include/mw/ipcheck.h` — shared endpoint/poll limits (`MW_ENDPOINT_MAX`, `MW_ENDPOINT_URL_MAX`, `MW_POLL_MIN_S`, `MW_POLL_MAX_S`).
+- `src/daemon/main.c` — owned endpoint storage, `endpoint_valid()`, `settings`/`set-settings` IPC commands, `json_escape()` shared with the event log reply, CLI `--endpoint` now validated the same way.
+- `src/ui/main.c` — Settings tab, `read_settings()`/`save_settings()`, form reload on tab entry (so typing is not overwritten by the 1 s refresh), interface list, new strings in the single strings table.
+- `tests/test_daemon_controls.c` — settings round-trip, rejected changes leave old settings, clearing endpoints turns checks off.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake --build build -j` — succeeded with no warnings.
+- `ctest --test-dir build --output-on-failure` — 25 tests: 24 passed, `integration_killswitch` skipped as designed (needs root plus `MW_ALLOW_INTEGRATION=1`).
+- Manual IPC against the built daemon showed `{"id":4,"ok":1,"interval":5,"endpoint_count":0,"interfaces":"lo 0\nenp2s0f1 1\nwlp3s0 1\nthrone-tun 0\n"}`; setting interval 9 and one endpoint returned `{"id":4,"ok":1}` and the next read reflected both.
+- `git diff --check` — clean.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+# restart the daemon you already had running so it gets the new IPC commands:
+kill <old daemon pid>
+./build/maskwright-daemon --log /tmp/maskwright-events.log &
+./build/maskwright
+```
+Open Settings, set an interval and one endpoint, press Apply; the confirmation should appear. Clear the endpoints and Apply again to turn checks off. The interface list should show your real adapters with Tunnel/Physical/Other badges.
+
+**Not tested / known gaps**
+- The UI was built but not opened on a display here; the Settings layout, scrolling and focus behavior were not checked visually.
+- Settings are not persisted: restarting the daemon restores its CLI values.
+- Interface selection is not implemented; the screen lists interfaces read-only and says so.
+- The daemon still trusts the socket's `0660` permissions rather than comparing the peer uid to its own for state-changing commands (pre-existing behavior, now also true for settings).
+- The interface classifier is the existing name heuristic, so a tunnel with an unexpected name (e.g. `throne-tun`) shows as "Other".
+
+**Risks / decisions I made**
+- `set-settings` is atomic: all fields are validated into locals before the daemon state changes; a rejected request changes nothing.
+- `--endpoint` on the CLI now rejects anything that is not `https://` or is over the length limit, instead of failing later at check time.
+- Endpoint URLs are stored in fixed daemon buffers (no allocation) and are validated to be free of JSON metacharacters, so replies cannot be broken by them.
+- Changing endpoints triggers one check immediately so the dashboard does not show a stale IP for a whole interval.
+
+**Proposed next task**
+Persistence for these settings (a config file loaded at startup and rewritten on save), after you approve the path and format. Saving was deliberately left out of M5.4.
+
