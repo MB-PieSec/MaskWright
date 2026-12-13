@@ -93,6 +93,7 @@ struct daemon {
     unsigned auto_resume;
     const char *dns_listen;
     const char *dns_upstream;
+    const char *dns_doh;
     mw_dns *dns;
     int dns_failing; /* only the first failure in a row is logged */
     const char *resolvconf_path; /* --resolvconf, only with --dns-takeover */
@@ -118,7 +119,8 @@ static void usage(void)
             "       %s-daemon --kill-switch --expect-ip IP "
             "[--pin IP:PORT]... [--allow-lan] [--auto-resume SEC] "
             "[--fw-backend nft|mock] ...\n"
-            "       %s-daemon --dns-listen ADDR:PORT --dns-upstream ADDR:PORT"
+            "       %s-daemon --dns-listen ADDR:PORT"
+            " (--dns-upstream ADDR:PORT | --dns-doh HTTPS_URL)"
             " [--dns-takeover [--resolvconf PATH] [--nm-conf PATH]] ...\n"
             "  --endpoint may be repeated (max %d); no endpoint is contacted "
             "by default.\n"
@@ -129,8 +131,9 @@ static void usage(void)
             "  Use one geo source at most; neither is on by default.\n"
             "  --dns-listen opens the plain-DNS forwarder and --dns-upstream is "
             "the\n  server it forwards to (both literal IP:PORT; v6 in "
-            "brackets). Port 53\n  needs root, so the forwarder is off unless "
-            "both are given.\n"
+            "brackets). Or use --dns-doh for an HTTPS"
+            " application/dns-message endpoint. Port 53\n  needs root, so the "
+            "forwarder is off unless listen plus one upstream is given.\n"
             "  --dns-takeover points %s at the forwarder and restores it when"
             " the\n  daemon stops; it needs one listen address on port 53"
             " (resolv.conf has\n  no port field). It also points"
@@ -622,6 +625,8 @@ int main(int argc, char **argv)
             d.dns_listen = argv[++i];
         } else if (strcmp(argv[i], "--dns-upstream") == 0 && i + 1 < argc) {
             d.dns_upstream = argv[++i];
+        } else if (strcmp(argv[i], "--dns-doh") == 0 && i + 1 < argc) {
+            d.dns_doh = argv[++i];
         } else if (strcmp(argv[i], "--dns-takeover") == 0) {
             d.dns_takeover = 1;
             d.nft_cfg.dns_takeover = 1;
@@ -659,16 +664,23 @@ int main(int argc, char **argv)
                 MW_PRODUCT_SLUG);
         return EXIT_FAILURE;
     }
-    if ((d.dns_listen == NULL) != (d.dns_upstream == NULL)) {
+    if ((d.dns_listen == NULL) !=
+        ((d.dns_upstream == NULL && d.dns_doh == NULL))) {
         fprintf(stderr,
-                "%s-daemon: --dns-listen and --dns-upstream go together\n",
+                "%s-daemon: --dns-listen needs one of --dns-upstream or"
+                " --dns-doh\n", MW_PRODUCT_SLUG);
+        return EXIT_FAILURE;
+    }
+    if (d.dns_upstream && d.dns_doh) {
+        fprintf(stderr,
+                "%s-daemon: use --dns-upstream or --dns-doh, not both\n",
                 MW_PRODUCT_SLUG);
         return EXIT_FAILURE;
     }
     if (d.dns_takeover && d.dns_listen == NULL) {
         fprintf(stderr,
                 "%s-daemon: --dns-takeover needs --dns-listen and"
-                " --dns-upstream\n", MW_PRODUCT_SLUG);
+                " --dns-upstream or --dns-doh\n", MW_PRODUCT_SLUG);
         return EXIT_FAILURE;
     }
     if (d.resolvconf_path && !d.dns_takeover) {
@@ -688,13 +700,18 @@ int main(int argc, char **argv)
     }
     /* Before the kill switch, so a bad DNS option can never leave the machine
      * blocked by a daemon that then refuses to start. */
-    if (d.dns_listen &&
-        mw_dns_open(d.dns_listen, d.dns_upstream, &d.dns) != MW_OK) {
-        fprintf(stderr,
-                "%s-daemon: cannot listen on %s or reach upstream %s\n",
-                MW_PRODUCT_SLUG, d.dns_listen, d.dns_upstream);
-        mw_geodb_close(d.geodb);
-        return EXIT_FAILURE;
+    if (d.dns_listen) {
+        mw_err dns_rc = d.dns_doh
+                            ? mw_dns_open_doh(d.dns_listen, d.dns_doh, &d.dns)
+                            : mw_dns_open(d.dns_listen, d.dns_upstream, &d.dns);
+
+        if (dns_rc != MW_OK) {
+            fprintf(stderr,
+                    "%s-daemon: cannot listen on %s or open the DNS"
+                    " upstream\n", MW_PRODUCT_SLUG, d.dns_listen);
+            mw_geodb_close(d.geodb);
+            return EXIT_FAILURE;
+        }
     }
 
     if (d.ks_enabled) {
@@ -745,6 +762,9 @@ int main(int argc, char **argv)
     if (mw_eventlog_open(log_path, &d.events) != MW_OK) {
         fprintf(stderr, "%s-daemon: cannot open log %s\n", MW_PRODUCT_SLUG,
                 log_path);
+        mw_dns_close(d.dns);
+        mw_fw_close(d.fw);
+        mw_geodb_close(d.geodb);
         return EXIT_FAILURE;
     }
 
@@ -789,7 +809,8 @@ int main(int argc, char **argv)
                  d.nft_cfg.allow_lan ? "allowed" : "blocked", d.auto_resume);
     if (d.dns)
         log_line(&d, MW_LOG_INFO, "dns forwarder on %s -> %s",
-                 d.dns_listen, d.dns_upstream);
+                 d.dns_listen,
+                 d.dns_doh ? "DoH (HTTPS)" : d.dns_upstream);
 
     /* Last step that can still change the system, and after everything that
      * can fail fatally: a resolv.conf we cannot manage is an error in the log,

@@ -22,6 +22,12 @@ typedef struct mw_dns mw_dns;
 mw_err mw_dns_open(const char *listen_spec, const char *upstream_spec,
                    mw_dns **out);
 
+/* Opens the same local UDP listener with HTTPS DNS POST (M4.5a) instead of a
+ * plain UDP upstream. doh_url must be https:// and is used verbatim for POST;
+ * the application/dns-message body and response must be bounded DNS wire. */
+mw_err mw_dns_open_doh(const char *listen_spec, const char *doh_url,
+                       mw_dns **out);
+
 /* The listening socket, for the daemon's poll loop. */
 int mw_dns_fd(const mw_dns *dns);
 

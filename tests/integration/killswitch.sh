@@ -479,5 +479,21 @@ chk "IPv6 default drop remains after the tunnel exception" \
 
 unset MW_NM_FAIL
 
+echo "== K: DNS-over-HTTPS upstream"
+export SSL_CERT_FILE="$W/bundle.pem"
+rm -f "$W/d.sock"
+"$D" --socket "$W/d.sock" --log "$W/events.log" \
+    --kill-switch --expect-ip 198.51.100.7 --pin 203.0.113.9:51820 \
+    --dns-listen 127.0.0.1:15353 \
+    --dns-doh https://10.9.0.2:8443/dns-query \
+    >>"$W/daemon.out" 2>&1 &
+DPID=$!
+chk "DNS-over-HTTPS daemon starts while blocked" "expect_fw 100"
+chk "DoH startup reports HTTPS, not a plain upstream" \
+    "expect_log 'dns forwarder on 127.0.0.1:15353 -> DoH (HTTPS)'"
+chk "a DNS query is answered through DoH POST" dns_forwarder_works
+stop_daemon
+unset SSL_CERT_FILE
+
 echo "RESULT pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

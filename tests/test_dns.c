@@ -131,6 +131,21 @@ int main(void)
         dns = NULL;
     }
 
+    MW_CHECK(mw_dns_open_doh(NULL, "https://resolver.test/dns-query", &dns) ==
+             MW_ERR_INVALID);
+    MW_CHECK(mw_dns_open_doh("127.0.0.1:0", "http://resolver.test/dns-query",
+                             &dns) == MW_ERR_INVALID);
+    MW_CHECK(mw_dns_open_doh("127.0.0.1", "https://resolver.test/dns-query",
+                             &dns) == MW_ERR_INVALID);
+    MW_CHECK(mw_dns_open_doh("127.0.0.1:0", "https://resolver.test/dns-query",
+                             &dns) == MW_OK);
+    if (dns) {
+        MW_CHECK(mw_dns_fd(dns) >= 0);
+        MW_CHECK(mw_dns_port(dns) != 0);
+        mw_dns_close(dns);
+        dns = NULL;
+    }
+
     up = open_udp(&up_port);
     client = open_udp(&listen_port);
     MW_CHECK(up >= 0 && client >= 0);

@@ -211,3 +211,105 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     curl_slist_free_all(resolve);
     return rc;
 }
+
+mw_err mw_http_post(const char *url, const char *content_type,
+                    const void *body, size_t body_len,
+                    unsigned char *buf, size_t cap, size_t *len)
+{
+    struct sink sink;
+    struct curl_slist *resolve = NULL;
+    struct curl_slist *headers = NULL;
+    char user_agent[64];
+    char content_header[128];
+    CURL *curl;
+    CURLcode cres;
+    long status = 0;
+    mw_err rc;
+
+    if (!url || !content_type || !body || body_len == 0 || !buf || cap == 0 ||
+        !len)
+        return MW_ERR_INVALID;
+    *len = 0;
+    if (strncmp(url, "https://", 8) != 0)
+        return MW_ERR_INVALID;
+    if (curl_ensure() != MW_OK)
+        return MW_ERR_IO;
+
+    curl = curl_easy_init();
+    if (!curl)
+        return MW_ERR_IO;
+#ifdef SO_MARK
+    rc = pin_host(curl, url, &resolve);
+    if (rc != MW_OK) {
+        curl_easy_cleanup(curl);
+        return rc;
+    }
+#endif
+    if (snprintf(user_agent, sizeof user_agent, "%s/%s", MW_PRODUCT_SLUG,
+                 mw_version()) < 0)
+        user_agent[0] = '\0';
+
+    sink.data = (char *)buf;
+    sink.cap = cap;
+    sink.len = 0;
+    sink.overflow = 0;
+
+    if (snprintf(content_header, sizeof content_header, "Content-Type: %s",
+                 content_type) >= (int)sizeof content_header) {
+        curl_slist_free_all(resolve);
+        curl_easy_cleanup(curl);
+        return MW_ERR_RANGE;
+    }
+    headers = curl_slist_append(NULL, content_header);
+    if (!headers) {
+        curl_slist_free_all(resolve);
+        curl_easy_cleanup(curl);
+        return MW_ERR_NOMEM;
+    }
+
+    curl_easy_setopt(curl, CURLOPT_URL, url);
+#if LIBCURL_VERSION_NUM >= 0x075500
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+#else
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
+#endif
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(curl, CURLOPT_POST, 1L);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body);
+    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)body_len);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(curl, CURLOPT_PROXY, "");
+#ifdef SO_MARK
+    curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, on_sockopt);
+    curl_easy_setopt(curl, CURLOPT_SOCKOPTDATA,
+                     (void *)(intptr_t)MW_FW_MARK);
+#endif
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, MW_HTTP_CONNECT_TIMEOUT);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, MW_HTTP_TIMEOUT);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent);
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, on_body);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+
+    cres = curl_easy_perform(curl);
+    if (cres == CURLE_WRITE_ERROR || sink.overflow)
+        rc = MW_ERR_RANGE;
+    else if (cres == CURLE_OPERATION_TIMEDOUT)
+        rc = MW_ERR_TIMEOUT;
+    else if (cres != CURLE_OK)
+        rc = MW_ERR_IO;
+    else if (curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) !=
+             CURLE_OK || status != 200L)
+        rc = MW_ERR_IO;
+    else {
+        *len = sink.len;
+        rc = MW_OK;
+    }
+
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(curl);
+    curl_slist_free_all(resolve);
+    return rc;
+}

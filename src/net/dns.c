@@ -7,6 +7,7 @@
 #include <mw/dns.h>
 #include <mw/mem.h>
 #include <mw/nft_rules.h>
+#include <mw/http.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -26,6 +27,7 @@ struct mw_dns {
     struct sockaddr_storage bound; /* what the listener actually got */
     socklen_t bound_len;
     unsigned port;
+    char *doh_url;
 };
 
 /* "1.2.3.4:53" or "[2001:db8::1]:53". Port 0 is only valid for listening. */
@@ -146,6 +148,64 @@ mw_err mw_dns_open(const char *listen_spec, const char *upstream_spec,
     return MW_OK;
 }
 
+mw_err mw_dns_open_doh(const char *listen_spec, const char *doh_url,
+                       mw_dns **out)
+{
+    char host[MW_NFT_ADDR_MAX];
+    struct sockaddr_storage listen;
+    socklen_t listen_len;
+    socklen_t bound_len = sizeof listen;
+    struct sockaddr_storage bound;
+    mw_dns *dns;
+    size_t url_len;
+    unsigned port;
+    int fd;
+
+    if (!listen_spec || !doh_url || !out)
+        return MW_ERR_INVALID;
+    *out = NULL;
+    if (strncmp(doh_url, "https://", 8) != 0)
+        return MW_ERR_INVALID;
+    url_len = strlen(doh_url);
+    if (url_len > MW_DNS_MSG_MAX)
+        return MW_ERR_RANGE;
+    if (split_spec(listen_spec, host, sizeof host, &port, 1) != MW_OK)
+        return MW_ERR_INVALID;
+    if (to_sockaddr(host, port, &listen, &listen_len) != MW_OK)
+        return MW_ERR_INVALID;
+
+    dns = mw_calloc(1, sizeof *dns);
+    if (!dns)
+        return MW_ERR_NOMEM;
+    dns->doh_url = mw_strdup(doh_url);
+    if (!dns->doh_url) {
+        free(dns);
+        return MW_ERR_NOMEM;
+    }
+    fd = socket(listen.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        free(dns->doh_url);
+        free(dns);
+        return MW_ERR_IO;
+    }
+    if (bind(fd, (struct sockaddr *)&listen, listen_len) != 0 ||
+        getsockname(fd, (struct sockaddr *)&bound, &bound_len) != 0) {
+        close(fd);
+        free(dns->doh_url);
+        free(dns);
+        return MW_ERR_IO;
+    }
+
+    dns->fd = fd;
+    dns->bound = bound;
+    dns->bound_len = bound_len;
+    dns->port = bound.ss_family == AF_INET
+                    ? ntohs(((struct sockaddr_in *)&bound)->sin_port)
+                    : ntohs(((struct sockaddr_in6 *)&bound)->sin6_port);
+    *out = dns;
+    return MW_OK;
+}
+
 int mw_dns_fd(const mw_dns *dns)
 {
     return dns ? dns->fd : -1;
@@ -210,6 +270,10 @@ static mw_err ask_upstream(const mw_dns *dns, const unsigned char *q,
                            size_t qlen, unsigned char *reply, size_t cap,
                            size_t *rlen)
 {
+    if (dns->doh_url)
+        return mw_http_post(dns->doh_url, "application/dns-message",
+                            q, qlen, reply, cap, rlen);
+
     struct pollfd pfd;
     ssize_t n;
     int fd;
@@ -285,6 +349,7 @@ void mw_dns_close(mw_dns *dns)
     if (!dns)
         return;
     close(dns->fd);
+    free(dns->doh_url);
     mw_memzero(dns, sizeof *dns);
     free(dns);
 }

@@ -40,6 +40,30 @@ maskwright-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
 - **Nothing is logged per query.** Browsing hostnames must never reach the event
   log; only the startup line, upstream failures, and the shutdown line appear.
 
+## DNS-over-HTTPS upstream (M4.5a)
+
+```
+maskwright-daemon --dns-listen 127.0.0.1:53 \
+    --dns-doh https://203.0.113.9:443/dns-query
+```
+
+- `--dns-doh` is mutually exclusive with `--dns-upstream`. It is not a fallback:
+  if HTTPS fails or the resolver rejects the response, the query returns no DNS
+  answer; plain UDP is never tried.
+- The DoH URL must be HTTPS. libcurl verifies TLS certificates and hostnames,
+  disables proxy environment variables and redirects, and uses a five-second
+  connect / ten-second total timeout.
+- Requests use HTTP POST with `Content-Type: application/dns-message`. Responses
+  must be HTTP 200 and a bounded DNS wire message at least 12 bytes; transaction
+  IDs, QR/opcode, and the existing reply-size rules are checked by the forwarder.
+- The upstream HTTPS socket carries `MW_FW_MARK`, like the marked plain-DNS
+  socket, so it remains allowed while the kill-switch rules block direct DNS.
+  Hostnames are supported: they are resolved through the daemon's marked DNS
+  client, while libcurl keeps the hostname for SNI and certificate checks. If
+  system DNS has been taken over by this UDP-only forwarder, hostname bootstrap
+  may fail; use an available system nameserver or avoid takeover during bootstrap.
+  A literal IP only works when the resolver certificate is valid for that IP.
+
 ## Pointing the system at it (M4.2a)
 
 ```

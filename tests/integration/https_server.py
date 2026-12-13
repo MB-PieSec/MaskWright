@@ -10,6 +10,29 @@ WORK = sys.argv[1]
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        if self.path != '/dns-query':
+            self.send_response(404)
+            self.end_headers()
+            return
+        length = int(self.headers.get('Content-Length', '0'))
+        data = self.rfile.read(length)
+        content_type = self.headers.get('Content-Type', '')
+        if content_type != 'application/dns-message' or len(data) < 12:
+            self.send_response(400)
+            self.end_headers()
+            return
+        # Return the same A-record shape as dns_server.py, but over HTTPS POST.
+        answer = bytearray(data)
+        answer[2] = (answer[2] | 0x80)
+        answer[6:8] = (1).to_bytes(2, 'big')
+        answer = answer + b'\xc0\x0c' + b'\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x0a\x09\x00\x02'
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/dns-message')
+        self.send_header('Content-Length', str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
     def do_GET(self):
         try:
             with open(os.path.join(WORK, 'answer.txt'), 'rb') as f:

@@ -86,6 +86,9 @@ add_test(NAME dnsquery COMMAND test_dnsquery)
 add_executable(test_dns test_dns.c)
 target_link_libraries(test_dns PRIVATE mw_common mw_hardening)
 add_test(NAME dns COMMAND test_dns)
+add_test(NAME daemon_startup_cleanup
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_daemon_startup.sh
+            $<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>)
 
 add_executable(test_resolvconf test_resolvconf.c)
 target_link_libraries(test_resolvconf PRIVATE mw_common mw_hardening)
