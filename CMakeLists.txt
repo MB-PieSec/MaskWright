@@ -12,10 +12,10 @@ set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS OFF)
 
-# HTTPS for user-configured IP checks. libcurl is the only approved
-# third-party network dependency (curl license, MIT-like), owner-approved for
-# M2.2. It does not phone home on its own.
+# HTTPS for user-configured endpoints (libcurl, curl license, MIT-like) and raw
+# DNS-over-TLS framing (OpenSSL 3, Apache-2.0). Both are owner-approved.
 find_package(CURL REQUIRED)
+find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL)
 
 # Offline geo reads a MaxMind DB file the user supplies. libmaxminddb
 # (Apache-2.0) only mmaps and queries it; no database is shipped.
@@ -81,7 +81,7 @@ target_include_directories(mw_common
         ${MW_MAXMINDDB_INCLUDE}
 )
 target_link_libraries(mw_common PRIVATE mw_hardening CURL::libcurl
-    ${MW_MAXMINDDB_LIBRARY})
+    OpenSSL::SSL OpenSSL::Crypto ${MW_MAXMINDDB_LIBRARY})
 
 include(CTest)
 if(BUILD_TESTING)

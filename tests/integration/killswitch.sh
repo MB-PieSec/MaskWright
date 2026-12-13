@@ -495,5 +495,20 @@ chk "a DNS query is answered through DoH POST" dns_forwarder_works
 stop_daemon
 unset SSL_CERT_FILE
 
+echo "== L: DNS-over-TLS upstream"
+export SSL_CERT_FILE="$W/bundle.pem"
+rm -f "$W/d.sock"
+"$D" --socket "$W/d.sock" --log "$W/events.log" \
+    --kill-switch --expect-ip 198.51.100.7 --pin 203.0.113.9:51820 \
+    --dns-listen 127.0.0.1:15353 --dns-dot check.test:853 \
+    >>"$W/daemon.out" 2>&1 &
+DPID=$!
+chk "DNS-over-TLS daemon starts while blocked" "expect_fw 100"
+chk "DoT startup reports TLS, not a plain upstream" \
+    "expect_log 'dns forwarder on 127.0.0.1:15353 -> DoT (TLS)'"
+chk "a DNS query is answered through TLS framing" dns_forwarder_works
+stop_daemon
+unset SSL_CERT_FILE
+
 echo "RESULT pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

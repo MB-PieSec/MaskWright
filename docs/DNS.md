@@ -3,7 +3,7 @@
 Status: the daemon has a local forwarder (M4.1) and can point `/etc/resolv.conf`
 at it (M4.2a), plus systemd-resolved through `resolvectl` (M4.2b).
 NetworkManager integration, leak rules and encrypted upstreams are M4.2c, M4.3
-and M4.5. Nothing is pointed at the listener unless you ask for it with
+and M4.5a/b. Nothing is pointed at the listener unless you ask for it with
 `--dns-takeover`.
 
 ## What runs today
@@ -63,6 +63,24 @@ maskwright-daemon --dns-listen 127.0.0.1:53 \
   system DNS has been taken over by this UDP-only forwarder, hostname bootstrap
   may fail; use an available system nameserver or avoid takeover during bootstrap.
   A literal IP only works when the resolver certificate is valid for that IP.
+
+## DNS-over-TLS upstream (M4.5b)
+
+```
+maskwright-daemon --dns-listen 127.0.0.1:53 \
+    --dns-dot one.one.one.one:853
+```
+
+- `--dns-dot` is mutually exclusive with `--dns-upstream` and `--dns-doh`.
+  There is no plaintext fallback: a failed TLS or DNS exchange returns no answer.
+- The endpoint is `HOST:PORT` (IPv6 literals use `[ADDR]:PORT`). A hostname is
+  resolved once at daemon startup through the OS-configured DNS servers, before
+  optional DNS takeover; this bootstrap lookup is not encrypted by DoT. Its
+  addresses are used until restart. TLS verifies the certificate against the
+  configured hostname/IP. TLS 1.2+ and the system CA store are used.
+- Each query uses a marked TCP socket, a two-byte DNS length prefix, and a
+  bounded DNS message. Connect and TLS I/O have a two-second readiness timeout.
+  The daemon logs only whether the upstream answered, never the queried name.
 
 ## Pointing the system at it (M4.2a)
 
@@ -149,7 +167,7 @@ independent of whether a forwarder is configured, and avoids a bootstrap loop.
   right after us).
 - **M4.3** blocks the resolver ports for everything except this listener and
   makes the policy (site rules, mismatch halting in M7.3) live here.
-- **M4.5** adds DoT and DoH upstreams on the same data path.
+- **M4.5a/b** provide DoH and DoT upstreams on the same data path.
 
 ## Testing
 

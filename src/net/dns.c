@@ -1,6 +1,4 @@
-/* Local DNS forwarder. One listener, one literal upstream, plain UDP, no
- * cache. Kept deliberately dumb: M4.3 adds policy and M4.5 the encrypted
- * upstreams, and both need this data path to stay small. */
+/* Local UDP DNS listener with plain UDP, DoH, or DoT upstreams; no cache. */
 
 #define _DEFAULT_SOURCE /* SO_MARK */
 
@@ -8,7 +6,10 @@
 #include <mw/mem.h>
 #include <mw/nft_rules.h>
 #include <mw/http.h>
+#include <mw/dnsquery.h>
 #include <arpa/inet.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 #include <errno.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -28,6 +29,11 @@ struct mw_dns {
     socklen_t bound_len;
     unsigned port;
     char *doh_url;
+    char *dot_host;
+    char dot_addrs[MW_DNS_MAX_ADDRS][MW_DNS_ADDR_MAX];
+    size_t dot_addr_count;
+    unsigned dot_port;
+    SSL_CTX *dot_ctx;
 };
 
 /* "1.2.3.4:53" or "[2001:db8::1]:53". Port 0 is only valid for listening. */
@@ -91,20 +97,55 @@ static mw_err to_sockaddr(const char *host, unsigned port,
     return MW_ERR_INVALID;
 }
 
+static mw_err open_listener(const char *listen_spec, mw_dns **out)
+{
+    char host[MW_NFT_ADDR_MAX];
+    struct sockaddr_storage listen, bound;
+    socklen_t listen_len, bound_len = sizeof bound;
+    mw_dns *dns;
+    unsigned port;
+    int fd;
+
+    if (!listen_spec || !out)
+        return MW_ERR_INVALID;
+    *out = NULL;
+    if (split_spec(listen_spec, host, sizeof host, &port, 1) != MW_OK ||
+        to_sockaddr(host, port, &listen, &listen_len) != MW_OK)
+        return MW_ERR_INVALID;
+
+    dns = mw_calloc(1, sizeof *dns);
+    if (!dns)
+        return MW_ERR_NOMEM;
+    dns->fd = -1;
+    fd = socket(listen.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        free(dns);
+        return MW_ERR_IO;
+    }
+    if (bind(fd, (struct sockaddr *)&listen, listen_len) != 0 ||
+        getsockname(fd, (struct sockaddr *)&bound, &bound_len) != 0) {
+        close(fd);
+        free(dns);
+        return MW_ERR_IO;
+    }
+
+    dns->fd = fd;
+    dns->bound = bound;
+    dns->bound_len = bound_len;
+    dns->port = bound.ss_family == AF_INET
+                    ? ntohs(((struct sockaddr_in *)&bound)->sin_port)
+                    : ntohs(((struct sockaddr_in6 *)&bound)->sin6_port);
+    *out = dns;
+    return MW_OK;
+}
+
 mw_err mw_dns_open(const char *listen_spec, const char *upstream_spec,
                    mw_dns **out)
 {
     struct sockaddr_storage up;
     socklen_t up_len;
     mw_nft_pin pin;
-    char host[MW_NFT_ADDR_MAX];
-    struct sockaddr_storage listen;
-    socklen_t listen_len;
-    socklen_t bound_len = sizeof listen;
-    struct sockaddr_storage bound;
     mw_dns *dns;
-    unsigned port;
-    int fd;
     mw_err rc;
 
     if (!listen_spec || !upstream_spec || !out)
@@ -115,35 +156,11 @@ mw_err mw_dns_open(const char *listen_spec, const char *upstream_spec,
     rc = to_sockaddr(pin.addr, pin.port, &up, &up_len);
     if (rc != MW_OK)
         return rc;
-    if (split_spec(listen_spec, host, sizeof host, &port, 1) != MW_OK)
-        return MW_ERR_INVALID;
-    rc = to_sockaddr(host, port, &listen, &listen_len);
+    rc = open_listener(listen_spec, &dns);
     if (rc != MW_OK)
         return rc;
-
-    dns = mw_calloc(1, sizeof *dns);
-    if (!dns)
-        return MW_ERR_NOMEM;
-    fd = socket(listen.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        free(dns);
-        return MW_ERR_IO;
-    }
-    if (bind(fd, (struct sockaddr *)&listen, listen_len) != 0 ||
-        getsockname(fd, (struct sockaddr *)&bound, &bound_len) != 0) {
-        close(fd);
-        free(dns);
-        return MW_ERR_IO;
-    }
-
-    dns->fd = fd;
     dns->upstream = up;
     dns->upstream_len = up_len;
-    dns->bound = bound;
-    dns->bound_len = bound_len;
-    dns->port = bound.ss_family == AF_INET
-                    ? ntohs(((struct sockaddr_in *)&bound)->sin_port)
-                    : ntohs(((struct sockaddr_in6 *)&bound)->sin6_port);
     *out = dns;
     return MW_OK;
 }
@@ -151,15 +168,9 @@ mw_err mw_dns_open(const char *listen_spec, const char *upstream_spec,
 mw_err mw_dns_open_doh(const char *listen_spec, const char *doh_url,
                        mw_dns **out)
 {
-    char host[MW_NFT_ADDR_MAX];
-    struct sockaddr_storage listen;
-    socklen_t listen_len;
-    socklen_t bound_len = sizeof listen;
-    struct sockaddr_storage bound;
     mw_dns *dns;
     size_t url_len;
-    unsigned port;
-    int fd;
+    mw_err rc;
 
     if (!listen_spec || !doh_url || !out)
         return MW_ERR_INVALID;
@@ -169,39 +180,62 @@ mw_err mw_dns_open_doh(const char *listen_spec, const char *doh_url,
     url_len = strlen(doh_url);
     if (url_len > MW_DNS_MSG_MAX)
         return MW_ERR_RANGE;
-    if (split_spec(listen_spec, host, sizeof host, &port, 1) != MW_OK)
-        return MW_ERR_INVALID;
-    if (to_sockaddr(host, port, &listen, &listen_len) != MW_OK)
-        return MW_ERR_INVALID;
-
-    dns = mw_calloc(1, sizeof *dns);
-    if (!dns)
-        return MW_ERR_NOMEM;
+    rc = open_listener(listen_spec, &dns);
+    if (rc != MW_OK)
+        return rc;
     dns->doh_url = mw_strdup(doh_url);
     if (!dns->doh_url) {
-        free(dns);
+        mw_dns_close(dns);
         return MW_ERR_NOMEM;
     }
-    fd = socket(listen.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
-    if (fd < 0) {
-        free(dns->doh_url);
-        free(dns);
-        return MW_ERR_IO;
-    }
-    if (bind(fd, (struct sockaddr *)&listen, listen_len) != 0 ||
-        getsockname(fd, (struct sockaddr *)&bound, &bound_len) != 0) {
-        close(fd);
-        free(dns->doh_url);
-        free(dns);
-        return MW_ERR_IO;
-    }
+    *out = dns;
+    return MW_OK;
+}
 
-    dns->fd = fd;
-    dns->bound = bound;
-    dns->bound_len = bound_len;
-    dns->port = bound.ss_family == AF_INET
-                    ? ntohs(((struct sockaddr_in *)&bound)->sin_port)
-                    : ntohs(((struct sockaddr_in6 *)&bound)->sin6_port);
+mw_err mw_dns_open_dot(const char *listen_spec, const char *dot_spec,
+                       mw_dns **out)
+{
+    char host[256];
+    unsigned port;
+    mw_dns *dns;
+    mw_err rc;
+
+    if (!listen_spec || !dot_spec || !out)
+        return MW_ERR_INVALID;
+    *out = NULL;
+    if (split_spec(dot_spec, host, sizeof host, &port, 0) != MW_OK)
+        return MW_ERR_INVALID;
+    rc = open_listener(listen_spec, &dns);
+    if (rc != MW_OK)
+        return rc;
+
+    dns->dot_host = mw_strdup(host);
+    dns->dot_ctx = SSL_CTX_new(TLS_client_method());
+    if (!dns->dot_host || !dns->dot_ctx ||
+        SSL_CTX_set_default_verify_paths(dns->dot_ctx) != 1 ||
+        SSL_CTX_set_min_proto_version(dns->dot_ctx, TLS1_2_VERSION) != 1) {
+        mw_dns_close(dns);
+        return MW_ERR_IO;
+    }
+    SSL_CTX_set_verify(dns->dot_ctx, SSL_VERIFY_PEER, NULL);
+    dns->dot_port = port;
+    {
+        struct in_addr v4;
+        struct in6_addr v6;
+
+        if (inet_pton(AF_INET, host, &v4) == 1 ||
+            inet_pton(AF_INET6, host, &v6) == 1) {
+            memcpy(dns->dot_addrs[0], host, strlen(host) + 1);
+            dns->dot_addr_count = 1;
+        } else {
+            rc = mw_dns_query(host, dns->dot_addrs, MW_DNS_MAX_ADDRS,
+                              &dns->dot_addr_count);
+            if (rc != MW_OK || dns->dot_addr_count == 0) {
+                mw_dns_close(dns);
+                return rc == MW_OK ? MW_ERR_NOTFOUND : rc;
+            }
+        }
+    }
     *out = dns;
     return MW_OK;
 }
@@ -263,6 +297,184 @@ static void mark_socket(int fd)
     (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
 }
 
+static mw_err wait_socket(int fd, short events)
+{
+    struct pollfd pfd;
+    int rc;
+
+    pfd.fd = fd;
+    pfd.events = events;
+    pfd.revents = 0;
+    do {
+        rc = poll(&pfd, 1, MW_DNS_UPSTREAM_WAIT_MS);
+    } while (rc < 0 && errno == EINTR);
+    if (rc == 0)
+        return MW_ERR_TIMEOUT;
+    if (rc < 0 || (pfd.revents & events) == 0)
+        return MW_ERR_IO;
+    return MW_OK;
+}
+
+static mw_err ssl_wait(SSL *ssl, int fd, int result)
+{
+    int err = SSL_get_error(ssl, result);
+
+    if (err == SSL_ERROR_WANT_READ)
+        return wait_socket(fd, POLLIN);
+    if (err == SSL_ERROR_WANT_WRITE)
+        return wait_socket(fd, POLLOUT);
+    return MW_ERR_IO;
+}
+
+static mw_err ssl_write_all(SSL *ssl, int fd, const unsigned char *buf,
+                            size_t len)
+{
+    size_t off = 0;
+
+    while (off < len) {
+        size_t written = 0;
+        int rc = SSL_write_ex(ssl, buf + off, len - off, &written);
+
+        if (rc == 1 && written > 0) {
+            off += written;
+        } else {
+            mw_err err = ssl_wait(ssl, fd, rc);
+
+            if (err != MW_OK)
+                return err;
+        }
+    }
+    return MW_OK;
+}
+
+static mw_err ssl_read_all(SSL *ssl, int fd, unsigned char *buf, size_t len)
+{
+    size_t off = 0;
+
+    while (off < len) {
+        size_t got = 0;
+        int rc = SSL_read_ex(ssl, buf + off, len - off, &got);
+
+        if (rc == 1 && got > 0) {
+            off += got;
+        } else {
+            mw_err err = ssl_wait(ssl, fd, rc);
+
+            if (err != MW_OK)
+                return err;
+        }
+    }
+    return MW_OK;
+}
+
+static mw_err dot_exchange(const mw_dns *dns, const char *address,
+                           const unsigned char *q, size_t qlen,
+                           unsigned char *reply, size_t cap, size_t *rlen)
+{
+    struct sockaddr_storage remote;
+    socklen_t remote_len;
+    unsigned char frame[2 + MW_DNS_MSG_MAX], header[2];
+    struct in_addr ip4;
+    struct in6_addr ip6;
+    SSL *ssl = NULL;
+    int fd = -1, rc, so_error = 0;
+    socklen_t so_len = sizeof so_error;
+    mw_err result;
+
+    result = to_sockaddr(address, dns->dot_port, &remote, &remote_len);
+    if (result != MW_OK)
+        return result;
+    fd = socket(remote.ss_family, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (fd < 0)
+        return MW_ERR_IO;
+    mark_socket(fd);
+    rc = connect(fd, (struct sockaddr *)&remote, remote_len);
+    if (rc != 0 && errno != EINPROGRESS) {
+        result = MW_ERR_IO;
+        goto done;
+    }
+    if (rc != 0) {
+        result = wait_socket(fd, POLLOUT);
+        if (result != MW_OK ||
+            getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_len) != 0 ||
+            so_error != 0) {
+            result = result == MW_OK ? MW_ERR_IO : result;
+            goto done;
+        }
+    }
+
+    ssl = SSL_new(dns->dot_ctx);
+    if (!ssl || SSL_set_fd(ssl, fd) != 1) {
+        result = MW_ERR_IO;
+        goto done;
+    }
+    if (inet_pton(AF_INET, dns->dot_host, &ip4) == 1 ||
+        inet_pton(AF_INET6, dns->dot_host, &ip6) == 1) {
+        if (X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl),
+                                          dns->dot_host) != 1) {
+            result = MW_ERR_IO;
+            goto done;
+        }
+    } else if (SSL_set_tlsext_host_name(ssl, dns->dot_host) != 1 ||
+               SSL_set1_host(ssl, dns->dot_host) != 1) {
+        result = MW_ERR_IO;
+        goto done;
+    }
+
+    for (;;) {
+        rc = SSL_connect(ssl);
+        if (rc == 1)
+            break;
+        result = ssl_wait(ssl, fd, rc);
+        if (result != MW_OK)
+            goto done;
+    }
+    if (SSL_get_verify_result(ssl) != X509_V_OK) {
+        result = MW_ERR_IO;
+        goto done;
+    }
+
+    frame[0] = (unsigned char)(qlen >> 8);
+    frame[1] = (unsigned char)qlen;
+    memcpy(frame + 2, q, qlen);
+    result = ssl_write_all(ssl, fd, frame, qlen + 2);
+    if (result != MW_OK)
+        goto done;
+    result = ssl_read_all(ssl, fd, header, sizeof header);
+    if (result != MW_OK)
+        goto done;
+    *rlen = (size_t)(header[0] << 8 | header[1]);
+    if (*rlen < 12 || *rlen > cap) {
+        result = MW_ERR_RANGE;
+        goto done;
+    }
+    result = ssl_read_all(ssl, fd, reply, *rlen);
+    if (result != MW_OK)
+        goto done;
+    if ((reply[2] & 0x80) == 0 || reply[0] != q[0] || reply[1] != q[1])
+        result = MW_ERR_PARSE;
+
+done:
+    SSL_free(ssl);
+    if (fd >= 0)
+        close(fd);
+    return result;
+}
+
+static mw_err ask_dot(const mw_dns *dns, const unsigned char *q, size_t qlen,
+                      unsigned char *reply, size_t cap, size_t *rlen)
+{
+    size_t i;
+    mw_err rc = MW_ERR_NOTFOUND;
+
+    for (i = 0; i < dns->dot_addr_count; i++) {
+        rc = dot_exchange(dns, dns->dot_addrs[i], q, qlen, reply, cap, rlen);
+        if (rc == MW_OK || rc == MW_ERR_PARSE || rc == MW_ERR_RANGE)
+            return rc;
+    }
+    return rc;
+}
+
 /* Sends q upstream and waits for the reply. A fresh connected socket per query
  * keeps this free of state: the kernel already filters replies by address, and
  * the transaction ID is checked below because the client chose it. */
@@ -273,6 +485,8 @@ static mw_err ask_upstream(const mw_dns *dns, const unsigned char *q,
     if (dns->doh_url)
         return mw_http_post(dns->doh_url, "application/dns-message",
                             q, qlen, reply, cap, rlen);
+    if (dns->dot_host)
+        return ask_dot(dns, q, qlen, reply, cap, rlen);
 
     struct pollfd pfd;
     ssize_t n;
@@ -348,8 +562,11 @@ void mw_dns_close(mw_dns *dns)
 {
     if (!dns)
         return;
-    close(dns->fd);
+    if (dns->fd >= 0)
+        close(dns->fd);
     free(dns->doh_url);
+    free(dns->dot_host);
+    SSL_CTX_free(dns->dot_ctx);
     mw_memzero(dns, sizeof *dns);
     free(dns);
 }

@@ -4,12 +4,11 @@
 #include <mw/err.h>
 #include <stddef.h>
 
-/* The daemon's local DNS forwarder (M4.1): plain DNS over UDP, one literal
- * upstream server. It is how user traffic is meant to reach a resolver once
- * the daemon points the system at this listener (M4.2) and how DNS policy is
- * enforced later (M4.3/M7.3). Queries are forwarded byte for byte, so EDNS,
- * DNSSEC records and every record type keep working. Nothing is logged per
- * query: browsing hostnames never reach the event log. */
+/* The daemon's local DNS forwarder (M4.1): DNS over UDP to one configured
+ * upstream using plain UDP, HTTPS POST, or TLS. It is how user traffic reaches
+ * a resolver when the daemon points the system at this listener (M4.2) and how
+ * DNS policy is enforced later (M4.3/M7.3). Queries are forwarded byte for
+ * byte. Nothing is logged per query: browsing hostnames never reach the log. */
 
 #define MW_DNS_MSG_MAX 4096 /* larger UDP replies are dropped, not truncated */
 
@@ -26,6 +25,11 @@ mw_err mw_dns_open(const char *listen_spec, const char *upstream_spec,
  * plain UDP upstream. doh_url must be https:// and is used verbatim for POST;
  * the application/dns-message body and response must be bounded DNS wire. */
 mw_err mw_dns_open_doh(const char *listen_spec, const char *doh_url,
+                       mw_dns **out);
+
+/* Opens the listener with DNS-over-TLS (M4.5b). dot_spec is HOST:PORT or
+ * [IPv6]:PORT; port 0 is rejected and the TLS peer name/IP is verified. */
+mw_err mw_dns_open_dot(const char *listen_spec, const char *dot_spec,
                        mw_dns **out);
 
 /* The listening socket, for the daemon's poll loop. */

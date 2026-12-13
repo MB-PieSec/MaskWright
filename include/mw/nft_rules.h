@@ -11,9 +11,8 @@
 #define MW_NFT_MAX_PINS 4
 #define MW_NFT_ADDR_MAX 46 /* longest IPv6 text plus NUL */
 
-/* Firewall mark on the daemon's own HTTPS sockets (SO_MARK). The blocked
- * ruleset allows exactly this mark, so the IP check can still observe the
- * address while all other output is held. */
+/* Firewall mark on the daemon's own resolver/check sockets (SO_MARK). The
+ * blocked ruleset allows exactly this mark, so protected requests can proceed. */
 #define MW_FW_MARK 0x4d570001u
 
 typedef struct mw_nft_pin {

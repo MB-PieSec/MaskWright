@@ -146,6 +146,21 @@ int main(void)
         dns = NULL;
     }
 
+    MW_CHECK(mw_dns_open_dot(NULL, "resolver.test:853", &dns) ==
+             MW_ERR_INVALID);
+    MW_CHECK(mw_dns_open_dot("127.0.0.1:0", "resolver.test", &dns) ==
+             MW_ERR_INVALID);
+    MW_CHECK(mw_dns_open_dot("127.0.0.1:0", "resolver.test:0", &dns) ==
+             MW_ERR_INVALID);
+    MW_CHECK(mw_dns_open_dot("127.0.0.1:0", "127.0.0.1:853", &dns) ==
+             MW_OK);
+    if (dns) {
+        MW_CHECK(mw_dns_fd(dns) >= 0);
+        MW_CHECK(mw_dns_port(dns) != 0);
+        mw_dns_close(dns);
+        dns = NULL;
+    }
+
     up = open_udp(&up_port);
     client = open_udp(&listen_port);
     MW_CHECK(up >= 0 && client >= 0);
