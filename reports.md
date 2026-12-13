@@ -1844,7 +1844,7 @@ MW_ALLOW_INTEGRATION=1 MW_BIN_DIR=build bash tests/integration/killswitch.sh
 ---
 
 ### M4.3 — DNS leak firewall rules
-**Status:** confirmed · **Commit:** pending
+**Status:** confirmed · **Commit:** `80fa30d`
 
 **What I did**
 Added DNS/DoT leak rules to the blocked nftables ruleset. When DNS takeover is active, direct UDP/TCP port 53 and UDP/TCP port 853 are dropped. The existing `MW_FW_MARK` accept remains the explicit exception for the daemon's marked resolver/upstream sockets, while loopback remains allowed for clients of the local forwarder. Wired the flag through both the daemon and `maskwrightctl fw dry-run/apply`, and added golden and namespace integration checks.
