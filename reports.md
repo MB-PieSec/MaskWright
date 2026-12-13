@@ -1798,3 +1798,45 @@ Adjust the link name; `resolvectl status` lists them.
 `conf.d` `dns=none` + reload, or per-connection `ipv4.dns`/`ignore-auto-dns`
 with restore). It is also the point to consider whether M4.3's firewall rules
 make the constant re-apply unnecessary.
+
+---
+
+### M4.2c — NetworkManager DNS suppression
+**Status:** confirmed · **Commit:** `f1ed15f`
+
+**What I did**
+Added a best-effort NetworkManager takeover for `--dns-takeover`. The daemon writes a temporary NetworkManager drop-in with `dns=none`, reloads NetworkManager through `nmcli`, and restores the original drop-in plus reloads NM on clean stop or crash recovery. A missing/failing `nmcli` leaves the machine on resolv.conf/resolved and does not leave a drop-in behind. The implementation reuses the M4.2a backup format, keeps no new dependency, and never uses a shell.
+
+**Files changed**
+- `include/mw/nm.h`, `src/net/nm.c` — NetworkManager drop-in and reload lifecycle
+- `include/mw/resolvconf.h`, `src/net/resolvconf.c` — shared generic takeover writer
+- `src/daemon/main.c` — `--nm-conf` override and startup/shutdown wiring
+- `tests/test_nm.c` — drop-in, restore, repeat, missing-NM, and invalid-input tests
+- `tests/integration/killswitch.sh` — scenario I
+- `CMakeLists.txt`, `tests/CMakeLists.txt`
+
+**How I verified it**
+- `./scripts/ci.sh` → 23/23 pass; integration skipped by default.
+- `./build/tests/test_nm` → 0 failures.
+- Integration namespace: 42/42 pass, including scenario I.
+- No live NetworkManager or `/etc/NetworkManager` change was made.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+./scripts/ci.sh
+./build/tests/test_nm
+MW_ALLOW_INTEGRATION=1 MW_BIN_DIR=build bash tests/integration/killswitch.sh
+```
+
+**Not tested / known gaps**
+- Live NM behavior was not exercised.
+- NM may replace settings between reloads; no periodic NM-specific watcher remains.
+- The implementation is Linux-only and uses `nmcli` as an external CLI.
+
+**Risks / decisions I made**
+- Used the global drop-in `90-<slug>-dns.conf`, which requires write access to `/etc/NetworkManager/conf.d` and reloads NM.
+- On reload failure, the drop-in is restored before the daemon continues.
+- M4.2c is isolated as one commit and M4.3 is not started.
+
+**Proposed next task:** M4.3 — DNS leak firewall rules.
