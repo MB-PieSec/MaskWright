@@ -5,6 +5,8 @@
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <mw/netmon.h>
+#include <mw/nft_rules.h>
+#include <mw/killswitch.h>
 #include <mw/profile.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -66,6 +68,19 @@ typedef struct ui_strings {
     const char *iface_tunnel;
     const char *iface_physical;
     const char *iface_other;
+    const char *ks_settings;
+    const char *ks_settings_description;
+    const char *ks_arm;
+    const char *ks_expected;
+    const char *ks_allow_lan;
+    const char *ks_allow_ipv6;
+    const char *ks_auto_resume;
+    const char *ks_pins;
+    const char *ks_pin_format;
+    const char *ks_save;
+    const char *ks_saved;
+    const char *ks_invalid;
+    const char *ks_unavailable;
     const char *profiles;
     const char *profiles_description;
     const char *profiles_empty;
@@ -139,6 +154,19 @@ static const ui_strings text = {
     "Tunnel",
     "Physical",
     "Other",
+    "Kill switch settings",
+    "Arming installs a blocked or fail-closed state until the expected IP is confirmed.",
+    "Arm kill switch",
+    "Expected IP",
+    "Allow LAN traffic",
+    "Allow IPv6 through tunnel names",
+    "Auto-resume seconds (0 disables)",
+    "Pinned VPN endpoints",
+    "Pinned endpoint %d",
+    "Apply kill-switch settings",
+    "Kill-switch settings applied.",
+    "Check the expected IP, pinned IP:port values, and the 0-86400 auto-resume range.",
+    "Could not read or change kill-switch settings.",
     "Profiles",
     "What you want to look like per set of sites: an expected IP and region, a timezone and a locale. Stored now, enforced once the timezone and browser tasks land.",
     "No profiles yet. Add one to get started.",
@@ -332,6 +360,116 @@ static int save_settings(const char *socket_path,
     return send_control(socket_path, request, 4);
 }
 
+typedef struct kill_switch_settings_state {
+    int ok;
+    int loaded;
+    int enabled;
+    char expected[64];
+    char pins[MW_NFT_MAX_PINS][64];
+    size_t pin_count;
+    int allow_lan;
+    int allow_ipv6_tunnel;
+    double auto_resume;
+    cui_tone notice_tone;
+    const char *notice;
+} kill_switch_settings_state;
+
+static int read_kill_switch_settings(const char *socket_path,
+                                     kill_switch_settings_state *settings,
+                                     int load_form)
+{
+    static const char request[] =
+        "{\"id\":6,\"cmd\":\"kill-switch-settings\"}";
+    mw_json_obj parsed;
+    uint64_t enabled, allow_lan, allow_ipv6, count, auto_resume, i;
+    const char *value;
+
+    if (!settings)
+        return 0;
+    if (call_daemon(socket_path, request, 6, &parsed) != 1)
+        return 0;
+    if (!mw_json_uint(&parsed, "enabled", &enabled) || enabled > 1 ||
+        !mw_json_uint(&parsed, "allow_lan", &allow_lan) || allow_lan > 1 ||
+        !mw_json_uint(&parsed, "allow_ipv6_tunnel", &allow_ipv6) ||
+        allow_ipv6 > 1 || !mw_json_uint(&parsed, "pin_count", &count) ||
+        count > MW_NFT_MAX_PINS ||
+        !mw_json_uint(&parsed, "auto_resume", &auto_resume) ||
+        auto_resume > MW_KS_AUTO_RESUME_MAX)
+        return 0;
+    settings->ok = 1;
+    settings->allow_lan = (int)allow_lan;
+    settings->allow_ipv6_tunnel = (int)allow_ipv6;
+    settings->pin_count = (size_t)count;
+    settings->auto_resume = (double)auto_resume;
+
+    if (!load_form)
+        return 1;
+    settings->enabled = (int)enabled;
+    value = mw_json_str(&parsed, "expected");
+    if (!value)
+        return 0;
+    if (snprintf(settings->expected, sizeof settings->expected, "%s", value) < 0)
+        return 0;
+    for (i = 0; i < MW_NFT_MAX_PINS; i++) {
+        char key[16];
+
+        settings->pins[i][0] = '\0';
+        if (i < count) {
+            (void)snprintf(key, sizeof key, "pin%llu", (unsigned long long)i);
+            value = mw_json_str(&parsed, key);
+            if (!value)
+                return 0;
+            if (snprintf(settings->pins[i], sizeof settings->pins[i], "%s", value) < 0)
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static int write_kill_switch_settings(const char *socket_path,
+                                      const kill_switch_settings_state *settings)
+{
+    char request[1024];
+    size_t used;
+    size_t i;
+    int n;
+
+    if (settings->enabled) {
+        mw_public_ip ip;
+        if (mw_ip_parse(settings->expected, strlen(settings->expected), &ip) != MW_OK)
+            return -1;
+    }
+    for (i = 0; i < settings->pin_count; i++) {
+        mw_nft_pin pin;
+        if (mw_nft_pin_parse(settings->pins[i], &pin) != MW_OK)
+            return -1;
+    }
+
+    n = snprintf(request, sizeof request,
+                 "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                 "\"enabled\":%d,\"expected\":\"%s\","
+                 "\"allow_lan\":%d,\"allow_ipv6_tunnel\":%d,"
+                 "\"pin_count\":%zu,\"auto_resume\":%d",
+                 settings->enabled, settings->enabled ? settings->expected : "",
+                 settings->allow_lan, settings->allow_ipv6_tunnel,
+                 settings->pin_count, (int)settings->auto_resume);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    used = (size_t)n;
+    for (i = 0; i < settings->pin_count; i++) {
+        n = snprintf(request + used, sizeof request - used,
+                     ",\"pin%zu\":\"%s\"", i, settings->pins[i]);
+        if (n < 0 || (size_t)n >= sizeof request - used)
+            return 0;
+        used += (size_t)n;
+    }
+    if (used + 2 > sizeof request)
+        return 0;
+    request[used++] = '}';
+    request[used] = '\0';
+    return send_control(socket_path, request, 6);
+}
+
 typedef struct profiles_state {
     mw_profile_set set;
     int ok;
@@ -393,6 +531,7 @@ typedef struct dashboard_state {
     mw_json_obj status;
     char events[MW_JSON_STR_MAX];
     settings_state settings;
+    kill_switch_settings_state kill_switch;
     profiles_state profiles;
     int connected;
     int events_ok;
@@ -587,7 +726,8 @@ static void draw_event_log(cui_ctx *ui, dashboard_state *dashboard)
 }
 
 static void draw_settings(cui_ctx *ui, const char *socket_path,
-                          settings_state *settings)
+                          settings_state *settings,
+                          kill_switch_settings_state *kill_switch)
 {
     char lines[MW_JSON_STR_MAX];
     char *line;
@@ -677,6 +817,80 @@ static void draw_settings(cui_ctx *ui, const char *socket_path,
                 }
             }
             cui_secondary(ui, text.settings_interfaces_hint);
+
+            cui_card(ui, .id = "kill-switch-settings", .pad = 12, .gap = 8,
+                     .width = CUI_FILL) {
+                cui_heading(ui, text.ks_settings, 3);
+                cui_secondary(ui, text.ks_settings_description);
+                if (!kill_switch->ok) {
+                    cui_alert(ui, text.ks_unavailable, .tone = CUI_TONE_DANGER);
+                } else {
+                    bool arm = kill_switch->enabled != 0;
+                    if (cui_switch(ui, text.ks_arm, &arm,
+                                   .description = text.ks_settings_description))
+                        kill_switch->enabled = arm ? 1 : 0;
+                    if (kill_switch->enabled) {
+                        cui_input(ui, "kill-switch-expected",
+                                  kill_switch->expected,
+                                  sizeof kill_switch->expected,
+                                  .label = text.ks_expected,
+                                  .placeholder = "203.0.113.7");
+                    }
+                    bool allow_lan = kill_switch->allow_lan != 0;
+                    (void)cui_switch(ui, text.ks_allow_lan, &allow_lan,
+                                     .description = NULL);
+                    kill_switch->allow_lan = allow_lan ? 1 : 0;
+                    bool allow_ipv6 = kill_switch->allow_ipv6_tunnel != 0;
+                    (void)cui_switch(ui, text.ks_allow_ipv6, &allow_ipv6,
+                                     .description = NULL);
+                    kill_switch->allow_ipv6_tunnel = allow_ipv6 ? 1 : 0;
+                    cui_number(ui, "kill-switch-auto-resume",
+                               &kill_switch->auto_resume, 0,
+                               MW_KS_AUTO_RESUME_MAX, .label = text.ks_auto_resume,
+                               .step = 1, .suffix = "s");
+                    cui_label(ui, text.ks_pins);
+                    for (i = 0; i < MW_NFT_MAX_PINS; i++) {
+                        char label[32];
+                        char id[32];
+
+                        (void)snprintf(label, sizeof label,
+                                       text.ks_pin_format, i + 1);
+                        (void)snprintf(id, sizeof id, "kill-switch-pin%d", i);
+                        cui_input(ui, id, kill_switch->pins[i],
+                                  sizeof kill_switch->pins[i], .label = label,
+                                  .placeholder = "198.51.100.1:51820");
+                        if (kill_switch->pins[i][0] &&
+                            i >= (int)kill_switch->pin_count)
+                            kill_switch->pin_count = i + 1;
+                    }
+                    if (cui_button(ui, text.ks_save,
+                                   .variant = CUI_BUTTON_PRIMARY)) {
+                        size_t count;
+
+                        count = 0;
+                        for (i = MW_NFT_MAX_PINS - 1; i >= 0; i--) {
+                            if (kill_switch->pins[i][0]) {
+                                count = (size_t)i + 1;
+                                break;
+                            }
+                        }
+                        kill_switch->pin_count = count;
+                        int rc = write_kill_switch_settings(socket_path,
+                                                            kill_switch);
+                        kill_switch->notice = rc == 1 ? text.ks_saved :
+                                              rc < 0 ? text.ks_invalid :
+                                                       text.ks_unavailable;
+                        kill_switch->notice_tone = rc == 1 ? CUI_TONE_INFO :
+                                                             CUI_TONE_DANGER;
+                        if (rc == 1)
+                            (void)read_kill_switch_settings(socket_path,
+                                                            kill_switch, 1);
+                    }
+                    if (kill_switch->notice)
+                        cui_alert(ui, kill_switch->notice,
+                                  .tone = kill_switch->notice_tone);
+                }
+            }
         }
     }
 }
@@ -848,10 +1062,16 @@ int main(void)
                 dashboard.settings.ok =
                     read_settings(socket_path, &dashboard.settings,
                                   !dashboard.settings.loaded);
+                dashboard.kill_switch.ok =
+                    read_kill_switch_settings(socket_path, &dashboard.kill_switch,
+                                              !dashboard.kill_switch.loaded);
                 if (dashboard.settings.ok)
                     dashboard.settings.loaded = 1;
+                if (dashboard.kill_switch.ok)
+                    dashboard.kill_switch.loaded = 1;
             } else {
                 dashboard.settings.loaded = 0; /* reload the form next visit */
+                dashboard.kill_switch.loaded = 0;
             }
             if (dashboard.tab == 3 && !dashboard.profiles.loaded) {
                 dashboard.profiles.ok =
@@ -874,7 +1094,8 @@ int main(void)
         else if (dashboard.tab == 1)
             draw_event_log(ui, &dashboard);
         else if (dashboard.tab == 2)
-            draw_settings(ui, socket_path, &dashboard.settings);
+            draw_settings(ui, socket_path, &dashboard.settings,
+                          &dashboard.kill_switch);
         else
             draw_profiles(ui, socket_path, &dashboard.profiles);
         cui_request_wakeup(ui, 1.0f);

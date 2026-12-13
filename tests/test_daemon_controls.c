@@ -287,6 +287,56 @@ int main(void)
     MW_CHECK(status(socket_path, &reply) == 1);
     MW_CHECK_STR(ks_state(&reply), "armed-ok");
 
+    {
+        uint64_t value;
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                           6, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "auto_resume", &value) && value == 30);
+        MW_CHECK_STR(mw_json_str(&reply, "expected"), "198.51.100.7");
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":1,\"expected\":\"203.0.113.7\","
+                           "\"allow_lan\":1,\"allow_ipv6_tunnel\":1,"
+                           "\"pin_count\":1,\"pin0\":\"198.51.100.1:51820\","
+                           "\"auto_resume\":45}", 6, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                           6, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "allow_lan", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "allow_ipv6_tunnel", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "pin_count", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "auto_resume", &value) && value == 45);
+        MW_CHECK_STR(mw_json_str(&reply, "pin0"), "198.51.100.1:51820");
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":1,\"expected\":\"bad-ip\","
+                           "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                           "\"pin_count\":0,\"auto_resume\":0}",
+                           6, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":1,\"expected\":\"203.0.113.7\","
+                           "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                           "\"pin_count\":1,\"pin0\":\"not-a-pin\","
+                           "\"auto_resume\":0}", 6, &reply) == -1);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":0,\"expected\":\"\","
+                           "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                           "\"pin_count\":0,\"auto_resume\":0}",
+                           6, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                           6, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+    }
+
     (void)kill(pid, SIGTERM);
     MW_CHECK(waitpid(pid, &status_code, 0) == pid);
     MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);

@@ -15,6 +15,7 @@
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <mw/ksctl.h>
+#include <mw/killswitch.h>
 #include <mw/log.h>
 #include <mw/netmon.h>
 #include <mw/nft_rules.h>
@@ -41,7 +42,6 @@
 #define MW_MAX_SUBS          8
 #define MW_CHECK_INTERVAL_MS 5000
 #define MW_EVENT_DELAY_MS    1000
-#define MW_KS_AUTO_RESUME_MAX 86400u
 
 /* Tells systemd that the ruleset is installed, so network-pre.target (and with
  * it the network) only starts once traffic is filtered. Implemented directly
@@ -339,6 +339,65 @@ static void reply_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
 }
 
+static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
+                                       uint64_t id)
+{
+    char pin_text[128];
+    char buf[1024];
+    size_t used = 0;
+    int n, i;
+
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"enabled\":%d,"
+                 "\"auto_resume\":%u",
+                 (unsigned long long)id, d->ks_enabled, d->auto_resume);
+    if (n < 0 || (size_t)n >= sizeof buf)
+        return;
+    used = (size_t)n;
+    if (d->ks_enabled) {
+        n = snprintf(buf + used, sizeof buf - used,
+                     ",\"expected\":\"%s\",\"allow_lan\":%d,"
+                     "\"allow_ipv6_tunnel\":%d,\"pin_count\":%zu",
+                     mw_ksctl_expected(&d->ksctl)->address,
+                     d->nft_cfg.allow_lan, d->nft_cfg.ipv6_allow_tunnel,
+                     d->nft_cfg.pin_count);
+        if (n < 0 || (size_t)n >= sizeof buf - used)
+            return;
+        used += (size_t)n;
+    } else {
+        n = snprintf(buf + used, sizeof buf - used,
+                     ",\"expected\":\"\",\"allow_lan\":%d,"
+                     "\"allow_ipv6_tunnel\":%d,\"pin_count\":0",
+                     d->nft_cfg.allow_lan, d->nft_cfg.ipv6_allow_tunnel);
+        if (n < 0 || (size_t)n >= sizeof buf - used)
+            return;
+        used += (size_t)n;
+    }
+    for (i = 0; d->ks_enabled && i < (int)d->nft_cfg.pin_count; i++) {
+        const mw_nft_pin *pin = &d->nft_cfg.pins[i];
+
+        if (strchr(pin->addr, ':')) {
+            n = snprintf(pin_text, sizeof pin_text, "[%s]:%u",
+                         pin->addr, pin->port);
+        } else {
+            n = snprintf(pin_text, sizeof pin_text, "%s:%u",
+                         pin->addr, pin->port);
+        }
+        if (n < 0 || (size_t)n >= sizeof pin_text)
+            return;
+        n = snprintf(buf + used, sizeof buf - used,
+                     ",\"pin%u\":\"%s\"", (unsigned)i, pin_text);
+        if (n < 0 || (size_t)n >= sizeof buf - used)
+            return;
+        used += (size_t)n;
+    }
+    if (used + 2 > sizeof buf)
+        return;
+    buf[used++] = '}';
+    buf[used] = '\0';
+    (void)mw_ipc_conn_send(conn, buf, used);
+}
+
 static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char buf[1024];
@@ -489,6 +548,69 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(conn, id);
 }
 
+static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
+                                        const mw_json_obj *req, uint64_t id)
+{
+    mw_public_ip expected;
+    mw_nft_config cfg;
+    uint64_t enabled, count, i, auto_resume;
+    mw_err rc;
+
+    if (!mw_json_uint(req, "enabled", &enabled) || enabled > 1 ||
+        !mw_json_uint(req, "auto_resume", &auto_resume) ||
+        auto_resume > MW_KS_AUTO_RESUME_MAX)
+        { reply_error(d, conn, id, "invalid kill switch settings"); return; }
+
+    cfg = d->nft_cfg;
+    if (!mw_json_uint(req, "allow_lan", &i) || i > 1)
+        { reply_error(d, conn, id, "invalid LAN setting"); return; }
+    cfg.allow_lan = (int)i;
+    if (!mw_json_uint(req, "allow_ipv6_tunnel", &i) || i > 1)
+        { reply_error(d, conn, id, "invalid IPv6 setting"); return; }
+    cfg.ipv6_allow_tunnel = (int)i;
+    if (!mw_json_uint(req, "pin_count", &count) || count > MW_NFT_MAX_PINS)
+        { reply_error(d, conn, id, "bad pinned endpoint count"); return; }
+
+    cfg.pin_count = 0;
+    for (i = 0; i < count; i++) {
+        char key[16];
+        const char *text;
+
+        (void)snprintf(key, sizeof key, "pin%llu", (unsigned long long)i);
+        text = mw_json_str(req, key);
+        if (!text || mw_nft_pin_parse(text, &cfg.pins[cfg.pin_count]) != MW_OK)
+            { reply_error(d, conn, id, "invalid pinned endpoint"); return; }
+        cfg.pin_count++;
+    }
+
+    if (enabled) {
+        const char *expected_text = mw_json_str(req, "expected");
+
+        if (!expected_text || mw_ip_parse(expected_text, strlen(expected_text),
+                                          &expected) != MW_OK)
+            { reply_error(d, conn, id, "invalid expected IP"); return; }
+        rc = mw_ksctl_init(&d->ksctl, d->fw, &cfg, &expected,
+                           (unsigned)auto_resume);
+        if (rc != MW_OK)
+            { reply_error(d, conn, id, "cannot arm kill switch"); return; }
+        d->ks_enabled = 1;
+    } else {
+        int armed = 0;
+
+        if (mw_fw_is_armed(d->fw, &armed) == MW_OK && armed)
+            (void)mw_fw_clear(d->fw);
+        d->ks_enabled = 0;
+        d->ksctl.applied = 0;
+    }
+
+    d->nft_cfg = cfg;
+    d->auto_resume = (unsigned)auto_resume;
+    log_line(d, MW_LOG_INFO,
+             "kill switch settings changed over ipc: enabled=%llu, pins=%zu",
+             (unsigned long long)enabled, cfg.pin_count);
+    reply_ok(conn, id);
+}
+
 static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
                               const mw_json_obj *req, const char *cmd,
                               uint64_t id)
@@ -634,6 +756,14 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "set-settings") == 0) {
         handle_settings(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "kill-switch-settings") == 0) {
+        reply_kill_switch_settings(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "set-kill-switch") == 0) {
+        handle_kill_switch_settings(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "profiles") == 0) {
@@ -1443,8 +1573,9 @@ int main(int argc, char **argv)
             log_line(&d, MW_LOG_WARN,
                      "kill switch: blocked rules left in place; run"
                      " '%sctl disarm'", MW_PRODUCT_SLUG);
-        mw_fw_close(d.fw);
     }
+    if (d.fw)
+        mw_fw_close(d.fw);
     close(signal_fd);
     log_line(&d, MW_LOG_INFO, "stopped");
     mw_eventlog_close(d.events);

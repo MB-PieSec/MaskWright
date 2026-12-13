@@ -2390,3 +2390,105 @@ Still M6.2 (rule model + compiler + golden tests). Not started.
 
 
 Confirmed by owner: 2026-12-13 (chat: "works now. confirmed")
+
+---
+
+## Task M5.5: kill switch settings UI and IPC — awaiting your confirmation (2026-12-13 18:52 +0330)
+
+**What I did**
+Added kill-switch configuration to the existing Settings screen. The daemon now has `kill-switch-settings` and `set-kill-switch` IPC commands, and the UI can arm/disarm, set an expected IP, allow LAN or tunnel-IPv6 traffic, set 0–86400 seconds of auto-resume, and edit up to four pinned `IP:port` endpoints. Changes are validated before mutation, only take effect after the daemon replies success, and show success/error/daemon-unreachable notices. Runtime changes are not persistent yet; M5.9 will own config-file persistence.
+
+**Files changed**
+- `include/mw/killswitch.h` — exposed `MW_KS_AUTO_RESUME_MAX` with the kill-switch API.
+- `src/daemon/main.c` — added kill-switch settings read/set IPC, validation, re-arm/disarm logic, and guaranteed firewall backend cleanup on shutdown.
+- `src/ui/main.c` — added the kill-switch card to Settings, load-on-tab-entry state, switches, inputs, pinned endpoints, validation and notices.
+- `tests/test_daemon_controls.c` — added read/update/reject/disarm IPC assertions.
+- `docs/PROGRESS.md` — moved M5.5 to awaiting-confirmation.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j` — succeeded, no warnings in the build run.
+- `./build/tests/test_daemon_controls` — passed, with the mock backend and no host firewall changes.
+- `ctest --test-dir build --output-on-failure` — 26 passed, 1 integration test skipped (`integration_killswitch`).
+- `git diff --check` — clean.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+./build/maskwright-daemon --socket /tmp/mw-m55.sock --log /tmp/mw-m55.log --profiles /tmp/mw-m55-profiles.conf --kill-switch --expect-ip 198.51.100.7 --auto-resume 30 --fw-backend mock
+./build/maskwright
+```
+Open Settings and use the Kill switch settings card. Arm/disarm, set the expected IP, pins, LAN/IPv6 switches, and auto-resume, then press Apply. Verify bad IP/pins are rejected by the UI and daemon; stop/restart the daemon to verify M5.5 settings reset, since M5.9 owns persistence.
+
+**UI delivered**
+Settings screen → Kill switch settings card: arm toggle, expected-IP input, LAN/IPv6 switches, auto-resume field, four pinned-endpoint inputs, Apply button, success/error/daemon-unreachable alerts. The existing Dashboard remains the status/pause/panic/resume control.
+
+**Not tested / known gaps**
+- The real X11/Wayland window was not visually exercised here; the code compiled and the daemon IPC was tested in-process with a mock backend.
+- No real nftables rules were applied to the host.
+- Runtime settings are intentionally lost on daemon restart (M5.9).
+- M5.6 still owns interface selection; M5.7–M5.11 remain separate tasks.
+- The UI test headlessly covers profile controls, not this new Settings card.
+
+**Risks or decisions I made**
+- “Disarm” clears the backend rules and marks the daemon kill switch disabled; the existing Dashboard will show Not armed.
+- “Arm” reinitializes the kill-switch state machine from INIT, preserving the explicit expected IP and validating every pin before any state change.
+- Reused one new IPC ID (`6`) for both reads and writes; this is an IPC protocol addition rather than changing existing commands.
+- Backend cleanup was moved outside the arm branch to fix a real mock-daemon ASan shutdown leak exposed by testing.
+- I did not add settings persistence, since that belongs to M5.9.
+
+**Proposed next task**
+M5.6: UI + daemon: choose which interfaces the kill switch protects. Do not start it until M5.5 is confirmed.
+
+---
+
+## Task M5.5: kill switch settings UI and IPC — awaiting your confirmation (2026-12-13 18:52 +0330)
+
+**What I did**
+Added kill-switch configuration to the existing Settings screen. The daemon now has `kill-switch-settings` and `set-kill-switch` IPC commands, and the UI can arm/disarm, set an expected IP, allow LAN or tunnel-IPv6 traffic, set 0–86400 seconds of auto-resume, and edit up to four pinned `IP:port` endpoints. Changes are validated before mutation, only take effect after the daemon replies success, and show success/error/daemon-unreachable notices. Runtime changes are not persistent yet; M5.9 will own config-file persistence.
+
+**Files changed**
+- `include/mw/killswitch.h` — exposed `MW_KS_AUTO_RESUME_MAX` with the kill-switch API.
+- `src/daemon/main.c` — added kill-switch settings read/set IPC, validation, re-arm/disarm logic, and guaranteed firewall backend cleanup on shutdown.
+- `src/ui/main.c` — added the kill-switch card to Settings, load-on-tab-entry state, switches, inputs, pinned endpoints, validation and notices.
+- `tests/test_daemon_controls.c` — added read/update/reject/disarm IPC assertions.
+- `docs/PROGRESS.md` — moved M5.5 to awaiting-confirmation.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j` — succeeded, no warnings in the build run.
+- `./build/tests/test_daemon_controls` — passed, with the mock backend and no host firewall changes.
+- `ctest --test-dir build --output-on-failure` — 26 passed, 1 integration test skipped (`integration_killswitch`).
+- `git diff --check` — clean.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+./build/maskwright-daemon --socket /tmp/mw-m55.sock --log /tmp/mw-m55.log --profiles /tmp/mw-m55-profiles.conf --kill-switch --expect-ip 198.51.100.7 --auto-resume 30 --fw-backend mock
+./build/maskwright
+```
+Open Settings and use the Kill switch settings card. Arm/disarm, set the expected IP, pins, LAN/IPv6 switches, and auto-resume, then press Apply. Verify bad IP/pins are rejected by the UI and daemon; stop/restart the daemon to verify M5.5 settings reset, since M5.9 owns persistence.
+
+**UI delivered**
+Settings screen → Kill switch settings card: arm toggle, expected-IP input, LAN/IPv6 switches, auto-resume field, four pinned-endpoint inputs, Apply button, success/error/daemon-unreachable alerts. The existing Dashboard remains the status/pause/panic/resume control.
+
+**Not tested / known gaps**
+- The real X11/Wayland window was not visually exercised here; the code compiled and the daemon IPC was tested in-process with a mock backend.
+- No real nftables rules were applied to the host.
+- Runtime settings are intentionally lost on daemon restart (M5.9).
+- M5.6 still owns interface selection; M5.7–M5.11 remain separate tasks.
+- The UI test headlessly covers profile controls, not this new Settings card.
+
+**Risks or decisions I made**
+- "Disarm" clears the backend rules and marks the daemon kill switch disabled; the existing Dashboard will show Not armed.
+- "Arm" reinitializes the kill-switch state machine from INIT, preserving the explicit expected IP and validating every pin before any state change.
+- Reused one new IPC ID (`6`) for both reads and writes; this is an IPC protocol addition rather than changing existing commands.
+- Backend cleanup was moved outside the arm branch to fix a real mock-daemon ASan shutdown leak exposed by testing.
+- I did not add settings persistence, since that belongs to M5.9.
+
+**Proposed next task**
+M5.6: UI + daemon: choose which interfaces the kill switch protects. Do not start it until M5.5 is confirmed.
+
+Confirmed by owner: 2026-12-13

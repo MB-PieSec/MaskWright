@@ -23,6 +23,7 @@
  */
 
 #define MW_KS_PAUSE_MAX 86400u /* one day, in seconds */
+#define MW_KS_AUTO_RESUME_MAX 86400u /* 0 disables auto-resume */
 
 typedef enum mw_ks_state {
     MW_KS_INIT = 0,
