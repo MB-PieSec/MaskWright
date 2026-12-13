@@ -5,84 +5,84 @@ Status values: `pending`, `in-progress`, `awaiting-confirmation`, `confirmed`.
 The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 `awaiting-confirmation` and stops.
 
-| Task | Title | Status |
-|---|---|---|
-| M0.1 | Repo scaffold, CMake, compiler flags, PROGRESS.md, THREAT_MODEL.md stub, branding macro | confirmed |
-| M0.2 | Add CUI (pinned), hello window, confirm it builds and runs on Linux | confirmed |
-| M0.3 | Common library: logging, error codes, safe memory helpers, config loader | confirmed |
-| M0.4 | Test harness + CI-style script (ctest, ASan/UBSan debug preset) | confirmed |
-| M1.1 | Daemon skeleton, main loop, signal handling, systemd unit (not enabled yet) | confirmed |
-| M1.2 | IPC server/client library (Unix socket, SO_PEERCRED, framing, versioning) | confirmed |
-| M1.3 | IPC parser unit tests + fuzz target | confirmed |
-| M1.4 | maskwrightctl status talking to the daemon | confirmed |
-| M2.1 | Interface enumeration + tunnel/physical classification + netlink events | confirmed |
-| M2.2 | Public IP querying (configurable endpoints, HTTPS, timeouts) | confirmed |
-| M2.3 | mw_ip_state + change detection + IPC events + event log | confirmed |
-| M2.4a | Geo derivation — online backend | confirmed |
-| M2.4b | Geo derivation — offline backend (GeoLite2, user-supplied) | confirmed |
-| M3.1 | Firewall backend interface + mock backend | confirmed |
-| M3.2a | nftables ruleset generator + `maskwrightctl fw dry-run` (no apply) | confirmed |
-| M3.2b | nftables backend: atomic apply, `--dev-revert-after`, `disarm` | confirmed |
-| M3.3 | Kill switch state machine + unit tests | confirmed |
-| M3.4 | Wire IP monitor to kill switch; VPN endpoint pinning | confirmed |
-| M3.5 | Persistence across daemon crash + fail-closed at boot (systemd ordering) | confirmed |
-| M3.6 | Integration test in a network namespace | confirmed |
-| M4.1 | Local resolver/forwarder (plain DNS first) | confirmed |
-| M4.2a | resolv.conf takeover + restore (symlink-aware, crash-recoverable) | confirmed |
-| M4.2b | systemd-resolved integration via resolvectl (revert + re-apply on link events) | confirmed |
-| M4.2c | NetworkManager integration | confirmed |
-| M4.3 | DNS leak firewall rules | confirmed |
-| M4.4 | IPv6 block/allow-in-tunnel | confirmed |
-| M4.5a | DNS-over-HTTPS upstream (HTTPS POST/GET, certificate verification) | confirmed |
-| M4.5b | DNS-over-TLS upstream (TCP, TLS framing, certificate verification) | confirmed |
-| M5.1 | UI app skeleton, daemon connection state, dashboard (read-only) | confirmed |
-| M5.2 | Kill switch status + pause/panic controls | confirmed |
-| M5.3 | Event log screen | confirmed |
-| M5.4 | Settings screen (endpoints, intervals, interfaces to protect) | confirmed |
-| M5.5 | UI: kill switch settings (arm, expected IP, pinned endpoints, allow LAN, allow IPv6 in tunnel, auto-resume) | confirmed |
-| M5.6 | UI + daemon: choose which interfaces the kill switch protects | confirmed |
-| M5.7 | UI: DNS settings (enable the resolver, plain/DoT/DoH upstream, system takeover and restore) | confirmed |
-| M5.8 | UI: geo source settings (online URL, offline DB, or off) | confirmed |
-| M5.9 | Settings persistence: config file loaded at startup and rewritten on save | pending |
-| M5.10 | UI: export the event log | pending |
-| M5.11 | Unsafe-moments timeline in the event log | pending |
-| H3 | UI: button to fill the shipped IP-check endpoints (owner-requested extra) | confirmed |
-| M6.1a | Profile data model + file storage + IPC (split from M6.1) | confirmed |
-| M6.1b | Profiles UI screen | confirmed |
-| M6.2 | Rule model + compiler + golden tests | pending |
-| M6.3 | Rules UI | pending |
-| M6.4 | Apply rules to firewall/resolver | pending |
-| M7.1 | Encrypted history file (libsodium) + unlock flow | pending |
-| M7.2 | PSL domain extraction | pending |
-| M7.3 | Mismatch detection in the resolver (halt) + UI dialog with descriptive message | pending |
-| M7.4 | Allow once / remember / block actions, wipe/export/forget | pending |
-| M8.1 | TZ backend (Linux timedate1 D-Bus), store/revert original | pending |
-| M8.2 | Global toggle + auto-revert + panic revert | pending |
-| M8.3 | Profile-driven timezone modes | pending |
-| M8.4 | UI: system-wide timezone toggle, original vs current timezone, instant revert, per-profile mode selector, per-site timezone in the rules screen | pending |
-| M9.1 | cgroup v2 launcher + env (TZ, LANG) | pending |
-| M9.2 | Per-app firewall rules via cgroup match | pending |
-| M9.3 | Optional network namespace mode | pending |
-| M9.4 | UI: Apps screen (add/remove apps, assign profile, launch, show running apps and their profile) | pending |
-| M10.1 | Native messaging host (C) + manifests for Firefox/Chromium | pending |
-| M10.2 | Extension: WebRTC policy | pending |
-| M10.3 | Extension: geolocation + timezone + locale overrides | pending |
-| M10.4 | Extension: hostname reporting + interstitial page | pending |
-| M10.5 | Hardened browser profile launcher | pending |
-| M10.6 | Fingerprint consistency (fixed per-profile seed) | pending |
-| M10.7 | UI: browser protection panel (extension status, mode choice, hardened launch) | pending |
-| M11.1 | Leak self-test + kill switch drill (daemon + `maskwrightctl selftest`) | pending |
-| M11.2 | UI: Leak test screen (run button, PASS/FAIL per check, explanation and fix steps, safe drill button) | pending |
-| M11.3 | Reconnect command + endpoint pinning (daemon) and its settings UI | pending |
-| M11.4 | IP reputation check (optional, off by default) and its settings toggle with the "what will be sent" notice | pending |
-| M11.5 | Panic shortcut / global hotkey helper (separate approval) | pending |
-| M12.1 | Windows build of UI/CUI | pending |
-| M12.2 | WFP firewall backend + persistent boot filters | pending |
-| M12.3 | Windows timezone, named pipe IPC, service | pending |
-| M12.4 | Per-app rules via WFP app-id | pending |
-| M13.1 | Security review pass, threat model update, fuzzing run | pending |
-| M13.2 | Packaging (deb/AppImage/installer), user docs, recovery guide | pending |
-| M13.3 | Final name decision and rename | pending |
+| Task  | Title                                                                                                                                           | Status    |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
+| M0.1  | Repo scaffold, CMake, compiler flags, PROGRESS.md, THREAT_MODEL.md stub, branding macro                                                         | confirmed |
+| M0.2  | Add CUI (pinned), hello window, confirm it builds and runs on Linux                                                                             | confirmed |
+| M0.3  | Common library: logging, error codes, safe memory helpers, config loader                                                                        | confirmed |
+| M0.4  | Test harness + CI-style script (ctest, ASan/UBSan debug preset)                                                                                 | confirmed |
+| M1.1  | Daemon skeleton, main loop, signal handling, systemd unit (not enabled yet)                                                                     | confirmed |
+| M1.2  | IPC server/client library (Unix socket, SO_PEERCRED, framing, versioning)                                                                       | confirmed |
+| M1.3  | IPC parser unit tests + fuzz target                                                                                                             | confirmed |
+| M1.4  | maskwrightctl status talking to the daemon                                                                                                      | confirmed |
+| M2.1  | Interface enumeration + tunnel/physical classification + netlink events                                                                         | confirmed |
+| M2.2  | Public IP querying (configurable endpoints, HTTPS, timeouts)                                                                                    | confirmed |
+| M2.3  | mw_ip_state + change detection + IPC events + event log                                                                                         | confirmed |
+| M2.4a | Geo derivation — online backend                                                                                                                 | confirmed |
+| M2.4b | Geo derivation — offline backend (GeoLite2, user-supplied)                                                                                      | confirmed |
+| M3.1  | Firewall backend interface + mock backend                                                                                                       | confirmed |
+| M3.2a | nftables ruleset generator + `maskwrightctl fw dry-run` (no apply)                                                                              | confirmed |
+| M3.2b | nftables backend: atomic apply, `--dev-revert-after`, `disarm`                                                                                  | confirmed |
+| M3.3  | Kill switch state machine + unit tests                                                                                                          | confirmed |
+| M3.4  | Wire IP monitor to kill switch; VPN endpoint pinning                                                                                            | confirmed |
+| M3.5  | Persistence across daemon crash + fail-closed at boot (systemd ordering)                                                                        | confirmed |
+| M3.6  | Integration test in a network namespace                                                                                                         | confirmed |
+| M4.1  | Local resolver/forwarder (plain DNS first)                                                                                                      | confirmed |
+| M4.2a | resolv.conf takeover + restore (symlink-aware, crash-recoverable)                                                                               | confirmed |
+| M4.2b | systemd-resolved integration via resolvectl (revert + re-apply on link events)                                                                  | confirmed |
+| M4.2c | NetworkManager integration                                                                                                                      | confirmed |
+| M4.3  | DNS leak firewall rules                                                                                                                         | confirmed |
+| M4.4  | IPv6 block/allow-in-tunnel                                                                                                                      | confirmed |
+| M4.5a | DNS-over-HTTPS upstream (HTTPS POST/GET, certificate verification)                                                                              | confirmed |
+| M4.5b | DNS-over-TLS upstream (TCP, TLS framing, certificate verification)                                                                              | confirmed |
+| M5.1  | UI app skeleton, daemon connection state, dashboard (read-only)                                                                                 | confirmed |
+| M5.2  | Kill switch status + pause/panic controls                                                                                                       | confirmed |
+| M5.3  | Event log screen                                                                                                                                | confirmed |
+| M5.4  | Settings screen (endpoints, intervals, interfaces to protect)                                                                                   | confirmed |
+| M5.5  | UI: kill switch settings (arm, expected IP, pinned endpoints, allow LAN, allow IPv6 in tunnel, auto-resume)                                     | confirmed |
+| M5.6  | UI + daemon: choose which interfaces the kill switch protects                                                                                   | confirmed |
+| M5.7  | UI: DNS settings (enable the resolver, plain/DoT/DoH upstream, system takeover and restore)                                                     | confirmed |
+| M5.8  | UI: geo source settings (online URL, offline DB, or off)                                                                                        | confirmed |
+| M5.9  | Settings persistence: config file loaded at startup and rewritten on save                                                                       | confirmed |
+| M5.10 | UI: export the event log                                                                                                                        | pending   |
+| M5.11 | Unsafe-moments timeline in the event log                                                                                                        | pending   |
+| H3    | UI: button to fill the shipped IP-check endpoints (owner-requested extra)                                                                       | confirmed |
+| M6.1a | Profile data model + file storage + IPC (split from M6.1)                                                                                       | confirmed |
+| M6.1b | Profiles UI screen                                                                                                                              | confirmed |
+| M6.2  | Rule model + compiler + golden tests                                                                                                            | pending   |
+| M6.3  | Rules UI                                                                                                                                        | pending   |
+| M6.4  | Apply rules to firewall/resolver                                                                                                                | pending   |
+| M7.1  | Encrypted history file (libsodium) + unlock flow                                                                                                | pending   |
+| M7.2  | PSL domain extraction                                                                                                                           | pending   |
+| M7.3  | Mismatch detection in the resolver (halt) + UI dialog with descriptive message                                                                  | pending   |
+| M7.4  | Allow once / remember / block actions, wipe/export/forget                                                                                       | pending   |
+| M8.1  | TZ backend (Linux timedate1 D-Bus), store/revert original                                                                                       | pending   |
+| M8.2  | Global toggle + auto-revert + panic revert                                                                                                      | pending   |
+| M8.3  | Profile-driven timezone modes                                                                                                                   | pending   |
+| M8.4  | UI: system-wide timezone toggle, original vs current timezone, instant revert, per-profile mode selector, per-site timezone in the rules screen | pending   |
+| M9.1  | cgroup v2 launcher + env (TZ, LANG)                                                                                                             | pending   |
+| M9.2  | Per-app firewall rules via cgroup match                                                                                                         | pending   |
+| M9.3  | Optional network namespace mode                                                                                                                 | pending   |
+| M9.4  | UI: Apps screen (add/remove apps, assign profile, launch, show running apps and their profile)                                                  | pending   |
+| M10.1 | Native messaging host (C) + manifests for Firefox/Chromium                                                                                      | pending   |
+| M10.2 | Extension: WebRTC policy                                                                                                                        | pending   |
+| M10.3 | Extension: geolocation + timezone + locale overrides                                                                                            | pending   |
+| M10.4 | Extension: hostname reporting + interstitial page                                                                                               | pending   |
+| M10.5 | Hardened browser profile launcher                                                                                                               | pending   |
+| M10.6 | Fingerprint consistency (fixed per-profile seed)                                                                                                | pending   |
+| M10.7 | UI: browser protection panel (extension status, mode choice, hardened launch)                                                                   | pending   |
+| M11.1 | Leak self-test + kill switch drill (daemon + `maskwrightctl selftest`)                                                                          | pending   |
+| M11.2 | UI: Leak test screen (run button, PASS/FAIL per check, explanation and fix steps, safe drill button)                                            | pending   |
+| M11.3 | Reconnect command + endpoint pinning (daemon) and its settings UI                                                                               | pending   |
+| M11.4 | IP reputation check (optional, off by default) and its settings toggle with the "what will be sent" notice                                      | pending   |
+| M11.5 | Panic shortcut / global hotkey helper (separate approval)                                                                                       | pending   |
+| M12.1 | Windows build of UI/CUI                                                                                                                         | pending   |
+| M12.2 | WFP firewall backend + persistent boot filters                                                                                                  | pending   |
+| M12.3 | Windows timezone, named pipe IPC, service                                                                                                       | pending   |
+| M12.4 | Per-app rules via WFP app-id                                                                                                                    | pending   |
+| M13.1 | Security review pass, threat model update, fuzzing run                                                                                          | pending   |
+| M13.2 | Packaging (deb/AppImage/installer), user docs, recovery guide                                                                                   | pending   |
+| M13.3 | Final name decision and rename                                                                                                                  | pending   |
 
 ## Open decisions
 

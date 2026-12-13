@@ -29,17 +29,25 @@ static void wait_ms(long ms)
         ;
 }
 
-static pid_t start_daemon(const char *socket_path, const char *log_path,
-                          const char *profiles_path)
+static pid_t start_daemon_with_config(const char *socket_path,
+                                      const char *log_path,
+                                      const char *profiles_path,
+                                      const char *config_path)
 {
     pid_t pid = fork();
 
     if (pid != 0)
         return pid;
-    execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
-          log_path, "--profiles", profiles_path, "--kill-switch",
-          "--expect-ip", "198.51.100.7", "--auto-resume", "30",
-          "--fw-backend", "mock", (char *)NULL);
+    if (config_path)
+        execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
+              log_path, "--profiles", profiles_path, "--config", config_path,
+              "--kill-switch", "--expect-ip", "198.51.100.7",
+              "--auto-resume", "30", "--fw-backend", "mock", (char *)NULL);
+    else
+        execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
+              log_path, "--profiles", profiles_path, "--kill-switch",
+              "--expect-ip", "198.51.100.7", "--auto-resume", "30",
+              "--fw-backend", "mock", (char *)NULL);
     _exit(127);
 }
 
@@ -135,6 +143,7 @@ int main(void)
 {
     char dir[] = MW_TEST_TMP_DIR "/daemon-controls-XXXXXX";
     char socket_path[256], log_path[256], profiles_path[256];
+    char config_path[256];
     char saved[1024];
     mw_json_obj reply;
     uint64_t remaining, panic;
@@ -153,8 +162,13 @@ int main(void)
     n = snprintf(profiles_path, sizeof profiles_path, "%s/profiles.conf", dir);
     if (n < 0 || (size_t)n >= sizeof profiles_path)
         return 1;
+    n = snprintf(config_path, sizeof config_path, "%s/settings.conf", dir);
+    if (n < 0 || (size_t)n >= sizeof config_path)
+        return 1;
 
-    pid = start_daemon(socket_path, log_path, profiles_path);
+    /* The settings file starts absent, so the daemon keeps its defaults. */
+    pid = start_daemon_with_config(socket_path, log_path, profiles_path,
+                                   config_path);
     MW_CHECK(pid > 0);
     if (pid <= 0)
         return 1;
@@ -456,6 +470,57 @@ int main(void)
                            "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
                            6, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+    }
+
+    {
+        uint64_t value;
+        const char *stored;
+        long len;
+
+        /* Distinctive values, then a restart proves they came from the file:
+         * the restarted daemon gets no --interval/--endpoint/--geo-url flags. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "\"interval\":42,\"endpoint_count\":1,"
+                           "\"endpoint0\":\"https://127.0.0.1:9/ip\"}",
+                           4, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":1,"
+                           "\"url\":\"https://127.0.0.1/{ip}\",\"path\":\"\"}",
+                           8, &reply) == 1);
+
+        len = read_file(config_path, saved, sizeof saved);
+        MW_CHECK(len > 0);
+        if (len > 0) {
+            MW_CHECK(strstr(saved, "interval = 42") != NULL);
+            MW_CHECK(strstr(saved, "endpoint0 = https://127.0.0.1:9/ip") !=
+                     NULL);
+            MW_CHECK(strstr(saved, "geo_mode = 1") != NULL);
+        }
+
+        (void)kill(pid, SIGTERM);
+        MW_CHECK(waitpid(pid, &status_code, 0) == pid);
+        MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+
+        pid = start_daemon_with_config(socket_path, log_path, profiles_path,
+                                       config_path);
+        MW_CHECK(pid > 0);
+        if (pid <= 0)
+            return 1;
+        for (i = 0; i < 200 && access(socket_path, F_OK) != 0; i++)
+            wait_ms(10);
+
+        MW_CHECK(settings(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "interval", &value) && value == 42);
+        MW_CHECK(mw_json_uint(&reply, "endpoint_count", &value) && value == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "endpoint0"),
+                     "https://127.0.0.1:9/ip");
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":8,\"cmd\":\"geo-settings\"}",
+                           8, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 1);
+        stored = mw_json_str(&reply, "url");
+        MW_CHECK(stored && strcmp(stored, "https://127.0.0.1/{ip}") == 0);
     }
 
     (void)kill(pid, SIGTERM);

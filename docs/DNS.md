@@ -11,9 +11,10 @@ unless you ask for it with `--dns-takeover` or the takeover switch.
 Settings → DNS settings drives the same forwarder over IPC (`dns-settings` /
 `set-dns`): enable it, pick plain / DoH / DoT, enter the listen address and the
 upstream, and optionally take the system over. Changes are applied immediately
-and are runtime only — M5.9 persists them. The card mirrors the flags below, so
-the rest of this document applies to both. Starting with `--dns-*` seeds the
-same fields; the UI can replace them while the daemon runs.
+and are persisted (M5.9): the daemon rewrites its settings file, so the same
+setup comes back after a restart. The card mirrors the flags below, so the rest
+of this document applies to both. Starting with `--dns-*` seeds the same
+fields; the UI can replace them while the daemon runs.
 
 ## What runs today
 

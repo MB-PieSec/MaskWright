@@ -11,9 +11,19 @@ typedef struct mw_config mw_config;
  * The file is untrusted input: every line and value is length-checked. */
 mw_err mw_config_load(const char *path, mw_config **out);
 
+/* Creates an empty config, for building one to save. */
+mw_err mw_config_new(mw_config **out);
+
+/* Adds or replaces key. Both strings are copied and length-checked. */
+mw_err mw_config_set(mw_config *config, const char *key, const char *value);
+
 void mw_config_free(mw_config *config);
 
 /* Returns the value for key, or NULL. Later duplicates win. */
 const char *mw_config_get(const mw_config *config, const char *key);
+
+/* Writes config to path as "key = value" lines, atomically (temp file +
+ * fsync + rename), mode 0600. An existing file is replaced. */
+mw_err mw_config_save(const char *path, const mw_config *config);
 
 #endif /* MW_CONFIG_H */

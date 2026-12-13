@@ -7,7 +7,8 @@ changes** (not on every poll).
 
 Two modes exist; pick one. Settings → Location source (M5.8) picks Off, Online
 or Offline database and edits the same values the flags below set; a change
-takes effect immediately for the current IP.
+takes effect immediately for the current IP and is persisted (M5.9), so it
+survives a daemon restart.
 
 ## Online mode (available)
 

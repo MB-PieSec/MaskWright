@@ -1,7 +1,8 @@
 add_executable(test_config test_config.c)
 target_link_libraries(test_config PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_config PRIVATE
-    MW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+    MW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME config COMMAND test_config)
 
 add_executable(test_mem test_mem.c)
@@ -94,7 +95,8 @@ add_executable(test_daemon_controls test_daemon_controls.c)
 target_link_libraries(test_daemon_controls PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_daemon_controls PRIVATE
     MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
-    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    MW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 add_dependencies(test_daemon_controls ${MW_PRODUCT_SLUG}-daemon)
 add_test(NAME daemon_controls COMMAND test_daemon_controls)
 

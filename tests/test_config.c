@@ -1,14 +1,24 @@
 #include "mw_test.h"
 #include <mw/config.h>
 #include <mw/err.h>
+#include <stdio.h>
+#include <string.h>
+#include <unistd.h>
 
 #ifndef MW_TEST_DATA_DIR
 #error "MW_TEST_DATA_DIR must be defined by CMake"
 #endif
 
+#ifndef MW_TEST_TMP_DIR
+#error "MW_TEST_TMP_DIR must be defined by CMake"
+#endif
+
 int main(void)
 {
     mw_config *cfg = NULL;
+    mw_config *out = NULL;
+    char path[256];
+    int n;
 
     MW_CHECK(mw_config_load(MW_TEST_DATA_DIR "/missing.conf", &cfg) ==
              MW_ERR_NOTFOUND);
@@ -27,6 +37,27 @@ int main(void)
     MW_CHECK_STR(mw_config_get(cfg, "spaced"), "value with spaces");
     MW_CHECK(mw_config_get(cfg, "missing") == NULL);
     mw_config_free(cfg);
+    cfg = NULL;
+
+    /* Save -> load round trip, including a replaced key and an empty value. */
+    n = snprintf(path, sizeof path, "%s/config-roundtrip-%ld.conf",
+                 MW_TEST_TMP_DIR, (long)getpid());
+    MW_CHECK(n > 0 && (size_t)n < sizeof path);
+    MW_CHECK(mw_config_new(&cfg) == MW_OK);
+    MW_CHECK(mw_config_set(cfg, "interval", "7") == MW_OK);
+    MW_CHECK(mw_config_set(cfg, "endpoint0", "https://example.org/ip") == MW_OK);
+    MW_CHECK(mw_config_set(cfg, "interval", "9") == MW_OK);
+    MW_CHECK(mw_config_set(cfg, "empty", "") == MW_OK);
+    MW_CHECK(mw_config_set(cfg, "", "x") == MW_ERR_INVALID);
+    MW_CHECK(mw_config_save(path, cfg) == MW_OK);
+    mw_config_free(cfg);
+
+    MW_CHECK(mw_config_load(path, &out) == MW_OK);
+    MW_CHECK_STR(mw_config_get(out, "interval"), "9");
+    MW_CHECK_STR(mw_config_get(out, "endpoint0"), "https://example.org/ip");
+    MW_CHECK_STR(mw_config_get(out, "empty"), "");
+    mw_config_free(out);
+    (void)remove(path);
 
     return mw_test_failures ? 1 : 0;
 }

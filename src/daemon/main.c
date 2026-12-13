@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 
 #include <mw/branding.h>
+#include <mw/config.h>
 #include <mw/dns.h>
 #include <mw/eventlog.h>
 #include <mw/fw.h>
@@ -120,6 +121,8 @@ struct daemon {
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
     int64_t ks_retry_at;      /* retry failed pause-expiry firewall sync */
     int64_t check_interval_ms; /* fallback poll when no netlink event */
+    /* Settings persistence (M5.9): empty disables loading/saving. */
+    char config_path[PATH_MAX];
 };
 
 static void usage(void)
@@ -157,10 +160,14 @@ static void usage(void)
             "  The kill switch needs root with the nft backend; it holds "
             "traffic until the observed IP matches --expect-ip.\n"
             "  --profiles is the profile file (default /var/lib/%s/profiles"
-            ".conf);\n  the UI writes it over IPC.\n",
+            ".conf);\n  the UI writes it over IPC.\n"
+            "  --config is the settings file (default /var/lib/%s/settings"
+            ".conf); it is loaded at startup and rewritten on every settings"
+            " save.\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_ENDPOINT_MAX, MW_POLL_MIN_S, MW_POLL_MAX_S,
-            MW_CHECK_INTERVAL_MS / 1000, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
+            MW_CHECK_INTERVAL_MS / 1000, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
+            MW_PRODUCT_SLUG);
 }
 
 static int64_t mono_ms(void)
@@ -185,6 +192,8 @@ static void log_line(struct daemon *d, mw_log_level level, const char *fmt, ...)
     if (d->events)
         (void)mw_eventlog_write(d->events, level, "%s", msg);
 }
+
+static void save_config(struct daemon *d);
 
 /* Endpoints come from argv or IPC, so they are validated before use: https
  * only, bounded length, and no bytes that would break the JSON reply. */
@@ -566,6 +575,7 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
     log_line(d, MW_LOG_INFO,
              "settings changed over ipc: %zu endpoint(s), interval %llu s",
              d->endpoint_count, (unsigned long long)interval);
+    save_config(d);
     reply_ok(conn, id);
 }
 
@@ -649,6 +659,7 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
              "kill switch settings changed over ipc: enabled=%llu, pins=%zu,"
              " exempt=%zu", (unsigned long long)enabled, cfg.pin_count,
              cfg.exempt_count);
+    save_config(d);
     reply_ok(conn, id);
 }
 
@@ -1084,6 +1095,263 @@ static mw_err open_dns(struct daemon *d)
     return mw_dns_open(d->dns_listen_text, d->dns_upstream_text, &d->dns);
 }
 
+/* ---------------- Settings persistence (M5.9) ----------------
+ * One "key = value" file. It is read once at startup and only fills in what
+ * the command line did not set, so a flag always wins. Every successful
+ * settings change over IPC rewrites the whole file. */
+
+/* Reads config_path and seeds interval, endpoints, geo and DNS. Kill-switch
+ * settings are only taken when --kill-switch was given: arming must stay an
+ * explicit operator decision, never a side effect of an old file. A broken
+ * file is logged and skipped; it must never keep the daemon from starting.
+ * flags_interval says --interval was given (its default equals a valid
+ * config value, so it cannot be told apart by value). */
+static void load_config(struct daemon *d, int flags_interval,
+                        mw_public_ip *expected, int *expected_set)
+{
+    mw_config *cfg = NULL;
+    const char *value;
+    mw_err rc = mw_config_load(d->config_path, &cfg);
+
+    if (rc == MW_ERR_NOTFOUND)
+        return;
+    if (rc != MW_OK) {
+        log_line(d, MW_LOG_ERROR, "cannot load settings from %s: %s",
+                 d->config_path, mw_strerror(rc));
+        return;
+    }
+
+    if (!flags_interval && (value = mw_config_get(cfg, "interval")) != NULL) {
+        char *end = NULL;
+        long secs;
+
+        errno = 0;
+        secs = strtol(value, &end, 10);
+        if (errno == 0 && end != value && *end == '\0' &&
+            secs >= MW_POLL_MIN_S && secs <= MW_POLL_MAX_S)
+            d->check_interval_ms = (int64_t)secs * 1000;
+    }
+
+    if (d->endpoint_count == 0 &&
+        (value = mw_config_get(cfg, "endpoint_count")) != NULL) {
+        char *end = NULL;
+        long count;
+
+        errno = 0;
+        count = strtol(value, &end, 10);
+        if (errno == 0 && end != value && *end == '\0' && count >= 0 &&
+            (size_t)count <= MW_ENDPOINT_MAX) {
+            size_t i;
+
+            for (i = 0; i < (size_t)count; i++) {
+                char key[24];
+
+                (void)snprintf(key, sizeof key, "endpoint%zu", i);
+                value = mw_config_get(cfg, key);
+                if (!endpoint_valid(value))
+                    break;
+                (void)snprintf(d->endpoint_text[i], MW_ENDPOINT_URL_MAX, "%s",
+                               value);
+                d->endpoints[i] = d->endpoint_text[i];
+            }
+            d->endpoint_count = i;
+        }
+    }
+
+    if (d->geo_mode == 0) {
+        value = mw_config_get(cfg, "geo_mode");
+        if (value && (strcmp(value, "1") == 0 || strcmp(value, "2") == 0)) {
+            const char *url = mw_config_get(cfg, "geo_url");
+            const char *path = mw_config_get(cfg, "geo_db");
+
+            if (strcmp(value, "1") == 0 && url &&
+                strncmp(url, "https://", 8) == 0 && strstr(url, "{ip}") &&
+                strlen(url) < sizeof d->geo_url_text) {
+                d->geo_mode = 1;
+                (void)snprintf(d->geo_url_text, sizeof d->geo_url_text, "%s",
+                               url);
+            } else if (strcmp(value, "2") == 0 && path &&
+                       strlen(path) < sizeof d->geodb_path_text) {
+                d->geo_mode = 2;
+                (void)snprintf(d->geodb_path_text,
+                               sizeof d->geodb_path_text, "%s", path);
+            }
+        }
+    }
+
+    if (d->dns_listen == NULL &&
+        (value = mw_config_get(cfg, "dns_listen")) != NULL &&
+        *value != '\0' && strlen(value) < sizeof d->dns_listen_text) {
+        const char *upstream = mw_config_get(cfg, "dns_upstream");
+        const char *doh = mw_config_get(cfg, "dns_doh");
+        const char *dot = mw_config_get(cfg, "dns_dot");
+        const char *mode = mw_config_get(cfg, "dns_mode");
+
+        /* Same rules as the flags: exactly one upstream, all bounded. */
+        if (mode && (upstream || doh || dot) &&
+            strlen(upstream ? upstream : "") < sizeof d->dns_upstream_text &&
+            strlen(doh ? doh : "") < sizeof d->dns_doh_text &&
+            strlen(dot ? dot : "") < sizeof d->dns_dot_text) {
+            int m = (int)strtol(mode, NULL, 10);
+
+            if (m < 0 || m > 2 ||
+                (m == 0 && !upstream) || (m == 1 && !doh) ||
+                (m == 2 && !dot))
+                goto done;
+            (void)snprintf(d->dns_listen_text, sizeof d->dns_listen_text, "%s",
+                           value);
+            (void)snprintf(d->dns_upstream_text,
+                           sizeof d->dns_upstream_text, "%s",
+                           upstream ? upstream : "");
+            (void)snprintf(d->dns_doh_text, sizeof d->dns_doh_text, "%s",
+                           doh ? doh : "");
+            (void)snprintf(d->dns_dot_text, sizeof d->dns_dot_text, "%s",
+                           dot ? dot : "");
+            d->dns_mode = m;
+            d->dns_listen = d->dns_listen_text;
+            /* Only the chosen upstream is set, so the startup block below
+             * (which picks the mode from which pointer is non-NULL) agrees. */
+            d->dns_upstream = m == 0 ? d->dns_upstream_text : NULL;
+            d->dns_doh = m == 1 ? d->dns_doh_text : NULL;
+            d->dns_dot = m == 2 ? d->dns_dot_text : NULL;
+            value = mw_config_get(cfg, "dns_takeover");
+            if (value && strcmp(value, "1") == 0) {
+                d->dns_takeover = 1;
+                d->nft_cfg.dns_takeover = 1;
+            }
+        }
+    }
+done:
+    if (d->ks_enabled) {
+        value = mw_config_get(cfg, "ks_expected");
+        if (!*expected_set && value &&
+            mw_ip_parse(value, strlen(value), expected) == MW_OK)
+            *expected_set = 1;
+        value = mw_config_get(cfg, "ks_auto_resume");
+        if (value) {
+            unsigned long secs = strtoul(value, NULL, 10);
+
+            if (secs <= MW_KS_AUTO_RESUME_MAX)
+                d->auto_resume = (unsigned)secs;
+        }
+        value = mw_config_get(cfg, "ks_allow_lan");
+        if (value)
+            d->nft_cfg.allow_lan = strcmp(value, "1") == 0;
+        value = mw_config_get(cfg, "ks_allow_ipv6_tunnel");
+        if (value)
+            d->nft_cfg.ipv6_allow_tunnel = strcmp(value, "1") == 0;
+        value = mw_config_get(cfg, "ks_pin_count");
+        if (value) {
+            unsigned long count = strtoul(value, NULL, 10);
+
+            if (count <= MW_NFT_MAX_PINS) {
+                unsigned long i;
+
+                for (i = 0; i < count; i++) {
+                    char key[16];
+                    const char *pin;
+
+                    (void)snprintf(key, sizeof key, "ks_pin%lu", i);
+                    pin = mw_config_get(cfg, key);
+                    if (!pin ||
+                        mw_nft_pin_parse(pin, &d->nft_cfg.pins[i]) != MW_OK)
+                        break;
+                }
+                d->nft_cfg.pin_count = i;
+            }
+        }
+        value = mw_config_get(cfg, "ks_exempt_count");
+        if (value) {
+            unsigned long count = strtoul(value, NULL, 10);
+
+            if (count <= MW_NFT_MAX_EXEMPT) {
+                unsigned long i;
+
+                for (i = 0; i < count; i++) {
+                    char key[16];
+                    const char *name;
+
+                    (void)snprintf(key, sizeof key, "ks_exempt%lu", i);
+                    name = mw_config_get(cfg, key);
+                    if (!name || !mw_nft_ifname_valid(name) ||
+                        strlen(name) >= MW_NFT_IFNAME_MAX)
+                        break;
+                    (void)snprintf(d->nft_cfg.exempt[i], MW_NFT_IFNAME_MAX,
+                                   "%s", name);
+                }
+                d->nft_cfg.exempt_count = i;
+            }
+        }
+    }
+    mw_config_free(cfg);
+}
+
+/* Rewrites config_path with the current settings. A failure is logged, never
+ * fatal: saving must not stop the daemon from protecting. */
+static void save_config(struct daemon *d)
+{
+    mw_config *cfg = NULL;
+    char nbuf[32];
+    size_t i;
+
+    if (!d->config_path[0] || mw_config_new(&cfg) != MW_OK)
+        return;
+
+    (void)snprintf(nbuf, sizeof nbuf, "%zu", d->endpoint_count);
+    (void)mw_config_set(cfg, "endpoint_count", nbuf);
+    for (i = 0; i < d->endpoint_count; i++) {
+        (void)snprintf(nbuf, sizeof nbuf, "endpoint%zu", i);
+        (void)mw_config_set(cfg, nbuf, d->endpoints[i]);
+    }
+    (void)snprintf(nbuf, sizeof nbuf, "%lld",
+                   (long long)(d->check_interval_ms / 1000));
+    (void)mw_config_set(cfg, "interval", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->geo_mode);
+    (void)mw_config_set(cfg, "geo_mode", nbuf);
+    (void)mw_config_set(cfg, "geo_url", d->geo_url_text);
+    (void)mw_config_set(cfg, "geo_db", d->geodb_path_text);
+
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->dns_listen_text[0] ? 1 : 0);
+    (void)mw_config_set(cfg, "dns_enabled", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->dns_mode);
+    (void)mw_config_set(cfg, "dns_mode", nbuf);
+    (void)mw_config_set(cfg, "dns_listen", d->dns_listen_text);
+    (void)mw_config_set(cfg, "dns_upstream", d->dns_upstream_text);
+    (void)mw_config_set(cfg, "dns_doh", d->dns_doh_text);
+    (void)mw_config_set(cfg, "dns_dot", d->dns_dot_text);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->dns_takeover);
+    (void)mw_config_set(cfg, "dns_takeover", nbuf);
+
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->ks_enabled);
+    (void)mw_config_set(cfg, "ks_enabled", nbuf);
+    (void)mw_config_set(cfg, "ks_expected",
+                        mw_ksctl_expected(&d->ksctl)->address);
+    (void)snprintf(nbuf, sizeof nbuf, "%u", d->auto_resume);
+    (void)mw_config_set(cfg, "ks_auto_resume", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->nft_cfg.allow_lan);
+    (void)mw_config_set(cfg, "ks_allow_lan", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->nft_cfg.ipv6_allow_tunnel);
+    (void)mw_config_set(cfg, "ks_allow_ipv6_tunnel", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%zu", d->nft_cfg.pin_count);
+    (void)mw_config_set(cfg, "ks_pin_count", nbuf);
+    for (i = 0; i < d->nft_cfg.pin_count; i++) {
+        (void)snprintf(nbuf, sizeof nbuf, "ks_pin%zu", i);
+        (void)mw_config_set(cfg, nbuf, d->nft_cfg.pins[i].addr);
+    }
+    (void)snprintf(nbuf, sizeof nbuf, "%zu", d->nft_cfg.exempt_count);
+    (void)mw_config_set(cfg, "ks_exempt_count", nbuf);
+    for (i = 0; i < d->nft_cfg.exempt_count; i++) {
+        (void)snprintf(nbuf, sizeof nbuf, "ks_exempt%zu", i);
+        (void)mw_config_set(cfg, nbuf, d->nft_cfg.exempt[i]);
+    }
+
+    if (mw_config_save(d->config_path, cfg) != MW_OK)
+        log_line(d, MW_LOG_ERROR, "cannot save settings to %s",
+                 d->config_path);
+    mw_config_free(cfg);
+}
+
+
 /* Takes the system DNS over to the forwarder. Reuses the startup helpers so a
  * runtime takeover behaves exactly like a boot-time one. */
 static mw_err start_takeover(struct daemon *d)
@@ -1256,6 +1524,7 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
     }
     if (!enabled) {
         clear_dns_runtime(d);
+        save_config(d);
         reply_ok(conn, id);
         return;
     }
@@ -1275,6 +1544,7 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "cannot change dns settings");
         return;
     }
+    save_config(d);
     reply_ok(conn, id);
 }
 
@@ -1368,6 +1638,7 @@ static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "cannot change geo source");
         return;
     }
+    save_config(d);
     reply_ok(conn, id);
 }
 
@@ -1402,9 +1673,12 @@ int main(int argc, char **argv)
     char default_socket[128];
     char default_log[128];
     char default_profiles[128];
+    char default_config[128];
     const char *socket_path = NULL;
     const char *log_path = NULL;
     const char *profiles_path = NULL;
+    const char *config_path = NULL;
+    int flags_interval = 0;
     sigset_t stop_set;
     int signal_fd;
     int exit_code = EXIT_SUCCESS;
@@ -1423,6 +1697,8 @@ int main(int argc, char **argv)
             log_path = argv[++i];
         } else if (strcmp(argv[i], "--profiles") == 0 && i + 1 < argc) {
             profiles_path = argv[++i];
+        } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
+            config_path = argv[++i];
         } else if (strcmp(argv[i], "--endpoint") == 0 && i + 1 < argc) {
             const char *url = argv[++i];
 
@@ -1455,6 +1731,7 @@ int main(int argc, char **argv)
                 return EXIT_FAILURE;
             }
             d.check_interval_ms = (int64_t)secs * 1000;
+            flags_interval = 1;
         } else if (strcmp(argv[i], "--geo-url") == 0 && i + 1 < argc) {
             const char *url = argv[++i];
 
@@ -1555,6 +1832,25 @@ int main(int argc, char **argv)
         }
     }
 
+    /* Default settings file next to the default profile file. Loaded before
+     * the checks below so a config-only setup passes them like flags would. */
+    if (!config_path) {
+        if (snprintf(default_config, sizeof default_config,
+                     "/var/lib/%s/settings.conf", MW_PRODUCT_SLUG) < 0) {
+            fprintf(stderr, "%s-daemon: config path too long\n",
+                    MW_PRODUCT_SLUG);
+            return EXIT_FAILURE;
+        }
+        config_path = default_config;
+    }
+    if (strlen(config_path) >= sizeof d.config_path) {
+        fprintf(stderr, "%s-daemon: --config path too long\n",
+                MW_PRODUCT_SLUG);
+        return EXIT_FAILURE;
+    }
+    (void)snprintf(d.config_path, sizeof d.config_path, "%s", config_path);
+    load_config(&d, flags_interval, &expected, &expected_set);
+
     if (d.ks_enabled && !expected_set) {
         fprintf(stderr, "%s-daemon: --kill-switch needs --expect-ip\n",
                 MW_PRODUCT_SLUG);
@@ -1610,19 +1906,26 @@ int main(int argc, char **argv)
     if (d.dns_listen) {
         mw_err dns_rc;
 
-        (void)snprintf(d.dns_listen_text, sizeof d.dns_listen_text, "%s",
-                       d.dns_listen);
+        /* The config loader may already have put these in the text buffers,
+         * so never snprintf a buffer into itself. */
+        if (d.dns_listen != d.dns_listen_text)
+            (void)snprintf(d.dns_listen_text, sizeof d.dns_listen_text, "%s",
+                           d.dns_listen);
         if (d.dns_doh) {
             d.dns_mode = 1;
-            (void)snprintf(d.dns_doh_text, sizeof d.dns_doh_text, "%s",
-                           d.dns_doh);
+            if (d.dns_doh != d.dns_doh_text)
+                (void)snprintf(d.dns_doh_text, sizeof d.dns_doh_text, "%s",
+                               d.dns_doh);
         } else if (d.dns_dot) {
             d.dns_mode = 2;
-            (void)snprintf(d.dns_dot_text, sizeof d.dns_dot_text, "%s",
-                           d.dns_dot);
+            if (d.dns_dot != d.dns_dot_text)
+                (void)snprintf(d.dns_dot_text, sizeof d.dns_dot_text, "%s",
+                               d.dns_dot);
         } else {
-            (void)snprintf(d.dns_upstream_text, sizeof d.dns_upstream_text,
-                           "%s", d.dns_upstream);
+            if (d.dns_upstream != d.dns_upstream_text)
+                (void)snprintf(d.dns_upstream_text,
+                               sizeof d.dns_upstream_text, "%s",
+                               d.dns_upstream);
         }
         dns_rc = open_dns(&d);
 
