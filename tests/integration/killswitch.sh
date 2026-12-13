@@ -149,6 +149,35 @@ sys.exit(0 if ask(marked=False) is None else 1)
 PY
 }
 
+# Waits for a line in the event log and for a pattern in a file. Both are
+# written asynchronously by the daemon, so a bare grep right after starting it
+# would race.
+expect_log() {
+    local i
+    for ((i = 0; i < 100; i++)); do
+        grep -q "$1" "$W/events.log" 2>/dev/null && return 0
+        sleep 0.1
+    done
+    return 1
+}
+expect_file() { # file, pattern
+    local i
+    for ((i = 0; i < 100; i++)); do
+        grep -q "$2" "$1" 2>/dev/null && return 0
+        sleep 0.1
+    done
+    return 1
+}
+# Takes over $2 while $3 is the listen spec, so the port-53 rule can be tested.
+start_takeover_daemon() { # expected IP, resolv.conf path, listen spec
+    rm -f "$W/d.sock"
+    "$D" --socket "$W/d.sock" --log "$W/events.log" \
+        --kill-switch --expect-ip "$1" --pin 203.0.113.9:51820 \
+        --dns-listen "$3" --dns-upstream 10.9.0.2:53 \
+        --dns-takeover --resolvconf "$2" >>"$W/daemon.out" 2>&1 &
+    DPID=$!
+}
+
 # A plain unmarked client asks our forwarder over loopback; the forwarder's own
 # upstream socket is marked, so it must work while everything else is blocked.
 dns_forwarder_works() {
@@ -315,6 +344,42 @@ start_dns_daemon 198.51.100.7
 chk "blocks on startup" "expect_fw 100"
 chk "forwarder answers over loopback" dns_forwarder_works
 chk "the same query sent directly is still dropped" dns_dropped
+stop_daemon
+
+echo "== G: resolv.conf takeover on port 53"
+printf 'nameserver 192.0.2.53\nsearch takeover.test\n' > "$W/rc.conf"
+cp "$W/rc.conf" "$W/rc.orig"
+rm -f "$W"/rc.conf.*-backup
+start_takeover_daemon 198.51.100.7 "$W/rc.conf" 127.0.0.1:53
+chk "takeover points resolv.conf at the forwarder" \
+    "expect_file '$W/rc.conf' 'nameserver 127.0.0.1'"
+chk "the file is marked as a takeover" \
+    "grep -q 'DNS takeover active' '$W/rc.conf'"
+stop_daemon
+chk "a clean stop puts the original back" "cmp -s '$W/rc.conf' '$W/rc.orig'"
+
+# A killed daemon must leave the file pointing at the forwarder (fail closed),
+# and "ctl dns-restore" must recover it with no daemon running.
+start_takeover_daemon 198.51.100.7 "$W/rc.conf" 127.0.0.1:53
+chk "takeover applied again" \
+    "expect_file '$W/rc.conf' 'nameserver 127.0.0.1'"
+kill -9 "$DPID" 2>/dev/null
+wait "$DPID" 2>/dev/null
+DPID=
+chk "a crash leaves the takeover in place" \
+    "grep -q 'DNS takeover active' '$W/rc.conf'"
+"$C" dns-restore "$W/rc.conf" >/dev/null 2>&1
+chk "dns-restore recovers it without the daemon" \
+    "cmp -s '$W/rc.conf' '$W/rc.orig'"
+
+# resolv.conf has no port field, so a forwarder on another port must not take
+# over: silently pointing the system at port 53 there would be wrong.
+printf 'nameserver 192.0.2.53\n' > "$W/rc2.conf"
+cp "$W/rc2.conf" "$W/rc2.orig"
+rm -f "$W"/rc2.conf.*-backup
+start_takeover_daemon 198.51.100.7 "$W/rc2.conf" 127.0.0.1:15353
+chk "a listener off port 53 refuses the takeover" \
+    "expect_log 'dns takeover skipped' && cmp -s '$W/rc2.conf' '$W/rc2.orig'"
 stop_daemon
 
 echo "RESULT pass=$PASS fail=$FAIL"

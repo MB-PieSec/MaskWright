@@ -48,6 +48,13 @@ public IP. It does not change the IP; it aligns everything around it.
   loopback, and the daemon makes no policy decision there yet: anything that
   can send a query to it can resolve anything that reachable upstream can
   (M4.3).
+- The resolver takeover (M4.2a) edits `/etc/resolv.conf` only when asked to with
+  `--dns-takeover`, and keeps the original in a `0600` backup beside it. The
+  backup contains the nameservers that were configured, not secrets, but it
+  does confirm what DNS was in use, so "dns-restore" removes it. A crash leaves
+  the system pointed at a dead forwarder: DNS stops rather than falling back to
+  a resolver outside the tunnel, which is the fail-closed choice and is fixed
+  by the next start or `maskwrightctl dns-restore`.
 
 ## Update policy
 

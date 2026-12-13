@@ -18,6 +18,7 @@
 #include <mw/log.h>
 #include <mw/netmon.h>
 #include <mw/nft_rules.h>
+#include <mw/resolvconf.h>
 #include <mw/version.h>
 #include <errno.h>
 #include <limits.h>
@@ -92,6 +93,10 @@ struct daemon {
     const char *dns_upstream;
     mw_dns *dns;
     int dns_failing; /* only the first failure in a row is logged */
+    const char *resolvconf_path; /* --resolvconf, only with --dns-takeover */
+    int dns_takeover;
+    mw_resolvconf resolvconf;
+    int takeover_active;
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -108,7 +113,7 @@ static void usage(void)
             "[--pin IP:PORT]... [--allow-lan] [--auto-resume SEC] "
             "[--fw-backend nft|mock] ...\n"
             "       %s-daemon --dns-listen ADDR:PORT --dns-upstream ADDR:PORT"
-            " ...\n"
+            " [--dns-takeover [--resolvconf PATH]] ...\n"
             "  --endpoint may be repeated (max %d); no endpoint is contacted "
             "by default.\n"
             "  --interval is the fallback poll, %d-%d seconds (default %d); "
@@ -120,11 +125,15 @@ static void usage(void)
             "the\n  server it forwards to (both literal IP:PORT; v6 in "
             "brackets). Port 53\n  needs root, so the forwarder is off unless "
             "both are given.\n"
+            "  --dns-takeover points %s at the forwarder and restores it when"
+            " the\n  daemon stops; it needs one listen address on port 53"
+            " (resolv.conf has\n  no port field). --resolvconf overrides the"
+            " file, for containers and tests.\n"
             "  The kill switch needs root with the nft backend; it holds "
             "traffic until the observed IP matches --expect-ip.\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_MAX_ENDPOINTS, MW_INTERVAL_MIN_S, MW_INTERVAL_MAX_S,
-            MW_CHECK_INTERVAL_MS / 1000);
+            MW_CHECK_INTERVAL_MS / 1000, MW_PRODUCT_SLUG);
 }
 
 static int64_t mono_ms(void)
@@ -514,6 +523,10 @@ int main(int argc, char **argv)
             d.dns_listen = argv[++i];
         } else if (strcmp(argv[i], "--dns-upstream") == 0 && i + 1 < argc) {
             d.dns_upstream = argv[++i];
+        } else if (strcmp(argv[i], "--dns-takeover") == 0) {
+            d.dns_takeover = 1;
+        } else if (strcmp(argv[i], "--resolvconf") == 0 && i + 1 < argc) {
+            d.resolvconf_path = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 ||
                    strcmp(argv[i], "--help") == 0) {
             usage();
@@ -545,6 +558,17 @@ int main(int argc, char **argv)
     if ((d.dns_listen == NULL) != (d.dns_upstream == NULL)) {
         fprintf(stderr,
                 "%s-daemon: --dns-listen and --dns-upstream go together\n",
+                MW_PRODUCT_SLUG);
+        return EXIT_FAILURE;
+    }
+    if (d.dns_takeover && d.dns_listen == NULL) {
+        fprintf(stderr,
+                "%s-daemon: --dns-takeover needs --dns-listen and"
+                " --dns-upstream\n", MW_PRODUCT_SLUG);
+        return EXIT_FAILURE;
+    }
+    if (d.resolvconf_path && !d.dns_takeover) {
+        fprintf(stderr, "%s-daemon: --resolvconf needs --dns-takeover\n",
                 MW_PRODUCT_SLUG);
         return EXIT_FAILURE;
     }
@@ -657,6 +681,44 @@ int main(int argc, char **argv)
     if (d.dns)
         log_line(&d, MW_LOG_INFO, "dns forwarder on %s -> %s",
                  d.dns_listen, d.dns_upstream);
+
+    /* Last step that can still change the system, and after everything that
+     * can fail fatally: a resolv.conf we cannot manage is an error in the log,
+     * not a reason to stop protecting the machine. */
+    if (d.dns_takeover) {
+        const char *rcp = d.resolvconf_path ? d.resolvconf_path
+                                           : MW_RC_DEFAULT_PATH;
+        char ns[64];
+        mw_err rc = mw_dns_nameserver(d.dns, ns, sizeof ns);
+
+        if (rc != MW_OK) {
+            log_line(&d, MW_LOG_ERROR,
+                     "dns takeover skipped: listen on one address on port 53"
+                     " (resolv.conf has no port field)");
+        } else if ((rc = mw_rc_capture(&d.resolvconf, rcp)) != MW_OK) {
+            log_line(&d, MW_LOG_ERROR,
+                     "dns takeover skipped: cannot read %s: %s", rcp,
+                     mw_strerror(rc));
+            mw_rc_free(&d.resolvconf);
+        } else {
+            if (d.resolvconf.recovered)
+                log_line(&d, MW_LOG_WARN,
+                         "dns: restored %s, left behind by a previous run",
+                         rcp);
+            if ((rc = mw_rc_point(&d.resolvconf, ns)) != MW_OK) {
+                log_line(&d, MW_LOG_ERROR,
+                         "dns takeover skipped: cannot write %s: %s", rcp,
+                         mw_strerror(rc));
+                mw_rc_free(&d.resolvconf);
+            } else {
+                d.takeover_active = 1;
+                log_line(&d, MW_LOG_INFO,
+                         "dns takeover: %s now says nameserver %s (restored on"
+                         " exit; '%sctl dns-restore' recovers a crash)", rcp,
+                         ns, MW_PRODUCT_SLUG);
+            }
+        }
+    }
 
     /* The ruleset is in place (or deliberately off): let the boot continue. */
     notify_ready();
@@ -783,6 +845,15 @@ int main(int argc, char **argv)
     }
     if (d.netmon)
         mw_netmon_close(d.netmon);
+    if (d.takeover_active) {
+        if (mw_rc_restore(&d.resolvconf) == MW_OK)
+            log_line(&d, MW_LOG_INFO, "dns takeover: resolv.conf restored");
+        else
+            log_line(&d, MW_LOG_ERROR,
+                     "dns: cannot restore resolv.conf; run '%sctl"
+                     " dns-restore'", MW_PRODUCT_SLUG);
+    }
+    mw_rc_free(&d.resolvconf);
     mw_dns_close(d.dns);
     mw_ipc_server_close(d.server);
     mw_geodb_close(d.geodb);

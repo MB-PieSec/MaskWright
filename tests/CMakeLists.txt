@@ -87,6 +87,10 @@ add_executable(test_dns test_dns.c)
 target_link_libraries(test_dns PRIVATE mw_common mw_hardening)
 add_test(NAME dns COMMAND test_dns)
 
+add_executable(test_resolvconf test_resolvconf.c)
+target_link_libraries(test_resolvconf PRIVATE mw_common mw_hardening)
+add_test(NAME resolvconf COMMAND test_resolvconf)
+
 # Integration tests change real firewall state, so they only run inside their
 # own network namespace and only with MW_ALLOW_INTEGRATION=1 (AGENTS.md §12).
 # Without the opt-in the script exits 77, which CTest reports as skipped.

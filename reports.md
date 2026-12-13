@@ -1567,3 +1567,124 @@ to it; that is the point of the setting, but it is your choice.
 **Proposed next task:** M4.2 — point systemd-resolved / NetworkManager /
 `/etc/resolv.conf` at the forwarder, remember the original settings, and restore
 them on exit and panic.
+
+---
+
+### M4.2a — resolv.conf takeover + restore
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+The daemon can now point `/etc/resolv.conf` at its own forwarder and put the
+previous file back when it stops. It is opt-in: without `--dns-takeover` the
+file is never touched. It only accepts a listener on one address, port 53,
+because resolv.conf has no port field; anything else logs
+`dns takeover skipped` and leaves the file alone. Before writing, the original
+is saved beside it as `/etc/resolv.conf.<slug>-backup` (mode `0600`). The
+takeover handles the three shapes a real resolv.conf has: a regular file
+(bytes and mode restored), a symlink (restored as a symlink with the same
+target, and replaced rather than written through, so systemd-resolved's file is
+never touched), and a file that did not exist (removed again). On a clean stop
+it is restored immediately; if the daemon is killed, the backup stays and the
+next start restores it first. `maskwrightctl dns-restore [PATH]` recovers it
+with no daemon at all — the fallback when the daemon cannot start. A regular
+file is rewritten in place instead of renamed over, because containers often
+bind-mount resolv.conf and `rename()` cannot replace a mount point; the backup
+written first covers a crash mid-write. `--resolvconf PATH` points at another
+file, for containers and the integration test.
+
+**Files changed**
+- `include/mw/resolvconf.h`, `src/net/resolvconf.c` — capture, point, restore,
+  crash recovery, backup format
+- `tests/test_resolvconf.c` — all of it against temporary files, no root
+- `include/mw/dns.h`, `src/net/dns.c` — `mw_dns_nameserver()`: the bound address
+  in canonical form, refused on a wildcard or a port other than 53
+- `src/daemon/main.c` — `--dns-takeover`, `--resolvconf`, takeover after every
+  fatal step and before `READY=1`, restore in the shutdown path
+- `src/cli/main.c` — `dns-restore [PATH]`; `require_root` message is now generic
+- `tests/integration/killswitch.sh` — scenario G (takeover, clean restore,
+  crash, `dns-restore`, off-port refusal)
+- `CMakeLists.txt`, `tests/CMakeLists.txt`
+- `docs/DNS.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md` (M4.2 split into
+  a/b/c as agreed)
+
+**How I verified it**
+- `./scripts/ci.sh` → **21 tests: 20 pass, 1 skipped** (the integration test),
+  ASan/UBSan clean.
+- `./build/tests/test_resolvconf` → 0 failures. Covers: regular file restored
+  byte for byte with mode 0640, capturing does not modify the file, symlink
+  replaced then restored with the same target, missing file removed again, a
+  simulated crash (`capture`+`point`, then a fresh `capture` recovers the
+  original and clears the backup, and a new takeover works), and every refusal:
+  a nameserver with a newline or a hostname, a second takeover over an active
+  one, our marker with no backup, a corrupt backup (`MW_ERR_PARSE`), and a
+  directory.
+- Integration: `MW_ALLOW_INTEGRATION=1` → **31/31 PASS**, including the seven
+  new checks. With a real nft kill switch blocked: the file is taken over and
+  marked, a clean stop restores it, a `kill -9` leaves it taken over,
+  `maskwrightctl dns-restore` restores it with no daemon, and a listener on
+  port 15353 refuses the takeover without touching the file.
+- On the host, unprivileged: the daemon logged `dns takeover skipped` for a
+  high port and left the file unchanged; `--resolvconf` without `--dns-takeover`
+  and `--dns-takeover` without a listener are rejected; `dns-restore` without
+  root refuses.
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+./build/tests/test_resolvconf
+MW_ALLOW_INTEGRATION=1 ctest --test-dir build -R integration --output-on-failure
+```
+To try it for real (root, writes /etc), use a backup copy you can read first:
+```
+sudo cp /etc/resolv.conf /root/resolv.before
+sudo ./build/maskwright-daemon --socket /run/maskwright-test.sock \
+  --log /tmp/mw.log --dns-listen 127.0.0.1:53 --dns-upstream <resolver-ip>:53 \
+  --dns-takeover
+# in another shell: cat /etc/resolv.conf   (one nameserver, plus a comment)
+sudo kill <pid>; cat /etc/resolv.conf      (back to what it was)
+```
+Port 53 is needed, so this is root only; the forwarder will contact whatever
+upstream you name.
+
+**Not tested / known gaps**
+- The default `/etc/resolv.conf` as root was **not** touched on this host. Every
+  takeover/restore test used `--resolvconf` with a temporary file, inside the
+  isolated namespace. The library is the same code path, but "it works on the
+  real /etc on this machine" is unproven.
+- **systemd-resolved and NetworkManager are not handled yet** (M4.2b/M4.2c).
+  On this host resolved is active in stub mode: replacing the symlink works for
+  glibc programs, but anything resolving through resolvectl's per-link settings
+  is unaffected, and a later NetworkManager write could overwrite the file.
+  Nothing detects or repairs that while the daemon runs.
+- No restore on panic/hotkey yet: panic is M5.2/M8.2. Today only a clean stop,
+  the next start, or `ctl dns-restore` restores it.
+- If the daemon crashes, DNS stays pointed at a dead listener until recovery
+  (deliberately fail closed). There is no watchdog.
+- No `status` or IPC indication that a takeover is active; it is only in the
+  event log.
+- IPv6 link-local upstreams (zone id) still unsupported; the takeover accepts
+  `::1` as a nameserver.
+- Nothing here is atomic with respect to another process editing resolv.conf in
+  the same instant; the backup still allows recovery.
+
+**Risks / decisions I made**
+- Explicit `--dns-takeover` only (your choice), never implied by the forwarder
+  options.
+- A failed takeover is logged as an error and the daemon keeps running rather
+  than exiting: the machine stays protected, and DNS simply is not redirected.
+- The takeover runs after every fatal setup step and before `READY=1`, so a
+  restart cannot be "ready" with DNS still pointing at a dead forwarder from an
+  earlier crash, and a bad resolv.conf cannot leave the daemon refusing to
+  start while the firewall is already armed.
+- `dns-restore` needs root but no socket, matching `disarm`'s local-escape
+  idea.
+- This came in at ~750 new lines (library ~390, test ~300), again over the ~300
+  aim. The parts I could not drop without losing the promise: symlink handling,
+  crash recovery, and the refusals that keep it from overwriting a file it
+  cannot restore.
+
+**Proposed next task:** M4.2b — systemd-resolved integration over D-Bus. That
+needs your decision first (D7): add libsystemd as a dependency, write a minimal
+D-Bus client in-tree, or use `resolvectl`/`busctl` via `execve` (no new library,
+but shells out to a tool whose output can change).

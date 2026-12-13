@@ -2,6 +2,7 @@
 #define MW_DNS_H
 
 #include <mw/err.h>
+#include <stddef.h>
 
 /* The daemon's local DNS forwarder (M4.1): plain DNS over UDP, one literal
  * upstream server. It is how user traffic is meant to reach a resolver once
@@ -26,6 +27,12 @@ int mw_dns_fd(const mw_dns *dns);
 
 /* The port actually bound (useful when the spec asked for 0). */
 unsigned mw_dns_port(const mw_dns *dns);
+
+/* The nameserver line resolv.conf would need to reach this listener: its bound
+ * address, canonical, written to out. MW_ERR_INVALID when the listener is on a
+ * wildcard address or on any port but 53, because resolv.conf carries neither
+ * a port field nor a sensible meaning for "every address". */
+mw_err mw_dns_nameserver(const mw_dns *dns, char *out, size_t cap);
 
 /* Reads one pending datagram, forwards it, and sends the reply back to the
  * sender. Blocks for at most ~2s per query, so it is safe to call from the

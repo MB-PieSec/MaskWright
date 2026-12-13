@@ -6,6 +6,7 @@
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <mw/nft_rules.h>
+#include <mw/resolvconf.h>
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
@@ -25,15 +26,16 @@ static void usage(void)
             "       %sctl fw apply --dev-revert-after SEC"
             " [--pin IP:PORT]... [--allow-lan]\n"
             "       %sctl fw status\n"
-            "       %sctl disarm\n",
+            "       %sctl disarm\n"
+            "       %sctl dns-restore [PATH]\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
-            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
+            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
 }
 
 static int require_root(void)
 {
     if (geteuid() != 0) {
-        fprintf(stderr, "%sctl: firewall commands need root (try sudo)\n",
+        fprintf(stderr, "%sctl: this command needs root (try sudo)\n",
                 MW_PRODUCT_SLUG);
         return 1;
     }
@@ -287,6 +289,35 @@ static int fw_cmd(int argc, char **argv)
 
 /* Emergency local path: never talks to the daemon, so it works when the
  * daemon is dead or was never started. */
+/* Undoes a resolv.conf takeover without the daemon: restores the backup a
+ * crash left behind, or rewrites the current state unchanged when there is
+ * none (harmless). The fallback when the daemon cannot start again. */
+static int dns_restore_cmd(int argc, char **argv)
+{
+    const char *path = argc == 1 ? argv[0] : MW_RC_DEFAULT_PATH;
+    mw_resolvconf rc;
+    mw_err err;
+
+    if (argc > 1) {
+        usage();
+        return 2;
+    }
+    if (require_root())
+        return 1;
+    err = mw_rc_capture(&rc, path);
+    if (err == MW_OK)
+        err = mw_rc_restore(&rc);
+    if (err != MW_OK) {
+        fprintf(stderr, "%sctl: cannot restore %s: %s\n", MW_PRODUCT_SLUG, path,
+                mw_strerror(err));
+        mw_rc_free(&rc);
+        return 1;
+    }
+    mw_rc_free(&rc);
+    printf("%s restored\n", path);
+    return 0;
+}
+
 static int disarm_cmd(int argc, char **argv)
 {
     mw_fw_backend *fw = NULL;
@@ -350,6 +381,8 @@ int main(int argc, char **argv)
         return fw_cmd(argc - 2, argv + 2);
     if (argc >= 2 && strcmp(argv[1], "disarm") == 0)
         return disarm_cmd(argc - 2, argv + 2);
+    if (argc >= 2 && strcmp(argv[1], "dns-restore") == 0)
+        return dns_restore_cmd(argc - 2, argv + 2);
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--socket") == 0) {

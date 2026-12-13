@@ -23,6 +23,8 @@ struct mw_dns {
     int fd;
     struct sockaddr_storage upstream;
     socklen_t upstream_len;
+    struct sockaddr_storage bound; /* what the listener actually got */
+    socklen_t bound_len;
     unsigned port;
 };
 
@@ -135,6 +137,8 @@ mw_err mw_dns_open(const char *listen_spec, const char *upstream_spec,
     dns->fd = fd;
     dns->upstream = up;
     dns->upstream_len = up_len;
+    dns->bound = bound;
+    dns->bound_len = bound_len;
     dns->port = bound.ss_family == AF_INET
                     ? ntohs(((struct sockaddr_in *)&bound)->sin_port)
                     : ntohs(((struct sockaddr_in6 *)&bound)->sin6_port);
@@ -150,6 +154,32 @@ int mw_dns_fd(const mw_dns *dns)
 unsigned mw_dns_port(const mw_dns *dns)
 {
     return dns ? dns->port : 0;
+}
+
+mw_err mw_dns_nameserver(const mw_dns *dns, char *out, size_t cap)
+{
+    const struct sockaddr_in *v4 = (const struct sockaddr_in *)&dns->bound;
+    const struct sockaddr_in6 *v6 = (const struct sockaddr_in6 *)&dns->bound;
+    const void *addr;
+
+    if (!dns || !out || cap < INET6_ADDRSTRLEN)
+        return MW_ERR_INVALID;
+    if (dns->port != 53)
+        return MW_ERR_INVALID; /* resolv.conf has no port field */
+    if (v4->sin_family == AF_INET) {
+        if (v4->sin_addr.s_addr == htonl(INADDR_ANY))
+            return MW_ERR_INVALID;
+        addr = &v4->sin_addr;
+    } else if (v6->sin6_family == AF_INET6) {
+        if (IN6_IS_ADDR_UNSPECIFIED(&v6->sin6_addr))
+            return MW_ERR_INVALID;
+        addr = &v6->sin6_addr;
+    } else {
+        return MW_ERR_INVALID;
+    }
+    return inet_ntop(dns->bound.ss_family, addr, out, (socklen_t)cap) != NULL
+               ? MW_OK
+               : MW_ERR_IO;
 }
 
 /* A query we are willing to forward: a header, not a response, a standard
