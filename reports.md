@@ -1688,3 +1688,113 @@ upstream you name.
 needs your decision first (D7): add libsystemd as a dependency, write a minimal
 D-Bus client in-tree, or use `resolvectl`/`busctl` via `execve` (no new library,
 but shells out to a tool whose output can change).
+
+---
+
+### M4.2b — systemd-resolved takeover via resolvectl
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+On hosts where programs resolve through systemd-resolved, editing
+`/etc/resolv.conf` is not enough, so `--dns-takeover` now also points resolved
+itself at the forwarder. It does that with the `resolvectl` CLI through
+`execve` and an argument vector — D7, no new dependency, nothing parsed out of
+resolvectl's output (exit status only). Only interfaces that currently carry a
+default route are touched; the source is the kernel's own
+`/proc/net/route` + `/proc/net/ipv6_route`, ignoring loopback and routes without
+the UP flag (the throw routes some managers install for `::/0`). The setting is
+transient, so the undo is the documented `resolvectl revert <link>` for the
+links we set, on a clean stop; `/etc/systemd/resolved.conf` and static link
+config are never edited. The daemon repeats the call after every netlink
+link/route event and re-sets links it already handled, because at boot the
+default route often does not exist yet and DHCP or NetworkManager replaces link
+DNS whenever the network changes. A missing or refusing resolvectl is one
+warning line, never fatal: the forwarder and the resolv.conf takeover still
+work.
+
+**Files changed**
+- `include/mw/resolved.h`, `src/net/resolved.c` — default-route parser, the
+  resolvectl calls, the list of links to revert
+- `tests/test_resolved.c` — parser fixtures (both families), filters, cap, and
+  a check against the live `/proc` tables
+- `src/daemon/main.c` — resolved takeover inside `--dns-takeover`, re-apply on
+  link/route events, revert on shutdown; takeover helpers now separate
+- `tests/integration/killswitch.sh` — scenario H with a fake `resolvectl`
+- `CMakeLists.txt`, `tests/CMakeLists.txt`
+- `docs/DNS.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md` (M4.2b done, D7
+  recorded)
+
+**How I verified it**
+- `./scripts/ci.sh` → **22 tests: 21 pass, 1 skipped**, ASan/UBSan clean.
+- `./build/tests/test_resolved` → 0 failures: v4+v6 fixtures find `eth0` and
+  `tun0` once each, the header/subnet route/down route and the `::/0` throw
+  route on `lo` are ignored, the cap holds, and names parsed from the live
+  `/proc` on this machine all resolve to real interfaces.
+- Integration: **36/36 PASS**, including the five new checks. With a fake
+  `resolvectl` first in `PATH` and the kill switch blocked: the default-route
+  link is set to `127.0.0.1`, a route flap sets it again, a new default route on
+  another link is picked up from the netlink event, both links are reverted on a
+  clean stop, and the resolv.conf takeover is restored too.
+- Read-only checks against the real `resolvectl` on this host: `resolvectl dns
+  wlp3s0` reports the current server (exit 0), and `resolvectl dns wlp3s0
+  not-an-ip` exits 1 with the existing setting unchanged — so the link-by-name
+  form and argument position are right. I did **not** run a real `dns` set on
+  the host.
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+./build/tests/test_resolved
+MW_ALLOW_INTEGRATION=1 ctest --test-dir build -R integration --output-on-failure
+```
+Real build (root, changes live DNS while running):
+```
+resolvectl dns wlp3s0                     # note the current server
+sudo ./build/maskwright-daemon --socket /run/mw.sock --log /tmp/mw.log \
+  --dns-listen 127.0.0.1:53 --dns-upstream <resolver-ip>:53 --dns-takeover
+resolvectl dns wlp3s0                     # 127.0.0.1 while it runs
+sudo kill <pid>; resolvectl dns wlp3s0    # back to the old server
+```
+Adjust the link name; `resolvectl status` lists them.
+
+**Not tested / known gaps**
+- No real end-to-end run with a live systemd-resolved: the integration test uses
+  a fake `resolvectl` (it proves our argv and lifecycle, not systemd's
+  behaviour), and the host checks were read-only. A real `dns` set was not
+  performed on this machine.
+- **NetworkManager still fights us** (M4.2c): it can re-apply its own DNS right
+  after an event. We re-set on the next event, but there is no loop or watch.
+- Per-link `DNSOverTLS`/`DNSSEC` settings are left alone; a link that forces DoT
+  will fail against our plain-UDP forwarder.
+- A hung `resolvectl`/resolved would block the daemon: no timeout on the child
+  (`shortcut:` comment in the code).
+- Crash recovery: transient link DNS lives in resolved's memory, so a crash
+  leaves it dead until the next daemon start (which re-applies and later
+  reverts) or `resolvectl revert <link>` / restarting resolved. `dns-restore`
+  does not cover it, because it cannot know which links we changed.
+- Only the default-route links; a split-DNS link that is not default keeps its
+  own resolver until M4.3/M6 rules.
+- `resolvectl` CLI drift between systemd versions is unhandled beyond "the call
+  fails and we log it".
+
+**Risks / decisions I made**
+- D7 as agreed: resolvectl via execve; libsystemd and a hand-rolled D-Bus client
+  rejected (the build host has no sd-bus headers, and a D-Bus client would be
+  ~10x the code for two calls).
+- Re-applying on every link/route event, including links already handled, is
+  what makes DHCP/NetworkManager churn repairable; `*changed` only counts new
+  links so the log stays quiet on flaps.
+- Loopback and non-UP routes are filtered from the kernel tables after finding
+  that this host lists two `::/0` throw routes on `lo`; setting DNS there would
+  be meaningless.
+- A failure is a warning, not a fatal start: losing DNS redirection must not
+  cost the user the kill switch.
+- Size: ~440 new lines (module ~310, test ~130) plus ~170 changed. Over the
+  ~300 aim again; the parser is the part I would not drop, because getting a
+  default route wrong means redirecting the wrong interface.
+
+**Proposed next task:** M4.2c — NetworkManager integration (decide between
+`conf.d` `dns=none` + reload, or per-connection `ipv4.dns`/`ignore-auto-dns`
+with restore). It is also the point to consider whether M4.3's firewall rules
+make the constant re-apply unnecessary.

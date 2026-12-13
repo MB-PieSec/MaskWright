@@ -29,7 +29,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M3.6 | Integration test in a network namespace | confirmed |
 | M4.1 | Local resolver/forwarder (plain DNS first) | confirmed |
 | M4.2a | resolv.conf takeover + restore (symlink-aware, crash-recoverable) | confirmed |
-| M4.2b | systemd-resolved integration over D-Bus (dependency decision first) | pending |
+| M4.2b | systemd-resolved integration via resolvectl (revert + re-apply on link events) | awaiting-confirmation |
 | M4.2c | NetworkManager integration | pending |
 | M4.3 | DNS leak firewall rules | pending |
 | M4.4 | IPv6 block/allow-in-tunnel | pending |
@@ -82,3 +82,4 @@ These are owner decisions; the agent must not guess them (AGENTS.md §15).
 | D4 | Preferred IP-check endpoints / own server — decided: no defaults; ship suggestions and allow own HTTPS endpoints | M2.2 |
 | D5 | Fuzzing tool (libFuzzer vs AFL) — decided: libFuzzer (Clang) | M1.3 |
 | D6 | Final product name | M13.3 |
+| D7 | systemd-resolved integration — decided: `resolvectl` through `execve` (argv array, no shell), exit status only. No libsystemd dependency (headers absent on the build host, two calls needed) and no hand-written D-Bus client (≈10x the code and the riskiest thing to own). Undo is the documented `resolvectl revert`, and the setting is re-applied on netlink link/route events so DHCP/NetworkManager churn is repaired. | done (M4.2b) |

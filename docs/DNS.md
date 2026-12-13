@@ -1,9 +1,10 @@
 # DNS
 
 Status: the daemon has a local forwarder (M4.1) and can point `/etc/resolv.conf`
-at it (M4.2a). systemd-resolved and NetworkManager integration, leak rules and
-encrypted upstreams are M4.2b, M4.2c, M4.3 and M4.5. Nothing is pointed at the
-listener unless you ask for it with `--dns-takeover`.
+at it (M4.2a), plus systemd-resolved through `resolvectl` (M4.2b).
+NetworkManager integration, leak rules and encrypted upstreams are M4.2c, M4.3
+and M4.5. Nothing is pointed at the listener unless you ask for it with
+`--dns-takeover`.
 
 ## What runs today
 
@@ -69,6 +70,38 @@ maskwright-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53 \
   can ignore this file or rewrite it. That is M4.2b (resolved over D-Bus) and
   M4.2c (NetworkManager).
 
+## systemd-resolved (M4.2b)
+
+On hosts where programs resolve through systemd-resolved (`nss-resolve`), editing
+`/etc/resolv.conf` is not enough. With `--dns-takeover` the daemon also points
+resolved itself at the forwarder, through the `resolvectl` CLI:
+
+- Only interfaces that **currently carry a default route** are changed
+  (`resolvectl dns <link> <listen address>`). `/proc/net/route` and
+  `/proc/net/ipv6_route` are the source; loopback and routes without the UP flag
+  (the throw routes some managers install for `::/0`) are ignored.
+- These are **transient** settings, so the undo is the documented
+  `resolvectl revert <link>` for the links we touched, on a clean stop.
+  `/etc/systemd/resolved.conf` and per-link static configuration are never
+  edited.
+- The daemon **re-applies after netlink link/route events**. This matters twice:
+  at boot the default route usually does not exist yet when the daemon starts,
+  and DHCP or NetworkManager replaces the link's DNS whenever the network
+  changes.
+- No new dependency and no D-Bus client of our own (D7): `execve` of
+  `resolvectl`, exit status only, never parsing its text. A missing or failing
+  `resolvectl` is one warning line, not a fatal error — the forwarder keeps
+  running and `resolv.conf` still points at it.
+- **Recovery after a crash:** the setting lives in resolved's memory, so a
+  crash leaves resolved pointed at a dead listener (fail closed). The next
+  daemon start reapplies it, and stopping that one reverts it. With no daemon
+  run again, `resolvectl revert <link>` or `systemctl restart
+  systemd-resolved` clears it.
+- **Not covered:** NetworkManager can re-apply its own DNS right after us
+  (M4.2c), per-link `DNSOverTLS`/`DNSSEC` settings are left as they are (a link
+  forcing DoT to our plain-UDP forwarder will fail), and a `resolvectl` CLI
+  change would break the calls without breaking the rest of the daemon.
+
 ## The daemon's own lookups are separate
 
 The daemon still resolves its IP-check endpoints with its own minimal marked
@@ -77,9 +110,8 @@ independent of whether a forwarder is configured, and avoids a bootstrap loop.
 
 ## Where this goes
 
-- **M4.2b** points systemd-resolved at this listener over D-Bus (needs a
-  dependency decision) and restores its settings.
-- **M4.2c** does the same for NetworkManager.
+- **M4.2c** does the same for NetworkManager (today it can re-apply its own DNS
+  right after us).
 - **M4.3** blocks the resolver ports for everything except this listener and
   makes the policy (site rules, mismatch halting in M7.3) live here.
 - **M4.5** adds DoT and DoH upstreams on the same data path.
@@ -93,8 +125,16 @@ independent of whether a forwarder is configured, and avoids a bootstrap loop.
   temporary files: regular file with its mode, symlink, missing file, crash
   recovery, and every refusal (bad nameserver, second takeover, corrupt backup,
   our own marker without a backup).
+- Unit: `ctest --test-dir build -R '^resolved$'` runs the default-route parser
+  on kernel-table layouts (v4 and v6, dedupe, header and throw routes ignored,
+  the cap), and checks that names parsed from the real `/proc` on the test
+  machine are live interfaces.
 - Integration: scenario F in `tests/integration/killswitch.sh` starts the daemon
   with the kill switch blocked and proves a plain query to the listener is
   answered while the same query sent directly is dropped. Scenario G takes over
   a resolv.conf, stops cleanly, kills the daemon and recovers with
   `dns-restore`, and checks that a listener off port 53 refuses the takeover.
+  Scenario H puts a fake `resolvectl` first in `PATH` and checks the exact
+  arguments: the default-route link is set, a new default route is picked up
+  from the netlink event while running, and both links are reverted on exit.
+  (The fake tests our wiring, not systemd's behaviour.)

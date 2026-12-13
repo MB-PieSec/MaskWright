@@ -55,6 +55,12 @@ public IP. It does not change the IP; it aligns everything around it.
   the system pointed at a dead forwarder: DNS stops rather than falling back to
   a resolver outside the tunnel, which is the fail-closed choice and is fixed
   by the next start or `maskwrightctl dns-restore`.
+- The resolved takeover (M4.2b) runs `resolvectl` with an argument vector (never
+  a shell) and reads nothing from its output. It changes transient per-link DNS
+  on default-route interfaces only, puts it back with `resolvectl revert`, and
+  re-applies on link/route events. It cannot stop a manager from re-applying its
+  own DNS afterwards (M4.2c), and a resolvectl that hangs would stall the
+  daemon, so there is no timeout yet.
 
 ## Update policy
 

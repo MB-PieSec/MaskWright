@@ -19,6 +19,7 @@
 #include <mw/netmon.h>
 #include <mw/nft_rules.h>
 #include <mw/resolvconf.h>
+#include <mw/resolved.h>
 #include <mw/version.h>
 #include <errno.h>
 #include <limits.h>
@@ -97,6 +98,8 @@ struct daemon {
     int dns_takeover;
     mw_resolvconf resolvconf;
     int takeover_active;
+    mw_resolved *resolved;
+    int resolved_warned;
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -127,8 +130,9 @@ static void usage(void)
             "both are given.\n"
             "  --dns-takeover points %s at the forwarder and restores it when"
             " the\n  daemon stops; it needs one listen address on port 53"
-            " (resolv.conf has\n  no port field). --resolvconf overrides the"
-            " file, for containers and tests.\n"
+            " (resolv.conf has\n  no port field). It also points"
+            " systemd-resolved at the forwarder when\n  resolvectl is usable."
+            " --resolvconf overrides the file, for containers and tests.\n"
             "  The kill switch needs root with the nft backend; it holds "
             "traffic until the observed IP matches --expect-ip.\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
@@ -422,6 +426,63 @@ static void check_ip(struct daemon *d, const char *reason)
     }
 }
 
+/* Points resolv.conf at the forwarder, with its own crash recovery. Logs the
+ * outcome; never fatal, because protection must not depend on this file. */
+static void takeover_resolvconf(struct daemon *d, const char *ns)
+{
+    const char *path = d->resolvconf_path ? d->resolvconf_path
+                                          : MW_RC_DEFAULT_PATH;
+    mw_err rc = mw_rc_capture(&d->resolvconf, path);
+
+    if (rc != MW_OK) {
+        log_line(d, MW_LOG_ERROR, "dns takeover skipped: cannot read %s: %s",
+                 path, mw_strerror(rc));
+        mw_rc_free(&d->resolvconf);
+        return;
+    }
+    if (d->resolvconf.recovered)
+        log_line(d, MW_LOG_WARN, "dns: restored %s, left behind by a previous run",
+                 path);
+    rc = mw_rc_point(&d->resolvconf, ns);
+    if (rc != MW_OK) {
+        log_line(d, MW_LOG_ERROR, "dns takeover skipped: cannot write %s: %s",
+                 path, mw_strerror(rc));
+        mw_rc_free(&d->resolvconf);
+        return;
+    }
+    d->takeover_active = 1;
+    log_line(d, MW_LOG_INFO,
+             "dns takeover: %s now says nameserver %s (restored on exit;"
+             " '%sctl dns-restore' recovers a crash)", path, ns,
+             MW_PRODUCT_SLUG);
+}
+
+/* Points systemd-resolved's default-route links at the forwarder. Called at
+ * startup and again after link/route events: at boot the default route usually
+ * does not exist yet, and DHCP or NetworkManager re-applies its own DNS later. */
+static void apply_resolved(struct daemon *d, const char *when)
+{
+    unsigned changed = 0;
+    mw_err rc;
+
+    if (!d->resolved)
+        return;
+    rc = mw_resolved_apply(d->resolved, &changed);
+    if (rc != MW_OK) {
+        if (!d->resolved_warned)
+            log_line(d, MW_LOG_WARN,
+                     "resolved: resolvectl could not make the forwarder its DNS"
+                     " server (resolved absent, or the call refused)");
+        d->resolved_warned = 1;
+        return;
+    }
+    d->resolved_warned = 0;
+    if (changed > 0)
+        log_line(d, MW_LOG_INFO,
+                 "resolved: %u interface(s) now use the forwarder (%s)",
+                 changed, when);
+}
+
 int main(int argc, char **argv)
 {
     struct daemon d;
@@ -686,8 +747,6 @@ int main(int argc, char **argv)
      * can fail fatally: a resolv.conf we cannot manage is an error in the log,
      * not a reason to stop protecting the machine. */
     if (d.dns_takeover) {
-        const char *rcp = d.resolvconf_path ? d.resolvconf_path
-                                           : MW_RC_DEFAULT_PATH;
         char ns[64];
         mw_err rc = mw_dns_nameserver(d.dns, ns, sizeof ns);
 
@@ -695,28 +754,10 @@ int main(int argc, char **argv)
             log_line(&d, MW_LOG_ERROR,
                      "dns takeover skipped: listen on one address on port 53"
                      " (resolv.conf has no port field)");
-        } else if ((rc = mw_rc_capture(&d.resolvconf, rcp)) != MW_OK) {
-            log_line(&d, MW_LOG_ERROR,
-                     "dns takeover skipped: cannot read %s: %s", rcp,
-                     mw_strerror(rc));
-            mw_rc_free(&d.resolvconf);
         } else {
-            if (d.resolvconf.recovered)
-                log_line(&d, MW_LOG_WARN,
-                         "dns: restored %s, left behind by a previous run",
-                         rcp);
-            if ((rc = mw_rc_point(&d.resolvconf, ns)) != MW_OK) {
-                log_line(&d, MW_LOG_ERROR,
-                         "dns takeover skipped: cannot write %s: %s", rcp,
-                         mw_strerror(rc));
-                mw_rc_free(&d.resolvconf);
-            } else {
-                d.takeover_active = 1;
-                log_line(&d, MW_LOG_INFO,
-                         "dns takeover: %s now says nameserver %s (restored on"
-                         " exit; '%sctl dns-restore' recovers a crash)", rcp,
-                         ns, MW_PRODUCT_SLUG);
-            }
+            takeover_resolvconf(&d, ns);
+            if (mw_resolved_open(ns, &d.resolved) == MW_OK)
+                apply_resolved(&d, "startup");
         }
     }
 
@@ -818,10 +859,14 @@ int main(int argc, char **argv)
             (fds[netmon_index].revents & POLLIN)) {
             unsigned events = 0;
 
-            if (mw_netmon_poll(d.netmon, &events) != MW_OK)
+            if (mw_netmon_poll(d.netmon, &events) != MW_OK) {
                 log_line(&d, MW_LOG_WARN, "netlink monitor failed");
-            else if (events != 0 && d.endpoint_count > 0)
-                d.next_check = mono_ms() + MW_EVENT_DELAY_MS;
+            } else {
+                if ((events & (MW_NET_EVENT_LINK | MW_NET_EVENT_ROUTE)) != 0)
+                    apply_resolved(&d, "link change");
+                if (events != 0 && d.endpoint_count > 0)
+                    d.next_check = mono_ms() + MW_EVENT_DELAY_MS;
+            }
         }
 
         if (dns_index >= 0 && (fds[dns_index].revents & POLLIN)) {
@@ -852,6 +897,13 @@ int main(int argc, char **argv)
             log_line(&d, MW_LOG_ERROR,
                      "dns: cannot restore resolv.conf; run '%sctl"
                      " dns-restore'", MW_PRODUCT_SLUG);
+    }
+    if (d.resolved) {
+        if (mw_resolved_revert(d.resolved) != MW_OK)
+            log_line(&d, MW_LOG_WARN,
+                     "resolved: could not revert every interface; check"
+                     " 'resolvectl status'");
+        mw_resolved_close(d.resolved);
     }
     mw_rc_free(&d.resolvconf);
     mw_dns_close(d.dns);

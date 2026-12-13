@@ -382,5 +382,39 @@ chk "a listener off port 53 refuses the takeover" \
     "expect_log 'dns takeover skipped' && cmp -s '$W/rc2.conf' '$W/rc2.orig'"
 stop_daemon
 
+echo "== H: systemd-resolved takeover through resolvectl"
+# A fake resolvectl records what the daemon asks for. This tests our argv and
+# lifecycle, not systemd's behaviour (there is no resolved in this namespace).
+mkdir -p "$W/bin"
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "${MW_RESOLVED_LOG:?}"\nexit 0\n' \
+    > "$W/bin/resolvectl"
+chmod +x "$W/bin/resolvectl"
+: > "$W/resolved.calls"
+export MW_RESOLVED_LOG="$W/resolved.calls"
+export PATH="$W/bin:$PATH"
+printf 'nameserver 192.0.2.53\n' > "$W/rc3.conf"
+cp "$W/rc3.conf" "$W/rc3.orig"
+rm -f "$W"/rc3.conf.*-backup
+ip route add default via 10.9.0.2 dev veth0 || exit 1
+start_takeover_daemon 198.51.100.7 "$W/rc3.conf" 127.0.0.1:53
+chk "the default-route link is pointed at the forwarder" \
+    "expect_file '$W/resolved.calls' '^dns veth0 127.0.0.1$'"
+# A route flap must set it again: DHCP or NetworkManager replaces link DNS.
+ip route replace default via 10.9.0.2 dev veth0 metric 50 || exit 1
+chk "an existing link is set again after a route change" \
+    "expect_file '$W/resolved.calls' '^dns veth0 127.0.0.1$' && [ \$(grep -c '^dns veth0 127.0.0.1$' '$W/resolved.calls') -ge 2 ]"
+# A new default route on another link must be picked up while running.
+ip link add veth2 type veth peer name veth3 || exit 1
+ip addr add 10.10.0.1/24 dev veth2
+ip link set veth2 up
+ip route replace default via 10.10.0.2 dev veth2 || exit 1
+chk "a new default route is picked up from the netlink event" \
+    "expect_file '$W/resolved.calls' '^dns veth2 127.0.0.1$'"
+stop_daemon
+chk "both links are reverted on a clean stop" \
+    "grep -qx 'revert veth0' '$W/resolved.calls' && grep -qx 'revert veth2' '$W/resolved.calls'"
+chk "the resolv.conf takeover was restored too" \
+    "cmp -s '$W/rc3.conf' '$W/rc3.orig'"
+
 echo "RESULT pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]
