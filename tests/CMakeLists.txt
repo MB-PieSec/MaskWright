@@ -90,6 +90,14 @@ add_test(NAME daemon_startup_cleanup
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_daemon_startup.sh
             $<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>)
 
+add_executable(test_daemon_controls test_daemon_controls.c)
+target_link_libraries(test_daemon_controls PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_daemon_controls PRIVATE
+    MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(test_daemon_controls ${MW_PRODUCT_SLUG}-daemon)
+add_test(NAME daemon_controls COMMAND test_daemon_controls)
+
 add_executable(test_resolvconf test_resolvconf.c)
 target_link_libraries(test_resolvconf PRIVATE mw_common mw_hardening)
 add_test(NAME resolvconf COMMAND test_resolvconf)

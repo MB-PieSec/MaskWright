@@ -36,7 +36,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M4.5a | DNS-over-HTTPS upstream (HTTPS POST/GET, certificate verification) | awaiting-confirmation |
 | M4.5b | DNS-over-TLS upstream (TCP, TLS framing, certificate verification) | awaiting-confirmation |
 | M5.1 | UI app skeleton, daemon connection state, dashboard (read-only) | awaiting-confirmation |
-| M5.2 | Kill switch status + pause/panic controls | pending |
+| M5.2 | Kill switch status + pause/panic controls | awaiting-confirmation |
 | M5.3 | Event log screen | pending |
 | M5.4 | Settings screen (endpoints, intervals, interfaces to protect) | pending |
 | M6.1 | Profile data model + storage + UI | pending |

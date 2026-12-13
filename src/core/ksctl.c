@@ -98,6 +98,86 @@ mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
     return sync_fw(c);
 }
 
+mw_err mw_ksctl_pause(mw_ksctl *c, unsigned seconds, unsigned long long now,
+                      mw_ks_result *out)
+{
+    mw_ks before;
+    mw_err rc;
+
+    if (!c || !out)
+        return MW_ERR_INVALID;
+    before = c->ks;
+    rc = mw_ks_pause(&c->ks, seconds, now, out);
+    if (rc != MW_OK)
+        return rc;
+    rc = sync_fw(c);
+    if (rc != MW_OK)
+        c->ks = before;
+    return rc;
+}
+
+mw_err mw_ksctl_resume(mw_ksctl *c, unsigned long long now,
+                       mw_ks_result *out)
+{
+    mw_ks before;
+    mw_err rc;
+
+    if (!c || !out)
+        return MW_ERR_INVALID;
+    if (c->ks.state == MW_KS_INIT)
+        return MW_ERR_INVALID;
+    before = c->ks;
+    rc = mw_ks_step(&c->ks, MW_KS_EV_USER_RESUME, now, out);
+    if (rc != MW_OK)
+        return rc;
+    rc = sync_fw(c);
+    if (rc != MW_OK)
+        c->ks = before;
+    return rc;
+}
+
+mw_err mw_ksctl_panic(mw_ksctl *c, unsigned long long now,
+                      mw_ks_result *out)
+{
+    mw_ks before;
+    mw_err rc;
+
+    if (!c || !out)
+        return MW_ERR_INVALID;
+    before = c->ks;
+    rc = mw_ks_step(&c->ks, MW_KS_EV_PANIC, now, out);
+    if (rc != MW_OK)
+        return rc;
+    rc = sync_fw(c);
+    if (rc != MW_OK)
+        c->ks = before;
+    return rc;
+}
+
+mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
+                              mw_ks_result *out)
+{
+    mw_ks before;
+    mw_err rc;
+
+    if (!c || !out)
+        return MW_ERR_INVALID;
+    out->from = c->ks.state;
+    out->to = c->ks.state;
+    out->changed = 0;
+    if (c->ks.state != MW_KS_PAUSED_BY_USER ||
+        now < mw_ks_pause_until(&c->ks))
+        return MW_OK;
+    before = c->ks;
+    rc = mw_ks_step(&c->ks, MW_KS_EV_PAUSE_EXPIRED, now, out);
+    if (rc != MW_OK)
+        return rc;
+    rc = sync_fw(c);
+    if (rc != MW_OK)
+        c->ks = before;
+    return rc;
+}
+
 mw_ks_state mw_ksctl_state(const mw_ksctl *c)
 {
     return c ? c->ks.state : MW_KS_INIT;

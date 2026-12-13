@@ -1,0 +1,158 @@
+#define _DEFAULT_SOURCE
+
+#include "mw_test.h"
+#include <mw/ipc.h>
+#include <mw/json.h>
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef MW_DAEMON_PATH
+#error MW_DAEMON_PATH must name the daemon executable
+#endif
+#ifndef MW_TEST_TMP_DIR
+#error MW_TEST_TMP_DIR must name a writable test directory
+#endif
+
+static void wait_ms(long ms)
+{
+    struct timespec delay;
+
+    delay.tv_sec = ms / 1000;
+    delay.tv_nsec = (ms % 1000) * 1000000L;
+    while (nanosleep(&delay, &delay) != 0 && errno == EINTR)
+        ;
+}
+
+static pid_t start_daemon(const char *socket_path, const char *log_path)
+{
+    pid_t pid = fork();
+
+    if (pid != 0)
+        return pid;
+    execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
+          log_path, "--kill-switch", "--expect-ip", "198.51.100.7",
+          "--auto-resume", "30", "--fw-backend", "mock", (char *)NULL);
+    _exit(127);
+}
+
+static int send_json(const char *socket_path, const char *request,
+                     uint64_t expected_id, mw_json_obj *reply)
+{
+    mw_ipc_conn *conn = NULL;
+    const void *body = NULL;
+    size_t len = 0;
+    uint64_t id, ok;
+    mw_err rc;
+    int valid;
+
+    rc = mw_ipc_client_connect(socket_path, &conn);
+    if (rc != MW_OK)
+        return 0;
+    rc = mw_ipc_conn_send(conn, request, strlen(request));
+    if (rc == MW_OK)
+        rc = mw_ipc_conn_recv(conn, &body, &len);
+    if (rc == MW_OK)
+        rc = mw_json_parse(body, len, reply);
+    mw_ipc_conn_close(conn);
+    if (rc != MW_OK || !mw_json_uint(reply, "id", &id) || id != expected_id ||
+        !mw_json_uint(reply, "ok", &ok))
+        return 0;
+    valid = ok == 1;
+    return valid ? 1 : -1;
+}
+
+static int status(const char *socket_path, mw_json_obj *reply)
+{
+    return send_json(socket_path, "{\"id\":1,\"cmd\":\"status\"}", 1,
+                     reply);
+}
+
+static const char *ks_state(const mw_json_obj *reply)
+{
+    return mw_json_str(reply, "killswitch");
+}
+
+int main(void)
+{
+    char dir[] = MW_TEST_TMP_DIR "/daemon-controls-XXXXXX";
+    char socket_path[256], log_path[256];
+    mw_json_obj reply;
+    uint64_t remaining, panic;
+    pid_t pid;
+    int status_code = 0;
+    int i, n;
+
+    if (!mkdtemp(dir))
+        return 1;
+    n = snprintf(socket_path, sizeof socket_path, "%s/daemon.sock", dir);
+    if (n < 0 || (size_t)n >= sizeof socket_path)
+        return 1;
+    n = snprintf(log_path, sizeof log_path, "%s/events.log", dir);
+    if (n < 0 || (size_t)n >= sizeof log_path)
+        return 1;
+
+    pid = start_daemon(socket_path, log_path);
+    MW_CHECK(pid > 0);
+    if (pid <= 0)
+        return 1;
+    for (i = 0; i < 200 && access(socket_path, F_OK) != 0; i++)
+        wait_ms(10);
+
+    MW_CHECK(status(socket_path, &reply) == 1);
+    MW_CHECK_STR(ks_state(&reply), "init");
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":2,\"cmd\":\"pause\",\"seconds\":1}",
+                       2, &reply) == -1);
+    MW_CHECK(send_json(socket_path, "{\"id\":2,\"cmd\":\"panic\"}", 2,
+                       &reply) == 1);
+    MW_CHECK(status(socket_path, &reply) == 1);
+    MW_CHECK_STR(ks_state(&reply), "blocked-no-connection");
+    MW_CHECK(mw_json_uint(&reply, "panic", &panic) && panic == 1);
+    MW_CHECK(send_json(socket_path, "{\"id\":2,\"cmd\":\"resume\"}", 2,
+                       &reply) == 1);
+    MW_CHECK(status(socket_path, &reply) == 1);
+    MW_CHECK_STR(ks_state(&reply), "armed-ok");
+    MW_CHECK(!mw_json_uint(&reply, "panic", &panic));
+
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":2,\"cmd\":\"pause\",\"seconds\":1}",
+                       2, &reply) == 1);
+    MW_CHECK(status(socket_path, &reply) == 1);
+    MW_CHECK_STR(ks_state(&reply), "paused-by-user");
+    MW_CHECK(mw_json_uint(&reply, "pause_seconds", &remaining));
+    MW_CHECK(remaining <= 1);
+    wait_ms(1200);
+    MW_CHECK(status(socket_path, &reply) == 1);
+    MW_CHECK_STR(ks_state(&reply), "armed-ok");
+
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":2,\"cmd\":\"pause\",\"seconds\":1}",
+                       2, &reply) == 1);
+    MW_CHECK(send_json(socket_path, "{\"id\":2,\"cmd\":\"panic\"}", 2,
+                       &reply) == 1);
+    wait_ms(1200);
+    MW_CHECK(status(socket_path, &reply) == 1);
+    MW_CHECK_STR(ks_state(&reply), "blocked-no-connection");
+    MW_CHECK(mw_json_uint(&reply, "panic", &panic) && panic == 1);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":2,\"cmd\":\"pause\",\"seconds\":86401}",
+                       2, &reply) == -1);
+    MW_CHECK(send_json(socket_path, "{\"id\":2,\"cmd\":\"resume\"}", 2,
+                       &reply) == 1);
+    MW_CHECK(status(socket_path, &reply) == 1);
+    MW_CHECK_STR(ks_state(&reply), "armed-ok");
+
+    (void)kill(pid, SIGTERM);
+    MW_CHECK(waitpid(pid, &status_code, 0) == pid);
+    MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+    (void)unlink(socket_path);
+    (void)unlink(log_path);
+    (void)rmdir(dir);
+    return mw_test_failures ? 1 : 0;
+}

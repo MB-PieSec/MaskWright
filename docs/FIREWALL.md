@@ -92,7 +92,8 @@ maskwright-daemon --kill-switch --expect-ip 203.0.113.9 \
   transaction; when the expected IP returns within `--auto-resume` seconds (or
   after a restart with a new `--expect-ip`), it is removed again.
 - A failed IP check is logged but does **not** block: it cannot be told apart
-  from a broken endpoint, and there is no UI to resume yet (M5.2).
+  from a broken endpoint. User controls are available in the UI when the daemon
+  started with `--kill-switch`.
 - Checks keep working while blocked: the daemon resolves its endpoint hostnames
   through its own marked DNS client (the system nameservers over TCP, preferring
   systemd-resolved's upstream list) and its HTTPS sockets carry the same mark. A
@@ -106,6 +107,23 @@ maskwright-daemon --kill-switch --expect-ip 203.0.113.9 \
   `blocked-ip-changed`, ...) and the expected IP.
 - `--fw-backend mock` runs the same logic without touching the host. It is for
   development and the tests only.
+
+## Dashboard controls (M5.2)
+
+When the daemon starts with `--kill-switch`, the UI can request actions over IPC:
+
+- **Pause for 5 minutes** requires confirmation. The daemon temporarily removes
+  the blocking rules, logs the pause, and restores the previous armed/blocked
+  state when its monotonic timer expires. The timer also runs without an IP
+  endpoint configured.
+- **Resume protection** requires confirmation and only works while blocked or
+  paused. A network change noticed during a pause keeps the firewall blocked.
+- **Panic** immediately applies the blocking rules and latches them against
+  auto-resume until the user explicitly resumes. The daemon logs the action.
+
+The UI does not alter the firewall itself; the daemon validates every command.
+A pause intentionally allows traffic without the kill switch, so avoid pausing
+when you need continuous protection.
 
 ## Boot ordering (M3.5)
 
@@ -179,9 +197,13 @@ tooling exits 77 (skipped). The host is never touched.
   both allowed on the pinned port).
 - A failed IP check does not block. `BLOCKED_NO_CONNECTION` exists in the state
   machine but is not wired to a reliable link-down signal.
-- No pause or resume over IPC/UI yet (M5.2). Recovering from a block means
-  restarting with a new `--expect-ip` or running `disarm`. After a `disarm`
-  while blocked, the daemon keeps reporting blocked until the next state change.
+- The panic latch is in memory only. Firewall rules remain on daemon exit, but
+  a restart reinitializes state and can release them after the expected IP is
+  checked. During a user-requested pause the rules are intentionally removed;
+  if a manually launched daemon crashes during that pause, its timer cannot
+  restore protection until the daemon is started again.
+- After a local `disarm` while blocked, the daemon keeps reporting blocked until
+  the next state change.
 - Traffic behaviour and the boot path are covered by the namespace test above,
   not by a run on a host; the boot unit has never been enabled on a real
   machine.

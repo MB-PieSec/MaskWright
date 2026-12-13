@@ -32,6 +32,18 @@ mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
 mw_err mw_ksctl_observe(mw_ksctl *c, const mw_public_ip *ip,
                         unsigned long long now, mw_ks_result *out);
 
+/* User actions always synchronize the firewall before returning. Panic stays
+ * blocked until an explicit resume, even when automatic resume is configured. */
+mw_err mw_ksctl_pause(mw_ksctl *c, unsigned seconds, unsigned long long now,
+                      mw_ks_result *out);
+mw_err mw_ksctl_resume(mw_ksctl *c, unsigned long long now,
+                       mw_ks_result *out);
+mw_err mw_ksctl_panic(mw_ksctl *c, unsigned long long now,
+                      mw_ks_result *out);
+/* Completes a pause only when its monotonic deadline has passed. */
+mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
+                              mw_ks_result *out);
+
 mw_ks_state mw_ksctl_state(const mw_ksctl *c);
 
 /* 1 while the blocking ruleset is applied (the daemon must not silently

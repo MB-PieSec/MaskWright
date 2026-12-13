@@ -20,6 +20,23 @@ typedef struct ui_strings {
     const char *tunnel_no;
     const char *kill_switch;
     const char *kill_switch_not_armed;
+    const char *pause_button;
+    const char *panic_button;
+    const char *resume_button;
+    const char *pause_title;
+    const char *pause_description;
+    const char *pause_confirm;
+    const char *resume_title;
+    const char *resume_description;
+    const char *resume_confirm;
+    const char *cancel;
+    const char *paused_alert;
+    const char *paused_description;
+    const char *pause_remaining_format;
+    const char *action_failed;
+    const char *panic_alert;
+    const char *panic_description;
+    const char *resume_notice;
 } ui_strings;
 
 static const ui_strings text = {
@@ -35,7 +52,24 @@ static const ui_strings text = {
     "Yes",
     "No",
     "Kill switch",
-    "Not armed"
+    "Not armed",
+    "Pause for 5 minutes",
+    "Panic: block traffic",
+    "Resume protection",
+    "Pause protection?",
+    "Traffic will be allowed without kill-switch protection for five minutes.",
+    "Pause 5 minutes",
+    "Resume protection?",
+    "Resuming may allow traffic on the current IP. Confirm you trust it.",
+    "Resume",
+    "Cancel",
+    "Protection paused",
+    "Traffic is not filtered during this user-requested pause.",
+    "%llu seconds remain.",
+    "The daemon rejected that action. Check its current status.",
+    "Panic active — traffic is blocked.",
+    "Panic is latched until you explicitly resume protection.",
+    "Resume request accepted."
 };
 
 static int read_status(const char *socket_path, mw_json_obj *status)
@@ -71,20 +105,54 @@ static int read_status(const char *socket_path, mw_json_obj *status)
     return 1;
 }
 
-static void draw_dashboard(cui_ctx *ui, int connected,
-                           const mw_json_obj *status)
+static int send_control(const char *socket_path, const char *request)
 {
-    const char *ip;
-    const char *country;
-    const char *region;
-    const char *city;
-    const char *killswitch;
-    uint64_t tunnel;
+    const void *body = NULL;
+    size_t len = 0;
+    mw_ipc_conn *conn = NULL;
+    mw_json_obj reply;
+    uint64_t id, ok;
+    mw_err rc;
+
+    rc = mw_ipc_client_connect(socket_path, &conn);
+    if (rc != MW_OK)
+        return 0;
+    rc = mw_ipc_conn_send(conn, request, strlen(request));
+    if (rc == MW_OK)
+        rc = mw_ipc_conn_recv(conn, &body, &len);
+    if (rc == MW_OK)
+        rc = mw_json_parse(body, len, &reply);
+    mw_ipc_conn_close(conn);
+    return rc == MW_OK && mw_json_uint(&reply, "id", &id) && id == 2 &&
+           mw_json_uint(&reply, "ok", &ok) && ok == 1;
+}
+
+typedef struct dashboard_state {
+    mw_json_obj status;
+    int connected;
+    bool pause_dialog;
+    bool resume_dialog;
+    int refresh_now;
+    cui_tone notice_tone;
+    const char *notice;
+} dashboard_state;
+
+static void draw_dashboard(cui_ctx *ui, const char *socket_path,
+                           dashboard_state *dashboard)
+{
+    static const char pause_request[] =
+        "{\"id\":2,\"cmd\":\"pause\",\"seconds\":300}";
+    static const char resume_request[] = "{\"id\":2,\"cmd\":\"resume\"}";
+    static const char panic_request[] = "{\"id\":2,\"cmd\":\"panic\"}";
+    const mw_json_obj *status = &dashboard->status;
+    const char *ip, *country, *region, *city, *killswitch;
+    uint64_t tunnel, pause_seconds, panic;
+    int can_resume;
 
     cui_column(ui, .pad = 24, .gap = 12, .width = CUI_FILL) {
         cui_heading(ui, MW_PRODUCT_NAME, 1);
         cui_label(ui, text.dashboard);
-        if (!connected) {
+        if (!dashboard->connected) {
             cui_alert(ui, text.daemon_unreachable,
                       .description = text.daemon_unreachable_description,
                       .tone = CUI_TONE_DANGER);
@@ -122,17 +190,91 @@ static void draw_dashboard(cui_ctx *ui, int connected,
                                                CUI_TONE_NEUTRAL);
             }
 
-            cui_label(ui, text.kill_switch);
             killswitch = mw_json_str(status, "killswitch");
-            if (killswitch && killswitch[0])
+            cui_label(ui, text.kill_switch);
+            if (killswitch && killswitch[0]) {
                 cui_badge(ui, killswitch,
                           .tone = strcmp(killswitch, "armed-ok") == 0
                                       ? CUI_TONE_SUCCESS
                                       : CUI_TONE_DANGER,
                           .dot = true);
-            else
+                if (mw_json_uint(status, "panic", &panic) && panic)
+                    cui_alert(ui, text.panic_alert,
+                              .description = text.panic_description,
+                              .tone = CUI_TONE_DANGER);
+                if (strcmp(killswitch, "paused-by-user") == 0) {
+                    cui_alert(ui, text.paused_alert,
+                              .description = text.paused_description,
+                              .tone = CUI_TONE_WARNING);
+                    if (mw_json_uint(status, "pause_seconds", &pause_seconds))
+                        cui_textf(ui, text.pause_remaining_format,
+                                  (unsigned long long)pause_seconds);
+                }
+
+                can_resume = strncmp(killswitch, "blocked-", 8) == 0 ||
+                             strcmp(killswitch, "paused-by-user") == 0;
+                cui_row(ui, .gap = 8, .wrap = true) {
+                    if (cui_button(ui, text.pause_button,
+                                   .variant = CUI_BUTTON_DANGER,
+                                   .disabled = strcmp(killswitch, "init") == 0))
+                        dashboard->pause_dialog = 1;
+                    if (cui_button(ui, text.panic_button,
+                                   .variant = CUI_BUTTON_DANGER)) {
+                        int ok = send_control(socket_path, panic_request);
+
+                        dashboard->notice = ok ? NULL : text.action_failed;
+                        dashboard->notice_tone = CUI_TONE_DANGER;
+                        dashboard->refresh_now = 1;
+                    }
+                    if (can_resume &&
+                        cui_button(ui, text.resume_button,
+                                   .variant = CUI_BUTTON_PRIMARY))
+                        dashboard->resume_dialog = 1;
+                }
+            } else {
                 cui_badge(ui, text.kill_switch_not_armed,
                           .tone = CUI_TONE_DANGER, .dot = true);
+            }
+        }
+        if (dashboard->notice)
+            cui_alert(ui, dashboard->notice,
+                      .tone = dashboard->notice_tone);
+    }
+
+    cui_dialog(ui, text.pause_title, &dashboard->pause_dialog,
+               .description = text.pause_description) {
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, text.cancel, .variant = CUI_BUTTON_SECONDARY))
+                dashboard->pause_dialog = 0;
+            if (cui_button(ui, text.pause_confirm,
+                           .variant = CUI_BUTTON_DANGER)) {
+                int ok = send_control(socket_path, pause_request);
+
+                dashboard->notice = ok ? NULL : text.action_failed;
+                dashboard->notice_tone = ok ? CUI_TONE_WARNING :
+                                              CUI_TONE_DANGER;
+                dashboard->pause_dialog = 0;
+                dashboard->refresh_now = 1;
+            }
+        }
+    }
+
+    cui_dialog(ui, text.resume_title, &dashboard->resume_dialog,
+               .description = text.resume_description) {
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, text.cancel, .variant = CUI_BUTTON_SECONDARY))
+                dashboard->resume_dialog = 0;
+            if (cui_button(ui, text.resume_confirm,
+                           .variant = CUI_BUTTON_PRIMARY)) {
+                int ok = send_control(socket_path, resume_request);
+
+                dashboard->notice = ok ? text.resume_notice :
+                                         text.action_failed;
+                dashboard->notice_tone = ok ? CUI_TONE_INFO :
+                                              CUI_TONE_DANGER;
+                dashboard->resume_dialog = 0;
+                dashboard->refresh_now = 1;
+            }
         }
     }
 }
@@ -140,15 +282,14 @@ static void draw_dashboard(cui_ctx *ui, int connected,
 int main(void)
 {
     cui_app *app;
-    mw_json_obj status = {0};
+    dashboard_state dashboard = {0};
     char socket_path[128];
-    int connected = 0;
     double refresh_at = 0.0;
 
     if (mw_ipc_default_path(socket_path, sizeof socket_path) != MW_OK)
         return 1;
     app = cui_app_create(&(cui_app_desc){
-        .title = MW_PRODUCT_NAME, .width = 480, .height = 420 });
+        .title = MW_PRODUCT_NAME, .width = 480, .height = 560 });
     if (!app)
         return 1;
 
@@ -156,11 +297,12 @@ int main(void)
         cui_ctx *ui = cui_app_ui(app);
         double now = cui_time(ui);
 
-        if (now >= refresh_at) {
-            connected = read_status(socket_path, &status);
+        if (dashboard.refresh_now || now >= refresh_at) {
+            dashboard.connected = read_status(socket_path, &dashboard.status);
+            dashboard.refresh_now = 0;
             refresh_at = now + 1.0;
         }
-        draw_dashboard(ui, connected, &status);
+        draw_dashboard(ui, socket_path, &dashboard);
         cui_request_wakeup(ui, 1.0f);
     }
     cui_app_destroy(app);

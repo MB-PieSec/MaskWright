@@ -30,6 +30,7 @@ int main(void)
     MW_CHECK(mw_ks_pause(NULL, 10, 0, &r) == MW_ERR_INVALID);
     MW_CHECK(mw_ks_pause(&ks, 10, 0, NULL) == MW_ERR_INVALID);
     MW_CHECK(mw_ks_pause_until(NULL) == 0);
+    MW_CHECK(mw_ks_panic_latched(NULL) == 0);
     MW_CHECK_STR(mw_ks_state_name(MW_KS_INIT), "init");
     MW_CHECK_STR(mw_ks_state_name(MW_KS_ARMED_OK), "armed-ok");
     MW_CHECK_STR(mw_ks_state_name(MW_KS_BLOCKED_IP_CHANGED),
@@ -204,6 +205,33 @@ int main(void)
     MW_CHECK(ks.state == MW_KS_ARMED_OK);
     MW_CHECK(mw_ks_pause(&ks, 10, ULLONG_MAX - 5, &r) == MW_ERR_RANGE);
     MW_CHECK(ks.state == MW_KS_ARMED_OK);
+
+    /* Panic blocks from every state and defeats auto-resume until confirmation. */
+    MW_CHECK(mw_ks_init(&ks, 5) == MW_OK);
+    r = step(&ks, MW_KS_EV_PANIC, 2000);
+    MW_CHECK(r.changed && ks.state == MW_KS_BLOCKED_NO_CONNECTION);
+    MW_CHECK(ks.panic_latched && mw_ks_panic_latched(&ks));
+    step(&ks, MW_KS_EV_ARMED, 2001);
+    MW_CHECK(!step(&ks, MW_KS_EV_CONNECTION_OK, 2002).changed);
+    MW_CHECK(ks.state == MW_KS_BLOCKED_NO_CONNECTION);
+    MW_CHECK(step(&ks, MW_KS_EV_USER_RESUME, 2003).changed);
+    MW_CHECK(ks.state == MW_KS_ARMED_OK && !ks.panic_latched);
+
+    armed(&ks, 0);
+    MW_CHECK(step(&ks, MW_KS_EV_PANIC, 2010).to ==
+             MW_KS_BLOCKED_NO_CONNECTION);
+    armed(&ks, 0);
+    step(&ks, MW_KS_EV_IP_CHANGED, 2020);
+    MW_CHECK(step(&ks, MW_KS_EV_PANIC, 2021).to ==
+             MW_KS_BLOCKED_NO_CONNECTION);
+    armed(&ks, 0);
+    step(&ks, MW_KS_EV_CONNECTION_LOST, 2030);
+    MW_CHECK(!step(&ks, MW_KS_EV_PANIC, 2031).changed);
+    armed(&ks, 0);
+    MW_CHECK(mw_ks_pause(&ks, 30, 2040, &r) == MW_OK);
+    MW_CHECK(step(&ks, MW_KS_EV_PANIC, 2041).changed);
+    MW_CHECK(ks.state == MW_KS_BLOCKED_NO_CONNECTION);
+    MW_CHECK(mw_ks_pause_until(&ks) == 0 && ks.panic_latched);
 
     return mw_test_failures ? 1 : 0;
 }

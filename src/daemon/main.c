@@ -108,6 +108,7 @@ struct daemon {
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
+    int64_t ks_retry_at;      /* retry failed pause-expiry firewall sync */
     int64_t check_interval_ms; /* fallback poll when no netlink event */
 };
 
@@ -264,6 +265,33 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
             return;
         }
         used += (size_t)n;
+        {
+            unsigned long long until = mw_ks_pause_until(&d->ksctl.ks);
+
+            if (until != 0) {
+                unsigned long long now =
+                    (unsigned long long)(mono_ms() / 1000);
+                unsigned long long remaining = until > now ? until - now : 0;
+
+                n = snprintf(buf + used, sizeof buf - used,
+                             ",\"pause_seconds\":%llu", remaining);
+                if (n < 0 || (size_t)n >= sizeof buf - used) {
+                    log_line(d, MW_LOG_ERROR,
+                             "ipc: status reply buffer too small");
+                    return;
+                }
+                used += (size_t)n;
+            }
+            if (mw_ks_panic_latched(&d->ksctl.ks)) {
+                n = snprintf(buf + used, sizeof buf - used, ",\"panic\":1");
+                if (n < 0 || (size_t)n >= sizeof buf - used) {
+                    log_line(d, MW_LOG_ERROR,
+                             "ipc: status reply buffer too small");
+                    return;
+                }
+                used += (size_t)n;
+            }
+        }
     }
 
     n = snprintf(buf + used, sizeof buf - used, "}");
@@ -272,6 +300,58 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         return;
     }
     (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
+}
+
+static void reply_ok(mw_ipc_conn *conn, uint64_t id)
+{
+    char buf[64];
+    int n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":1}",
+                     (unsigned long long)id);
+
+    if (n > 0 && (size_t)n < sizeof buf)
+        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
+                              const mw_json_obj *req, const char *cmd,
+                              uint64_t id)
+{
+    mw_ks_result result;
+    unsigned long long now = (unsigned long long)(mono_ms() / 1000);
+    uint64_t seconds;
+    mw_err rc;
+
+    if (!d->ks_enabled) {
+        reply_error(d, conn, id, "kill switch is not enabled");
+        return;
+    }
+    if (strcmp(cmd, "pause") == 0) {
+        if (!mw_json_uint(req, "seconds", &seconds) || seconds == 0 ||
+            seconds > MW_KS_PAUSE_MAX) {
+            reply_error(d, conn, id, "pause seconds must be 1..86400");
+            return;
+        }
+        rc = mw_ksctl_pause(&d->ksctl, (unsigned)seconds, now, &result);
+        if (rc == MW_OK)
+            log_line(d, MW_LOG_WARN, "kill switch paused for %llu seconds",
+                     seconds);
+    } else if (strcmp(cmd, "resume") == 0) {
+        rc = mw_ksctl_resume(&d->ksctl, now, &result);
+        if (rc == MW_OK)
+            log_line(d, MW_LOG_WARN, "kill switch resume confirmed by user");
+    } else {
+        rc = mw_ksctl_panic(&d->ksctl, now, &result);
+        if (rc == MW_OK)
+            log_line(d, MW_LOG_WARN, "panic: kill switch forced to blocked");
+    }
+
+    if (rc != MW_OK) {
+        log_line(d, MW_LOG_WARN, "kill switch command %s failed: %s", cmd,
+                 mw_strerror(rc));
+        reply_error(d, conn, id, "kill switch action failed");
+        return;
+    }
+    reply_ok(conn, id);
 }
 
 /* Returns 1 when the connection must stay open (a subscriber). */
@@ -331,6 +411,11 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn)
         d->subs[i] = conn;
         log_line(d, MW_LOG_INFO, "ipc: subscriber pid %ld", peer);
         return 1;
+    }
+    if (strcmp(cmd, "pause") == 0 || strcmp(cmd, "resume") == 0 ||
+        strcmp(cmd, "panic") == 0) {
+        handle_ks_command(d, conn, &req, cmd, id);
+        return 0;
     }
 
     log_line(d, MW_LOG_WARN, "ipc: unknown command from pid %ld", peer);
@@ -433,6 +518,41 @@ static void check_ip(struct daemon *d, const char *reason)
                  d->state.tunnel ? "yes" : "no", reason);
         fetch_geo(d);
         broadcast(d);
+    }
+}
+
+static void expire_pause(struct daemon *d)
+{
+    mw_ks_result result;
+    int64_t now_ms = mono_ms();
+    unsigned long long now = (unsigned long long)(now_ms / 1000);
+    unsigned long long until;
+    int retrying;
+    mw_err rc;
+
+    if (!d->ks_enabled)
+        return;
+    until = mw_ks_pause_until(&d->ksctl.ks);
+    if (until == 0 || now < until)
+        return;
+    if (d->ks_retry_at > now_ms)
+        return;
+    retrying = d->ks_retry_at != 0;
+    rc = mw_ksctl_expire_pause(&d->ksctl, now, &result);
+    if (rc != MW_OK) {
+        if (!retrying)
+            log_line(d, MW_LOG_ERROR, "kill switch: pause expiry failed: %s",
+                     mw_strerror(rc));
+        d->ks_retry_at = now_ms + 1000;
+    } else {
+        d->ks_retry_at = 0;
+        if (retrying)
+            log_line(d, MW_LOG_INFO,
+                     "kill switch: pause expiry firewall retry succeeded");
+        if (result.changed)
+            log_line(d, result.to == MW_KS_ARMED_OK ? MW_LOG_INFO : MW_LOG_WARN,
+                     "kill switch: pause expired; state is %s",
+                     mw_ks_state_name(result.to));
     }
 }
 
@@ -898,6 +1018,24 @@ int main(int argc, char **argv)
                 timeout = (int)(d.next_check - now);
             }
         }
+        if (d.ks_enabled) {
+            unsigned long long until = mw_ks_pause_until(&d.ksctl.ks);
+            unsigned long long now = (unsigned long long)(mono_ms() / 1000);
+            int pause_timeout;
+
+            if (until == 0) {
+                pause_timeout = -1;
+            } else if (until <= now) {
+                pause_timeout = 0;
+            } else if (until - now > (unsigned long long)INT_MAX / 1000) {
+                pause_timeout = INT_MAX;
+            } else {
+                pause_timeout = (int)((until - now) * 1000);
+            }
+            if (pause_timeout >= 0 &&
+                (timeout < 0 || pause_timeout < timeout))
+                timeout = pause_timeout;
+        }
 
         rc = poll(fds, nfds, timeout);
         if (rc < 0) {
@@ -908,8 +1046,13 @@ int main(int argc, char **argv)
             break;
         }
         if (rc == 0) {
-            check_ip(&d, "periodic");
-            d.next_check = mono_ms() + d.check_interval_ms;
+            int64_t now = mono_ms();
+
+            expire_pause(&d);
+            if (d.endpoint_count > 0 && d.next_check <= now) {
+                check_ip(&d, "periodic");
+                d.next_check = mono_ms() + d.check_interval_ms;
+            }
             continue;
         }
 

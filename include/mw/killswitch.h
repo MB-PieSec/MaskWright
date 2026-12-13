@@ -16,6 +16,7 @@
  *   any armed/blocked state --pause()--> PAUSED_BY_USER
  *   PAUSED_BY_USER --PAUSE_EXPIRED--> state before the pause, or a blocked
  *                                     state if the IP changed meanwhile
+ *   any state     --PANIC-->          BLOCKED_NO_CONNECTION until user resume
  *
  * CONNECTION_OK means the expected IP is reachable again, not merely that some
  * connection exists. The caller decides that by comparing the observed IP.
@@ -37,7 +38,8 @@ typedef enum mw_ks_event {
     MW_KS_EV_CONNECTION_LOST, /* no public IP could be determined */
     MW_KS_EV_CONNECTION_OK,   /* the expected IP is reachable again */
     MW_KS_EV_USER_RESUME,     /* explicit user confirmation */
-    MW_KS_EV_PAUSE_EXPIRED
+    MW_KS_EV_PAUSE_EXPIRED,
+    MW_KS_EV_PANIC             /* force block until explicit user resume */
 } mw_ks_event;
 
 typedef struct mw_ks_result {
@@ -54,6 +56,7 @@ typedef struct mw_ks {
     unsigned long long paused_until;
     mw_ks_state paused_from;
     int dirty_while_paused;
+    int panic_latched;
     mw_ks_state dirty_state;
 } mw_ks;
 
@@ -74,5 +77,7 @@ const char *mw_ks_state_name(mw_ks_state state);
 
 /* 0 when not paused. */
 unsigned long long mw_ks_pause_until(const mw_ks *ks);
+/* True after panic until explicit resume; false for NULL. */
+int mw_ks_panic_latched(const mw_ks *ks);
 
 #endif /* MW_KILLSWITCH_H */

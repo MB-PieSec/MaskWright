@@ -40,6 +40,7 @@ int main(void)
     mw_fw_backend *fw2 = NULL;
     mw_fw_backend *fw3 = NULL;
     mw_fw_backend *fw4 = NULL;
+    mw_fw_backend *fw5 = NULL;
     mw_nft_config bad_cfg;
 
     /* Argument contract. */
@@ -147,6 +148,36 @@ int main(void)
     MW_CHECK(r.to == MW_KS_BLOCKED_IP_CHANGED && mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(fw_armed(fw4) == 1);
 
+    /* Timed pause, explicit resume, and panic keep the mock firewall in step. */
+    MW_CHECK(mw_fw_open("mock", &fw5) == MW_OK);
+    MW_CHECK(mw_ksctl_init(&ctl, fw5, &cfg, &expected, 5) == MW_OK);
+    MW_CHECK(mw_ksctl_pause(&ctl, 30, 600, &r) == MW_ERR_INVALID);
+    MW_CHECK(mw_ksctl_observe(&ctl, &expected, 601, &r) == MW_OK);
+    MW_CHECK(mw_ksctl_pause(&ctl, 30, 602, &r) == MW_OK);
+    MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_PAUSED_BY_USER);
+    MW_CHECK(fw_armed(fw5) == 0);
+    MW_CHECK(mw_ksctl_expire_pause(&ctl, 631, &r) == MW_OK && !r.changed);
+    MW_CHECK(mw_ksctl_expire_pause(&ctl, 632, &r) == MW_OK && r.changed);
+    MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
+    MW_CHECK(fw_armed(fw5) == 0);
+    MW_CHECK(mw_ksctl_panic(&ctl, 640, &r) == MW_OK);
+    MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_NO_CONNECTION);
+    MW_CHECK(fw_armed(fw5) == 1);
+    MW_CHECK(mw_ksctl_observe(&ctl, &expected, 641, &r) == MW_OK);
+    MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_NO_CONNECTION);
+    MW_CHECK(mw_ksctl_resume(&ctl, 642, &r) == MW_OK);
+    MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
+    MW_CHECK(fw_armed(fw5) == 0);
+    MW_CHECK(mw_ksctl_observe(&ctl, &other, 643, &r) == MW_OK);
+    MW_CHECK(mw_ksctl_pause(&ctl, 10, 644, &r) == MW_OK);
+    MW_CHECK(fw_armed(fw5) == 0);
+    MW_CHECK(mw_ksctl_expire_pause(&ctl, 654, &r) == MW_OK && r.changed);
+    MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+    MW_CHECK(fw_armed(fw5) == 1);
+    MW_CHECK(mw_ksctl_panic(&ctl, 655, &r) == MW_OK);
+    MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_NO_CONNECTION);
+
+    mw_fw_close(fw5);
     mw_fw_close(fw4);
     mw_fw_close(fw3);
     mw_fw_close(fw2);
