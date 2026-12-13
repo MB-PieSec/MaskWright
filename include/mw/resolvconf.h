@@ -11,8 +11,8 @@
  *
  * The original is written to "<path>.<slug>-backup" before the change, so a
  * crash is recoverable: the next start (or "ctl dns-restore") puts it back.
- * Only this one file is touched; systemd-resolved's per-link settings and
- * NetworkManager are untouched (M4.2b/M4.2c). */
+ * Only this one file is touched; systemd-resolved's per-link settings are
+ * handled by mw_resolved (M4.2b), NetworkManager's config by mw_nm (M4.2c). */
 
 #define MW_RC_DEFAULT_PATH "/etc/resolv.conf"
 /* shortcut: resolv.conf paths are capped at 512 bytes (PATH_MAX is 4096), which
@@ -46,6 +46,11 @@ mw_err mw_rc_capture(mw_resolvconf *rc, const char *path);
  * nameserver must be a literal address. Fails when a previous takeover is
  * active with no backup to restore. */
 mw_err mw_rc_point(mw_resolvconf *rc, const char *nameserver);
+
+/* Same backup, marker and crash-recovery rules as mw_rc_point, but with caller
+ * supplied content. Used for the NetworkManager drop-in (M4.2c), which is dead
+ * simple to recreate and needs exactly the same restore guarantees. */
+mw_err mw_rc_write(mw_resolvconf *rc, const char *content);
 
 /* Puts back the captured state and removes the backup. Safe to repeat. */
 mw_err mw_rc_restore(mw_resolvconf *rc);

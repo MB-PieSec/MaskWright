@@ -62,6 +62,7 @@ add_library(mw_common STATIC
     src/net/dns.c
     src/net/resolvconf.c
     src/net/resolved.c
+    src/net/nm.c
     src/net/ipmon.c
     src/net/geo.c
     src/net/geodb.c

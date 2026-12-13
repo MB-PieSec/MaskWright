@@ -73,6 +73,8 @@ B=${MW_BIN:?}
 H=${MW_HERE:?}
 D=$B/maskwright-daemon
 C=$B/maskwrightctl
+SLUG=${D##*/}
+SLUG=${SLUG%-daemon}
 PASS=0
 FAIL=0
 DPID=
@@ -169,12 +171,15 @@ expect_file() { # file, pattern
     return 1
 }
 # Takes over $2 while $3 is the listen spec, so the port-53 rule can be tested.
-start_takeover_daemon() { # expected IP, resolv.conf path, listen spec
+# Any extra arguments are passed through (e.g. --nm-conf for scenario I).
+start_takeover_daemon() { # expected IP, resolv.conf path, listen spec, [extra]
+    local ip=$1 rc=$2 lis=$3
+    shift 3
     rm -f "$W/d.sock"
     "$D" --socket "$W/d.sock" --log "$W/events.log" \
-        --kill-switch --expect-ip "$1" --pin 203.0.113.9:51820 \
-        --dns-listen "$3" --dns-upstream 10.9.0.2:53 \
-        --dns-takeover --resolvconf "$2" >>"$W/daemon.out" 2>&1 &
+        --kill-switch --expect-ip "$ip" --pin 203.0.113.9:51820 \
+        --dns-listen "$lis" --dns-upstream 10.9.0.2:53 \
+        --dns-takeover --resolvconf "$rc" "$@" >>"$W/daemon.out" 2>&1 &
     DPID=$!
 }
 
@@ -415,6 +420,46 @@ chk "both links are reverted on a clean stop" \
     "grep -qx 'revert veth0' '$W/resolved.calls' && grep -qx 'revert veth2' '$W/resolved.calls'"
 chk "the resolv.conf takeover was restored too" \
     "cmp -s '$W/rc3.conf' '$W/rc3.orig'"
+
+echo "== I: NetworkManager DNS suppression"
+# A fake nmcli records the reload; what is checked is our drop-in lifecycle, not
+# NetworkManager's behaviour (there is none in this namespace).
+cat > "$W/bin/nmcli" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$*" >> "${MW_NM_LOG:?}"
+if [ "${MW_NM_FAIL:-0}" = 1 ]; then exit 1; fi
+exit 0
+EOF
+chmod +x "$W/bin/nmcli"
+: > "$W/nm.calls"
+export MW_NM_LOG="$W/nm.calls"
+printf 'nameserver 192.0.2.53\n' > "$W/rc5.conf"
+cp "$W/rc5.conf" "$W/rc5.orig"
+printf '[main]\n# the user dropped this in\n' > "$W/nm.conf"
+cp "$W/nm.conf" "$W/nm.orig"
+start_takeover_daemon 198.51.100.7 "$W/rc5.conf" 127.0.0.1:53 \
+    --nm-conf "$W/nm.conf"
+chk "NetworkManager is told to stop managing DNS" \
+    "expect_file '$W/nm.calls' '^general reload$' && expect_file '$W/nm.conf' '^dns=none$'"
+chk "the drop-in carries the takeover marker" \
+    "grep -q 'DNS takeover active' '$W/nm.conf'"
+stop_daemon
+chk "the previous drop-in is restored on a clean stop" \
+    "cmp -s '$W/nm.conf' '$W/nm.orig'"
+chk "NetworkManager is reloaded after the restore" \
+    "[ \$(grep -c '^general reload$' '$W/nm.calls') -ge 2 ]"
+chk "resolv.conf was restored as well" \
+    "cmp -s '$W/rc5.conf' '$W/rc5.orig'"
+
+# A nmcli that cannot reach NetworkManager must not leave a drop-in behind.
+export MW_NM_FAIL=1
+rm -f "$W/nm2.conf"
+start_takeover_daemon 198.51.100.7 "$W/rc5.conf" 127.0.0.1:53 \
+    --nm-conf "$W/nm2.conf"
+chk "a refusing nmcli leaves no drop-in and no backup" \
+    "expect_log 'cannot make NetworkManager leave DNS alone' && [ ! -e '$W/nm2.conf' ] && [ ! -e '$W/nm2.conf.$SLUG-backup' ]"
+stop_daemon
+unset MW_NM_FAIL
 
 echo "RESULT pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

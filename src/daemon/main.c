@@ -20,6 +20,7 @@
 #include <mw/nft_rules.h>
 #include <mw/resolvconf.h>
 #include <mw/resolved.h>
+#include <mw/nm.h>
 #include <mw/version.h>
 #include <errno.h>
 #include <limits.h>
@@ -95,11 +96,13 @@ struct daemon {
     mw_dns *dns;
     int dns_failing; /* only the first failure in a row is logged */
     const char *resolvconf_path; /* --resolvconf, only with --dns-takeover */
+    const char *nm_conf_path;    /* --nm-conf, only with --dns-takeover */
     int dns_takeover;
     mw_resolvconf resolvconf;
     int takeover_active;
     mw_resolved *resolved;
     int resolved_warned;
+    mw_nm nm;
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -116,7 +119,7 @@ static void usage(void)
             "[--pin IP:PORT]... [--allow-lan] [--auto-resume SEC] "
             "[--fw-backend nft|mock] ...\n"
             "       %s-daemon --dns-listen ADDR:PORT --dns-upstream ADDR:PORT"
-            " [--dns-takeover [--resolvconf PATH]] ...\n"
+            " [--dns-takeover [--resolvconf PATH] [--nm-conf PATH]] ...\n"
             "  --endpoint may be repeated (max %d); no endpoint is contacted "
             "by default.\n"
             "  --interval is the fallback poll, %d-%d seconds (default %d); "
@@ -131,8 +134,10 @@ static void usage(void)
             "  --dns-takeover points %s at the forwarder and restores it when"
             " the\n  daemon stops; it needs one listen address on port 53"
             " (resolv.conf has\n  no port field). It also points"
-            " systemd-resolved at the forwarder when\n  resolvectl is usable."
-            " --resolvconf overrides the file, for containers and tests.\n"
+            " systemd-resolved at the forwarder when\n  resolvectl is usable,"
+            " and stops NetworkManager from changing DNS.\n"
+            "  --resolvconf and --nm-conf override those files, for containers"
+            " and tests.\n"
             "  The kill switch needs root with the nft backend; it holds "
             "traffic until the observed IP matches --expect-ip.\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
@@ -457,6 +462,37 @@ static void takeover_resolvconf(struct daemon *d, const char *ns)
              MW_PRODUCT_SLUG);
 }
 
+/* Stops NetworkManager from managing DNS, so it cannot put its own servers back
+ * under the takeover. Best effort and logged: a machine without NM keeps
+ * working through resolv.conf and resolved. */
+static void apply_nm(struct daemon *d, const char *path)
+{
+    mw_err rc;
+
+    if (strlen(path) >= sizeof d->nm.path) {
+        log_line(d, MW_LOG_ERROR, "nm: drop-in path is too long, skipped");
+        return;
+    }
+    (void)snprintf(d->nm.path, sizeof d->nm.path, "%s", path);
+    rc = mw_nm_apply(&d->nm);
+    if (rc == MW_ERR_NOTFOUND) {
+        log_line(d, MW_LOG_INFO,
+                 "nm: NetworkManager not running (or nmcli missing); its DNS"
+                 " settings are left alone");
+    } else if (rc != MW_OK) {
+        log_line(d, MW_LOG_WARN,
+                 "nm: cannot make NetworkManager leave DNS alone: %s",
+                 mw_strerror(rc));
+    } else {
+        if (d->nm.conf.recovered)
+            log_line(d, MW_LOG_WARN,
+                     "nm: removed a drop-in left behind by a previous run");
+        log_line(d, MW_LOG_INFO,
+                 "nm: NetworkManager no longer manages DNS while the takeover"
+                 " is active");
+    }
+}
+
 /* Points systemd-resolved's default-route links at the forwarder. Called at
  * startup and again after link/route events: at boot the default route usually
  * does not exist yet, and DHCP or NetworkManager re-applies its own DNS later. */
@@ -588,6 +624,8 @@ int main(int argc, char **argv)
             d.dns_takeover = 1;
         } else if (strcmp(argv[i], "--resolvconf") == 0 && i + 1 < argc) {
             d.resolvconf_path = argv[++i];
+        } else if (strcmp(argv[i], "--nm-conf") == 0 && i + 1 < argc) {
+            d.nm_conf_path = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 ||
                    strcmp(argv[i], "--help") == 0) {
             usage();
@@ -630,6 +668,11 @@ int main(int argc, char **argv)
     }
     if (d.resolvconf_path && !d.dns_takeover) {
         fprintf(stderr, "%s-daemon: --resolvconf needs --dns-takeover\n",
+                MW_PRODUCT_SLUG);
+        return EXIT_FAILURE;
+    }
+    if (d.nm_conf_path && !d.dns_takeover) {
+        fprintf(stderr, "%s-daemon: --nm-conf needs --dns-takeover\n",
                 MW_PRODUCT_SLUG);
         return EXIT_FAILURE;
     }
@@ -755,6 +798,13 @@ int main(int argc, char **argv)
                      "dns takeover skipped: listen on one address on port 53"
                      " (resolv.conf has no port field)");
         } else {
+            const char *nmp = d.nm_conf_path;
+            char nm_path[MW_RC_PATH_MAX];
+
+            if (!nmp && mw_nm_default_path(nm_path, sizeof nm_path) == MW_OK)
+                nmp = nm_path;
+            if (nmp)
+                apply_nm(&d, nmp);
             takeover_resolvconf(&d, ns);
             if (mw_resolved_open(ns, &d.resolved) == MW_OK)
                 apply_resolved(&d, "startup");
@@ -890,6 +940,24 @@ int main(int argc, char **argv)
     }
     if (d.netmon)
         mw_netmon_close(d.netmon);
+    /* Reverse of startup: links first, then NetworkManager (its reload may
+     * re-apply DNS), and the file last so a reload cannot overwrite it. */
+    if (d.resolved) {
+        if (mw_resolved_revert(d.resolved) != MW_OK)
+            log_line(&d, MW_LOG_WARN,
+                     "resolved: could not revert every interface; check"
+                     " 'resolvectl status'");
+        mw_resolved_close(d.resolved);
+    }
+    if (d.nm.active) {
+        if (mw_nm_restore(&d.nm) == MW_OK)
+            log_line(&d, MW_LOG_INFO,
+                     "nm: DNS management returned to NetworkManager");
+        else
+            log_line(&d, MW_LOG_WARN,
+                     "nm: could not restore NetworkManager's DNS settings");
+    }
+    mw_nm_free(&d.nm);
     if (d.takeover_active) {
         if (mw_rc_restore(&d.resolvconf) == MW_OK)
             log_line(&d, MW_LOG_INFO, "dns takeover: resolv.conf restored");
@@ -897,13 +965,6 @@ int main(int argc, char **argv)
             log_line(&d, MW_LOG_ERROR,
                      "dns: cannot restore resolv.conf; run '%sctl"
                      " dns-restore'", MW_PRODUCT_SLUG);
-    }
-    if (d.resolved) {
-        if (mw_resolved_revert(d.resolved) != MW_OK)
-            log_line(&d, MW_LOG_WARN,
-                     "resolved: could not revert every interface; check"
-                     " 'resolvectl status'");
-        mw_resolved_close(d.resolved);
     }
     mw_rc_free(&d.resolvconf);
     mw_dns_close(d.dns);

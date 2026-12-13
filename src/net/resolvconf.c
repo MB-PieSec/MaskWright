@@ -324,12 +324,30 @@ static mw_err write_marker(const char *path, const char *data, size_t len)
     return MW_OK;
 }
 
+/* The shared tail of every takeover: refuse if one is already in progress,
+ * save the original, then put the new bytes in place. */
+static mw_err write_owned(mw_resolvconf *rc, const char *data, size_t len)
+{
+    mw_err err;
+
+    if (access(rc->backup, F_OK) == 0)
+        return MW_ERR_INVALID; /* a takeover is already in progress */
+    if (is_ours(rc->path))
+        return MW_ERR_INVALID; /* ours, but the original is unrecoverable */
+
+    err = save_backup(rc);
+    if (err != MW_OK)
+        return err;
+    err = write_marker(rc->path, data, len);
+    if (err != MW_OK)
+        (void)unlink(rc->backup);
+    return err;
+}
+
 mw_err mw_rc_point(mw_resolvconf *rc, const char *nameserver)
 {
     char content[MW_RC_PATH_MAX + 256];
-    size_t len;
     int n;
-    mw_err err;
 
     if (!rc || !nameserver || rc->path[0] == '\0' || nameserver[0] == '\0')
         return MW_ERR_INVALID;
@@ -337,10 +355,6 @@ mw_err mw_rc_point(mw_resolvconf *rc, const char *nameserver)
      * rest of the string into other directives. Only hex, colon and dot. */
     if (strspn(nameserver, "0123456789abcdefABCDEF:.") != strlen(nameserver))
         return MW_ERR_INVALID;
-    if (access(rc->backup, F_OK) == 0)
-        return MW_ERR_INVALID; /* a takeover is already in progress */
-    if (is_ours(rc->path))
-        return MW_ERR_INVALID; /* ours, but the original is unrecoverable */
 
     n = snprintf(content, sizeof content,
                  "# " MW_PRODUCT_SLUG ": DNS takeover active; the original is"
@@ -348,15 +362,14 @@ mw_err mw_rc_point(mw_resolvconf *rc, const char *nameserver)
                  "nameserver %s\n", nameserver);
     if (n < 0 || (size_t)n >= sizeof content)
         return MW_ERR_RANGE;
-    len = (size_t)n;
+    return write_owned(rc, content, (size_t)n);
+}
 
-    err = save_backup(rc);
-    if (err != MW_OK)
-        return err;
-    err = write_marker(rc->path, content, len);
-    if (err != MW_OK)
-        (void)unlink(rc->backup);
-    return err;
+mw_err mw_rc_write(mw_resolvconf *rc, const char *content)
+{
+    if (!rc || !content || rc->path[0] == '\0')
+        return MW_ERR_INVALID;
+    return write_owned(rc, content, strlen(content));
 }
 
 mw_err mw_rc_restore(mw_resolvconf *rc)
