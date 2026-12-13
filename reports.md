@@ -1571,7 +1571,7 @@ them on exit and panic.
 ---
 
 ### M4.2a — resolv.conf takeover + restore
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `4ce34d2`
 
 **What I did**
 The daemon can now point `/etc/resolv.conf` at its own forwarder and put the
