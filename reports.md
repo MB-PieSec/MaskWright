@@ -2588,3 +2588,44 @@ Same Settings → Kill switch settings card; its switches now stay where you put
 M6.2: rule model + compiler + golden tests.
 
 Confirmed by owner: 2026-12-13 (chat: "let's first move on with the next step of the program. we could test all these later")
+
+---
+
+## Task M5.7: button to fill the shipped IP-check endpoints (UI) — awaiting your confirmation (2026-12-13 21:27 +0330)
+
+**What I did**
+Added a "Fill with suggested endpoints" button under the IP check endpoints on the Settings screen. It fills the endpoint rows with three shipped HTTPS services (api.ipify.org, ifconfig.me/ip, icanhazip.com) and shows a note telling you to press Apply. Nothing is contacted until you press Apply, and nothing is pre-filled by default, so the "no phone-home by default" rule still holds: the shipped list is a suggestion the user opts into with one click. The button only rewrites the form; saving goes through the existing Apply path unchanged.
+
+**Files changed**
+- `src/ui/main.c` — the outline button, the shipped endpoint table, and two new UI strings (all strings stay in the one table).
+- `docs/PROGRESS.md` — added the M5.7 row as awaiting-confirmation.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake --build build -j` — clean, no warnings.
+- `ctest --test-dir build --output-on-failure` — 28 tests: 27 passed, `integration_killswitch` skipped as designed.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+./build/maskwright-daemon --log /tmp/mw-m57.log --profiles /tmp/mw-m57-profiles.conf &
+./build/maskwright
+```
+Settings tab: press "Fill with suggested endpoints" and the three URLs appear in the rows; press Apply and the daemon log shows the endpoints. Clear them and Apply again to stop checking.
+
+**UI delivered**
+Settings → IP check endpoints → "Fill with suggested endpoints" button; the endpoints are still applied only by the existing Apply button.
+
+**Not tested / known gaps**
+- Not opened on a display: the button was verified by build and the existing headless tests only; layout is unverified.
+- No automated test for the fill logic: it is three string copies in the UI event loop with no daemon fixture available to test it headlessly.
+
+**Risks or decisions I made**
+- The three services are contacted only after the user presses Apply; each one learns the user's IP when used, which the existing hint already warns about.
+- The button overwrites whatever is in the endpoint rows (including your own server URL) without a confirmation. Say if you want it to append or ask instead.
+
+**Proposed next task**
+M6.2: rule model + compiler + golden tests.
+
+Confirmed by owner: 2026-12-13 (chat: "works fine. populates the endpoints. confirmed, commit and push")

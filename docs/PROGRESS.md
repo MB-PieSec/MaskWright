@@ -46,6 +46,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M5.9 | Settings persistence: config file loaded at startup and rewritten on save | pending |
 | M5.10 | UI: export the event log | pending |
 | M5.11 | Unsafe-moments timeline in the event log | pending |
+| M5.7 | UI: button to fill the shipped IP-check endpoints (owner-requested extra) | confirmed |
 | M6.1a | Profile data model + file storage + IPC (split from M6.1) | confirmed |
 | M6.1b | Profiles UI screen | confirmed |
 | M6.2 | Rule model + compiler + golden tests | pending |

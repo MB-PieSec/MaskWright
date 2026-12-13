@@ -58,6 +58,8 @@ typedef struct ui_strings {
     const char *settings_endpoints;
     const char *settings_endpoint_format;
     const char *settings_endpoints_hint;
+    const char *settings_endpoint_defaults;
+    const char *settings_endpoint_filled;
     const char *settings_save;
     const char *settings_saved;
     const char *settings_invalid;
@@ -147,6 +149,8 @@ static const ui_strings text = {
     "IP check endpoints",
     "Endpoint %d",
     "No endpoint is contacted unless you list an https:// URL here. Empty rows are ignored.",
+    "Fill with suggested endpoints",
+    "Suggested endpoints filled in. Apply to start using them.",
     "Apply",
     "Settings applied. They reset when the daemon restarts.",
     "Each endpoint must be an https:// URL without spaces or quotes.",
@@ -837,6 +841,22 @@ static void draw_settings(cui_ctx *ui, const char *socket_path,
                               .placeholder = i == 0 ? "https://" : NULL);
                 }
                 cui_secondary(ui, text.settings_endpoints_hint);
+                if (cui_button(ui, text.settings_endpoint_defaults,
+                               .variant = CUI_BUTTON_OUTLINE)) {
+                    static const char *const defaults[] = {
+                        "https://api.ipify.org", "https://ifconfig.me/ip",
+                        "https://icanhazip.com"};
+                    size_t j;
+
+                    for (j = 0; j < sizeof defaults / sizeof *defaults &&
+                                j < MW_ENDPOINT_MAX;
+                         j++)
+                        (void)snprintf(settings->endpoints[j],
+                                       sizeof settings->endpoints[j], "%s",
+                                       defaults[j]);
+                    settings->notice = text.settings_endpoint_filled;
+                    settings->notice_tone = CUI_TONE_INFO;
+                }
                 if (cui_button(ui, text.settings_save,
                                .variant = CUI_BUTTON_PRIMARY)) {
                     int rc = save_settings(socket_path, settings);
