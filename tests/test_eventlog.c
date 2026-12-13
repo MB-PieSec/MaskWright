@@ -82,6 +82,35 @@ int main(void)
     MW_CHECK(lines == 3);
     MW_CHECK(found_third);
 
+    /* Tail returns complete newest lines only. */
+    MW_CHECK(mw_eventlog_open(TEST_LOG, &log) == MW_OK);
+    {
+        static char tail[256];
+        static char full[256];
+        size_t used = 0;
+        size_t full_len;
+
+        MW_CHECK(mw_eventlog_tail(NULL, tail, sizeof tail, &used) ==
+                 MW_ERR_INVALID);
+        MW_CHECK(mw_eventlog_tail(log, NULL, sizeof tail, &used) ==
+                 MW_ERR_INVALID);
+        MW_CHECK(mw_eventlog_tail(log, tail, 0, &used) == MW_ERR_RANGE);
+
+        MW_CHECK(mw_eventlog_tail(log, full, sizeof full, &full_len) == MW_OK);
+        MW_CHECK(full_len > 0 && full_len == strlen(full));
+        MW_CHECK(strstr(full, "hello world") != NULL);
+        MW_CHECK(strstr(full, "bad 7") != NULL);
+        MW_CHECK(strstr(full, "third") != NULL);
+
+        /* Start inside the oldest line: that partial line is dropped. */
+        MW_CHECK(mw_eventlog_tail(log, tail, full_len - 20, &used) == MW_OK);
+        MW_CHECK(used > 0 && tail[used - 1] == '\n');
+        MW_CHECK(strstr(tail, "hello world") == NULL);
+        MW_CHECK(strstr(tail, "bad 7") != NULL);
+        MW_CHECK(strstr(tail, "third") != NULL);
+    }
+    mw_eventlog_close(log);
+
     unlink(TEST_LOG);
     return mw_test_failures ? 1 : 0;
 }

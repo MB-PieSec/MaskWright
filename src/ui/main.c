@@ -4,7 +4,10 @@
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+
+#define MW_UI_MAX_EVENT_LINES 24
 
 typedef struct ui_strings {
     const char *dashboard;
@@ -37,6 +40,11 @@ typedef struct ui_strings {
     const char *panic_alert;
     const char *panic_description;
     const char *resume_notice;
+    const char *event_log;
+    const char *event_log_description;
+    const char *refresh;
+    const char *no_events;
+    const char *events_unavailable;
 } ui_strings;
 
 static const ui_strings text = {
@@ -69,7 +77,12 @@ static const ui_strings text = {
     "The daemon rejected that action. Check its current status.",
     "Panic active — traffic is blocked.",
     "Panic is latched until you explicitly resume protection.",
-    "Resume request accepted."
+    "Resume request accepted.",
+    "Event log",
+    "Newest daemon events from the local append-only log.",
+    "Refresh",
+    "No event entries available.",
+    "Could not read the event log from the daemon."
 };
 
 static int read_status(const char *socket_path, mw_json_obj *status)
@@ -105,6 +118,40 @@ static int read_status(const char *socket_path, mw_json_obj *status)
     return 1;
 }
 
+static int read_events(const char *socket_path, char *events, size_t capacity)
+{
+    static const char request[] = "{\"id\":3,\"cmd\":\"events\"}";
+    const void *body = NULL;
+    size_t len = 0;
+    mw_ipc_conn *conn = NULL;
+    mw_json_obj parsed;
+    uint64_t id, ok;
+    const char *text_value;
+    mw_err rc;
+
+    if (!events || capacity == 0)
+        return 0;
+    events[0] = '\0';
+    rc = mw_ipc_client_connect(socket_path, &conn);
+    if (rc != MW_OK)
+        return 0;
+    rc = mw_ipc_conn_send(conn, request, sizeof request - 1);
+    if (rc == MW_OK)
+        rc = mw_ipc_conn_recv(conn, &body, &len);
+    if (rc == MW_OK)
+        rc = mw_json_parse(body, len, &parsed);
+    mw_ipc_conn_close(conn);
+    if (rc != MW_OK || !mw_json_uint(&parsed, "id", &id) || id != 3 ||
+        !mw_json_uint(&parsed, "ok", &ok) || ok != 1)
+        return 0;
+    text_value = mw_json_str(&parsed, "events");
+    if (!text_value)
+        return 0;
+    if (snprintf(events, capacity, "%s", text_value) < 0)
+        return 0;
+    return 1;
+}
+
 static int send_control(const char *socket_path, const char *request)
 {
     const void *body = NULL;
@@ -129,7 +176,10 @@ static int send_control(const char *socket_path, const char *request)
 
 typedef struct dashboard_state {
     mw_json_obj status;
+    char events[MW_JSON_STR_MAX];
     int connected;
+    int events_ok;
+    int tab;
     bool pause_dialog;
     bool resume_dialog;
     int refresh_now;
@@ -279,6 +329,46 @@ static void draw_dashboard(cui_ctx *ui, const char *socket_path,
     }
 }
 
+static void draw_event_log(cui_ctx *ui, dashboard_state *dashboard)
+{
+    char lines[MW_JSON_STR_MAX];
+    char *line;
+    size_t count = 0;
+
+    (void)snprintf(lines, sizeof lines, "%s", dashboard->events);
+    line = lines;
+
+    cui_column(ui, .pad = 24, .gap = 12, .width = CUI_FILL) {
+        cui_heading(ui, text.event_log, 2);
+        cui_secondary(ui, text.event_log_description);
+        if (cui_button(ui, text.refresh, .variant = CUI_BUTTON_SECONDARY))
+            dashboard->refresh_now = 1;
+
+        if (!dashboard->events_ok) {
+            cui_alert(ui, text.events_unavailable, .tone = CUI_TONE_DANGER);
+        } else {
+            cui_scroll(ui, .id = "events", .height = CUI_PX(360),
+                       .width = CUI_FILL, .gap = 4, .fade_edges = true) {
+                while (line && *line && count < MW_UI_MAX_EVENT_LINES) {
+                    char *nl = strchr(line, '\n');
+
+                    if (nl)
+                        *nl = '\0';
+                    if (line[0]) {
+                        cui_secondary(ui, line);
+                        count++;
+                    }
+                    if (!nl)
+                        break;
+                    line = nl + 1;
+                }
+                if (count == 0)
+                    cui_secondary(ui, text.no_events);
+            }
+        }
+    }
+}
+
 int main(void)
 {
     cui_app *app;
@@ -299,10 +389,20 @@ int main(void)
 
         if (dashboard.refresh_now || now >= refresh_at) {
             dashboard.connected = read_status(socket_path, &dashboard.status);
+            dashboard.events_ok = read_events(socket_path, dashboard.events,
+                                              sizeof dashboard.events);
             dashboard.refresh_now = 0;
             refresh_at = now + 1.0;
         }
-        draw_dashboard(ui, socket_path, &dashboard);
+
+        static const char *tabs[] = { text.dashboard, text.event_log };
+
+        cui_tabs(ui, "main", tabs, 2, &dashboard.tab,
+                 .variant = CUI_TABS_PILL);
+        if (dashboard.tab == 0)
+            draw_dashboard(ui, socket_path, &dashboard);
+        else
+            draw_event_log(ui, &dashboard);
         cui_request_wakeup(ui, 1.0f);
     }
     cui_app_destroy(app);

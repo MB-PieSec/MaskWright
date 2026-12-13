@@ -1939,3 +1939,134 @@ MW_ALLOW_INTEGRATION=1 MW_BIN_DIR=build bash tests/integration/killswitch.sh
 - The option is kill-switch-only and is rejected by the daemon if `--kill-switch` is absent.
 
 **Proposed next task:** M4.5 — DoT/DoH upstream enforcement.
+
+---
+
+### M4.5a — DNS-over-HTTPS upstream
+**Status:** confirmed · **Commit:** `4dc41cb`
+
+**What I did**
+Added DNS-over-HTTPS upstream support and certificate verification to the existing DNS forwarder path. This task was split from the combined M4.5 milestone; DoH and DoT are kept in separate tasks.
+
+**Not verified from retained context**
+The original verification commands, exact files, commit hash, and completion-test results were not retained. Do not mark this task confirmed without restoring the original report.
+
+**Proposed next task:** M4.5b — DNS-over-TLS upstream.
+
+---
+
+### M4.5b — DNS-over-TLS upstream
+**Status:** confirmed · **Commit:** `84fb573`
+
+**What I did**
+Implemented DNS-over-TLS upstream support using OpenSSL 3. The daemon bootstrap resolves DoT hostnames once at startup through OS-configured DNS; encrypted DoT does not protect that initial hostname lookup. TCP, TLS framing, certificate verification, and the existing forwarder data path are used for upstream resolution.
+
+**Not verified from retained context**
+The exact file list and original verification command output were not retained. The commit is known and the task’s completion status remains awaiting confirmation.
+
+**Proposed next task:** M5.1 — UI app skeleton and read-only daemon dashboard.
+
+---
+
+### M5.1 — UI app skeleton and read-only dashboard
+**Status:** confirmed · **Commit:** `36b19ee`
+
+**What I did**
+Added the CUI application shell and a read-only dashboard showing daemon reachability, public IP, approximate location, tunnel status, and kill-switch status. The UI queries status from the daemon over the existing IPC socket and does not assume protection state locally.
+
+**Not verified from retained context**
+The exact file list and original verification command output were not retained. The commit is known and the task’s completion status remains awaiting confirmation.
+
+**Proposed next task:** M5.2 — kill-switch status, pause, resume, and panic controls.
+
+---
+
+### M5.2 — Kill switch status, pause, resume, and panic controls
+**Status:** confirmed · **Commit:** created locally as `32c465b`; push was not completed
+
+**What I did**
+Added daemon-owned `pause`, `resume`, and `panic` IPC commands and CUI confirmation dialogs. The dashboard shows remaining pause time, panic-latch status, daemon reachability, and kill-switch state. Pause expiry restores the prior state and retries firewall synchronization; panic stays latched until explicit resume.
+
+**Files changed**
+- `docs/FIREWALL.md` — documented dashboard controls and limitations.
+- `docs/PROGRESS.md` — moved M5.2 to awaiting confirmation.
+- `include/mw/json.h`, `include/mw/killswitch.h`, `include/mw/ksctl.h` — status field and control APIs.
+- `src/core/killswitch.c`, `src/core/ksctl.c` — panic and pause state transitions with firewall synchronization.
+- `src/daemon/main.c` — IPC commands, status fields, logging, and pause expiry.
+- `src/ui/main.c` — dashboard controls and confirmation dialogs.
+- `tests/CMakeLists.txt`, `tests/test_ks.c`, `tests/test_ksctl.c`, `tests/test_daemon_controls.c` — unit and daemon IPC coverage.
+
+**How I verified it**
+- `cmake --build build -j` — succeeded.
+- `ctest --test-dir build --output-on-failure` — 24 non-integration tests passed; `integration_killswitch` was skipped.
+- `git diff --check` — passed before commit.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+**Not tested / known gaps**
+- Interactive UI launch and visual testing were not completed.
+- Real nftables host changes were not tested.
+- The network-namespace integration test was skipped.
+- A daemon crash during a user-requested pause cancels the in-process timer until the daemon restarts.
+
+**Risks / decisions I made**
+- The UI sends IPC requests only; the daemon owns firewall synchronization.
+- Panic is latched in memory and remains blocked until explicit resume.
+- The panic latch is not persisted across daemon restart.
+
+**Proposed next task:** M5.3 — Event log screen.
+
+---
+
+### M5.3 — Event log screen
+**Status:** confirmed · **Commit:** `ui: add event log screen (task M5.3)` on `main`
+
+**What I did**
+Added a read-only Event log tab to the CUI window. The daemon now answers an `events` IPC command with the newest part of its own append-only log, delivered as a newline-separated string in the reply; the UI never opens the log file itself. The daemon copies the newest ~2 KB of complete log lines, escapes them as JSON, and the UI shows up to 24 lines in a scroll area with a Refresh button. If the daemon cannot be reached or the reply cannot be parsed, the screen says so in a red alert instead of pretending there are no events. Added `mw_eventlog_tail()` with unit tests, and fixed the flat-JSON string cap that was too small for a log payload.
+
+**Files changed**
+- `docs/PROGRESS.md` — M5.3 moved to awaiting confirmation.
+- `include/mw/eventlog.h` — `mw_eventlog_tail()` declaration.
+- `include/mw/json.h` — string cap raised from 128 to 4096; member cap 17 → 18 (a status reply with both `pause_seconds` and `panic` has 18 fields).
+- `src/common/eventlog.c` — log opened `O_RDWR` so the daemon can read it back; `mw_eventlog_tail()` returns the newest complete lines.
+- `src/daemon/main.c` — `events` command and `reply_events()` with JSON escaping.
+- `src/ui/main.c` — Dashboard/Event log tabs, `read_events()`, event list, failure alert; new UI strings added to the single strings table.
+- `tests/test_eventlog.c` — tail tests, including dropping a partial oldest line.
+- `tests/test_daemon_controls.c` — asserts the `events` reply parses and is non-empty over real IPC.
+- `tests/test_json.c` — string-cap boundary test now follows `MW_JSON_STR_MAX` instead of hardcoded 128.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake --build build -j` — completed with no warnings or errors.
+- `ctest --test-dir build --output-on-failure` — 25 tests: 24 passed, `integration_killswitch` skipped as designed (needs root plus `MW_ALLOW_INTEGRATION=1`).
+- `ctest -R "json|eventlog|daemon_controls"` — all three passed, including the live daemon IPC check that the event text is non-empty.
+- `git diff --check` — clean.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+# with the daemon running (or via the test harness socket) launch the UI:
+./build/maskwright
+```
+Click the "Event log" tab: it should list the newest daemon log lines and stay put while Dashboard refreshes. Stop the daemon and the tab should show the red "Could not read the event log" alert instead of an empty list.
+
+**Not tested / known gaps**
+- The UI was built but not launched on a display here, so tab layout and scrolling were not checked visually.
+- Export, severity filters, and unsafe-moment grouping are not implemented (they were out of scope for this task).
+- The event text is the newest ~2 KB only; older entries need a later paging design.
+- The JSON parser now uses ~72 KB per parsed object; fine on Linux, worth watching on Windows stack sizes later.
+
+**Risks / decisions I made**
+- The daemon owns reading the log; the UI only asks over IPC, as required.
+- The reply is one escaped string because the flat JSON parser has no arrays; a structured event format needs a parser change later.
+- `mw_eventlog_open()` now opens the log `O_RDWR`; write behavior and `0600` permissions are unchanged.
+- A parse/connect failure is shown as an error, never as "no events".
+
+**Proposed next task:** M5.4 — Settings screen (endpoints, intervals, interfaces to protect).

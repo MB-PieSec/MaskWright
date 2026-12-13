@@ -11,9 +11,10 @@
  * allocated; the caller owns all buffers.
  *
  * On any error the contents of *out are unspecified. */
-#define MW_JSON_MAX_MEMBERS 17
+#define MW_JSON_MAX_MEMBERS 18
 #define MW_JSON_KEY_MAX     32
-#define MW_JSON_STR_MAX     128
+/* Large enough for the event log screen's newest-lines string. */
+#define MW_JSON_STR_MAX     4096
 
 typedef enum mw_json_type {
     MW_JSON_NUM = 0,

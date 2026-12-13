@@ -56,7 +56,7 @@ mw_err mw_eventlog_open(const char *path, mw_eventlog **out)
         return MW_ERR_INVALID;
     *out = NULL;
 
-    fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    fd = open(path, O_RDWR | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
     if (fd < 0)
         return MW_ERR_IO;
     /* The log may contain network history: keep it private even if the file
@@ -107,6 +107,47 @@ mw_err mw_eventlog_write(mw_eventlog *log, mw_log_level level,
     if (n < 0 || (size_t)n >= sizeof line)
         return MW_ERR_RANGE;
     return write_all(log->fd, line, (size_t)n);
+}
+
+mw_err mw_eventlog_tail(mw_eventlog *log, char *buf, size_t buf_size,
+                        size_t *used)
+{
+    off_t end;
+    size_t take;
+    ssize_t got;
+
+    if (!log || !buf || !used)
+        return MW_ERR_INVALID;
+    if (buf_size == 0)
+        return MW_ERR_RANGE;
+    *used = 0;
+    buf[0] = '\0';
+
+    end = lseek(log->fd, 0, SEEK_END);
+    if (end < 0)
+        return MW_ERR_IO;
+    take = (size_t)end > buf_size - 1 ? buf_size - 1 : (size_t)end;
+    if (take == 0)
+        return MW_OK;
+
+    got = pread(log->fd, buf, take, end - (off_t)take);
+    if (got < 0)
+        return MW_ERR_IO;
+    buf[(size_t)got] = '\0';
+    *used = (size_t)got;
+
+    /* Keep complete lines: discard a partial oldest line, but only when the
+     * buffer starts mid-file. */
+    if (take < (size_t)end && buf[0] != '\n') {
+        char *first = strchr(buf, '\n');
+        if (first) {
+            size_t remaining = (size_t)got - (size_t)(first - buf) - 1;
+            memmove(buf, first + 1, remaining);
+            buf[remaining] = '\0';
+            *used = remaining;
+        }
+    }
+    return MW_OK;
 }
 
 void mw_eventlog_close(mw_eventlog *log)

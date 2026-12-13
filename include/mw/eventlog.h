@@ -12,6 +12,9 @@ typedef struct mw_eventlog mw_eventlog;
 mw_err mw_eventlog_open(const char *path, mw_eventlog **out);
 mw_err mw_eventlog_write(mw_eventlog *log, mw_log_level level,
                          const char *fmt, ...) MW_PRINTF(3, 4);
+/* Copy the newest complete lines into a newline-separated buffer. */
+mw_err mw_eventlog_tail(mw_eventlog *log, char *buf, size_t buf_size,
+                        size_t *used);
 void mw_eventlog_close(mw_eventlog *log);
 
 #endif /* MW_EVENTLOG_H */

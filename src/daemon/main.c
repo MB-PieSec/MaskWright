@@ -207,6 +207,52 @@ static void reply_error(struct daemon *d, mw_ipc_conn *conn, uint64_t id,
         log_line(d, MW_LOG_ERROR, "ipc: error reply buffer too small");
 }
 
+static void reply_events(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    /* Every log byte can become two escaped bytes, so the tail is half the
+     * reply string limit. */
+    char tail[MW_JSON_STR_MAX / 2];
+    char escaped[MW_JSON_STR_MAX];
+    char buf[MW_JSON_STR_MAX + 64];
+    size_t used = 0;
+    size_t i, j = 0;
+    int n;
+
+    if (mw_eventlog_tail(d->events, tail, sizeof tail, &used) != MW_OK) {
+        reply_error(d, conn, id, "cannot read event log");
+        return;
+    }
+
+    for (i = 0; i < used; i++) {
+        unsigned char ch = (unsigned char)tail[i];
+        char plain[2] = { (char)ch, '\0' };
+        const char *seq = plain;
+
+        if (ch == '\n')
+            seq = "\\n";
+        else if (ch == '\\')
+            seq = "\\\\";
+        else if (ch == '"')
+            seq = "\\\"";
+        else if (ch < 0x20)
+            continue; /* other control characters would break the JSON body */
+        if (j + strlen(seq) >= sizeof escaped)
+            break;
+        memcpy(escaped + j, seq, strlen(seq));
+        j += strlen(seq);
+    }
+    escaped[j] = '\0';
+
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"events\":\"%s\"}",
+                 (unsigned long long)id, escaped);
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "event log reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
 static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char buf[1024];
@@ -389,6 +435,10 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn)
     }
     if (strcmp(cmd, "status") == 0) {
         reply_status(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "events") == 0) {
+        reply_events(d, conn, id);
         return 0;
     }
     if (strcmp(cmd, "subscribe") == 0) {

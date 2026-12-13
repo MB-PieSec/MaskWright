@@ -73,6 +73,31 @@ static int status(const char *socket_path, mw_json_obj *reply)
                      reply);
 }
 
+static int read_events_reply(const char *socket_path, mw_json_obj *reply)
+{
+    static const char request[] = "{\"id\":3,\"cmd\":\"events\"}";
+    mw_ipc_conn *conn = NULL;
+    const void *body = NULL;
+    size_t len = 0;
+    uint64_t id, ok;
+    mw_err rc;
+
+    rc = mw_ipc_client_connect(socket_path, &conn);
+    if (rc != MW_OK)
+        return 0;
+    rc = mw_ipc_conn_send(conn, request, sizeof request - 1);
+    if (rc == MW_OK)
+        rc = mw_ipc_conn_recv(conn, &body, &len);
+    if (rc == MW_OK)
+        rc = mw_json_parse(body, len, reply);
+    mw_ipc_conn_close(conn);
+    if (rc != MW_OK || !mw_json_uint(reply, "id", &id) || id != 3 ||
+        !mw_json_uint(reply, "ok", &ok) || ok != 1)
+        return 0;
+    return mw_json_str(reply, "events") != NULL &&
+           mw_json_str(reply, "events")[0] != '\0';
+}
+
 static const char *ks_state(const mw_json_obj *reply)
 {
     return mw_json_str(reply, "killswitch");
@@ -106,6 +131,7 @@ int main(void)
 
     MW_CHECK(status(socket_path, &reply) == 1);
     MW_CHECK_STR(ks_state(&reply), "init");
+    MW_CHECK(read_events_reply(socket_path, &reply) == 1);
     MW_CHECK(send_json(socket_path,
                        "{\"id\":2,\"cmd\":\"pause\",\"seconds\":1}",
                        2, &reply) == -1);

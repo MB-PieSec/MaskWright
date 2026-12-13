@@ -68,11 +68,12 @@ int main(void)
     MW_CHECK(mw_json_uint(&obj, "n", &n) && n == UINT64_MAX);
     MW_CHECK(parse("{\"n\":18446744073709551616}", &obj) == MW_ERR_RANGE);
 
-    /* Fixed-size limits: 31-char keys and 127-char values fit, 32/128 do not. */
+    /* Fixed-size limits: MW_JSON_KEY_MAX-1 and MW_JSON_STR_MAX-1 fit, one
+     * more does not. */
     {
-        char buf[512];
+        static char buf[MW_JSON_STR_MAX + MW_JSON_KEY_MAX + 16];
+        static char val[MW_JSON_STR_MAX];
         char key31[32];
-        char val[129];
         size_t pos;
 
         memset(key31, 'k', 31);
@@ -92,19 +93,19 @@ int main(void)
 
         memset(val, 'v', sizeof val);
         pos = (size_t)snprintf(buf, sizeof buf, "{\"s\":\"");
-        memcpy(buf + pos, val, 127);
-        pos += 127;
+        memcpy(buf + pos, val, MW_JSON_STR_MAX - 1);
+        pos += MW_JSON_STR_MAX - 1;
         memcpy(buf + pos, "\"}", 2);
         MW_CHECK(parse(buf, &obj) == MW_OK);
         {
             const char *s = mw_json_str(&obj, "s");
 
-            MW_CHECK(s != NULL && strlen(s) == 127);
+            MW_CHECK(s != NULL && strlen(s) == MW_JSON_STR_MAX - 1);
         }
 
         pos = (size_t)snprintf(buf, sizeof buf, "{\"s\":\"");
-        memcpy(buf + pos, val, 128);
-        pos += 128;
+        memcpy(buf + pos, val, MW_JSON_STR_MAX);
+        pos += MW_JSON_STR_MAX;
         memcpy(buf + pos, "\"}", 2);
         MW_CHECK(parse(buf, &obj) == MW_ERR_RANGE);
     }
