@@ -3,7 +3,8 @@
  * the blocked ruleset drops, so the daemon could never check its own IP again.
  * This speaks TCP to the system nameservers with the same mark the curl
  * callback sets. It is not a resolver for user traffic: no caching, no search
- * domains, no /etc/hosts. M4.1 replaces it with the real resolver. */
+ * domains, no /etc/hosts. User traffic goes to the forwarder in src/net/dns.c
+ * once the system resolver is pointed at it (M4.2). */
 
 #define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE /* SO_MARK and getrandom are behind __USE_MISC */

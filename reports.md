@@ -1470,3 +1470,100 @@ should not show `maskwright` afterwards.
 **Proposed next task:** M4.1 — the daemon's own local resolver/forwarder (plain
 DNS first), which replaces the marked query client and becomes the single place
 DNS policy is enforced.
+
+---
+
+### M4.1 — Local DNS forwarder (plain DNS first)
+**Status:** awaiting-confirmation · **Commit:** pending
+
+**What I did**
+The daemon can now run the local DNS forwarder the rest of the project assumes:
+`--dns-listen ADDR:PORT --dns-upstream ADDR:PORT` opens a UDP listener and
+forwards each query byte for byte to one literal upstream, replying from the
+listener so the client sees the address it asked. It is off unless both options
+are given; port 53 needs root, so a high port is the dev path. The upstream
+socket carries the kill-switch mark, which means forwarding keeps working while
+the firewall holds everything else, and clients reach the listener over
+loopback. Only standard queries with a question are forwarded: responses,
+other opcodes, short packets and anything over 4096 bytes are dropped, so it
+cannot be used as a reflector. Replies are accepted only from the upstream
+address and only with the client's own transaction ID, so a spoofed answer is
+discarded. Queries are never logged, because browsing hostnames must not reach
+the event log. The daemon's own endpoint lookups still use the marked client
+from M3.5: they must not depend on the forwarder being enabled.
+
+**Files changed**
+- `include/mw/dns.h`, `src/net/dns.c` — the forwarder, listener, upstream exchange
+- `tests/test_dns.c` — loopback test with a forked fake upstream
+- `src/daemon/main.c` — `--dns-listen`/`--dns-upstream`, poll wiring, one-line
+  warning per upstream outage, startup log
+- `src/net/dnsquery.c`, `include/mw/dnsquery.h` — comments corrected: the
+  forwarder does not replace the daemon's own lookup
+- `tests/integration/killswitch.sh` — scenario F: forwarding while blocked
+- `CMakeLists.txt`, `tests/CMakeLists.txt`
+- `docs/DNS.md` (new), `docs/THREAT_MODEL.md`, `docs/PROGRESS.md`
+
+**How I verified it**
+- `./scripts/ci.sh` → **20 tests: 19 pass, 1 skipped** (the integration test),
+  ASan/UBSan clean.
+- `./build/tests/test_dns` → passes: a real query forwarded to a forked fake
+  upstream comes back byte for byte; a reply with a corrupted transaction ID
+  is discarded (and the client gets nothing); a response datagram, a 3-byte
+  packet and an oversized one are not forwarded at all; bad specs are rejected.
+- On the host, with the mock backend and two local sockets: the daemon
+  forwarded a query, returned the answer, and dropped an injected response
+  (`RESULT ok=3 fail=0`).
+- `MW_ALLOW_INTEGRATION=1 bash tests/integration/killswitch.sh` → **24/24
+  PASS**, including the new scenario F: with the kill switch blocked, a plain
+  unmarked query to the listener is answered with the upstream's data, while
+  the same query sent directly to that upstream is still dropped.
+
+**How YOU can verify it**
+```
+cd ~/MaskWright
+./scripts/ci.sh
+./build/tests/test_dns
+# in one terminal: a fake upstream on 15354 (any small DNS server works)
+./build/maskwright-daemon --socket /tmp/mw-dns.sock --log /tmp/mw-dns.log \
+  --dns-listen 127.0.0.1:15353 --dns-upstream 127.0.0.1:15354
+# elsewhere: dig @127.0.0.1 -p 15353 example.com
+```
+Using a real resolver as `--dns-upstream` will contact it, which reveals your IP
+to it; that is the point of the setting, but it is your choice.
+
+**Not tested / known gaps**
+- UDP only. A client that retries over TCP (large answers, some resolvers)
+  fails until M4.3/M4.5.
+- No cache and no own recursion: every query is one round trip, and upstream
+  latency is yours.
+- Nothing points the system at the listener yet (M4.2), so this changes no
+  behaviour on a machine until the options are passed.
+- The forwarder is not policy-aware: it does not apply site rules, the mismatch
+  halt (M7.3), or the leak rules (M4.3). Anyone who can reach the listen
+  address can resolve anything upstream can.
+- No EDNS padding, no query-name minimisation, and no rate limiting. A local
+  process can flood it; there is no eviction or dropped-query counter in
+  `status` yet.
+- Only one upstream is supported; failover and per-profile resolvers are later.
+- Binding a non-loopback address makes an open resolver. Documented, not
+  prevented.
+- The integration test's scenario F uses the test's own DNS server, not a real
+  resolver, and does not test TCP.
+
+**Risks / decisions I made**
+- Off by default and both options required together; no silent system change.
+- Rejected hostnames for both specs, reusing the pin parser for the upstream, so
+  the forwarder can never need DNS to find its DNS server.
+- Dropping (not answering SERVFAIL for) invalid queries avoids reflection;
+  a legitimate client that sends something odd will time out instead.
+- Chose a fresh connected upstream socket per query over a persistent one: no
+  state, correct sender filtering, negligible cost at personal-use query rates.
+- The daemon logs only the first failure in a row, not every dropped query, so a
+  dead upstream cannot flood the event log.
+- The listener opens **before** the kill switch is set up. A typo in the DNS
+  options therefore exits before any blocking rule exists, instead of leaving a
+  machine offline with a daemon that refuses to start.
+
+**Proposed next task:** M4.2 — point systemd-resolved / NetworkManager /
+`/etc/resolv.conf` at the forwarder, remember the original settings, and restore
+them on exit and panic.

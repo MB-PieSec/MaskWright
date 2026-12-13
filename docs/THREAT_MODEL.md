@@ -43,6 +43,11 @@ public IP. It does not change the IP; it aligns everything around it.
 - DNS answers for the daemon's endpoint hostnames are untrusted. They are used
   only to pick an address; TLS still verifies the hostname, so a forged answer
   makes the check fail rather than trusting the wrong server.
+- The DNS forwarder (M4.1) answers whoever can reach its listen address and
+  forwards verbatim. It is off unless configured, the intended address is
+  loopback, and the daemon makes no policy decision there yet: anything that
+  can send a query to it can resolve anything that reachable upstream can
+  (M4.3).
 
 ## Update policy
 

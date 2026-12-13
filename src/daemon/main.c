@@ -5,6 +5,7 @@
 #define _GNU_SOURCE
 
 #include <mw/branding.h>
+#include <mw/dns.h>
 #include <mw/eventlog.h>
 #include <mw/fw.h>
 #include <mw/geo.h>
@@ -87,6 +88,10 @@ struct daemon {
     mw_ksctl ksctl;
     mw_nft_config nft_cfg;
     unsigned auto_resume;
+    const char *dns_listen;
+    const char *dns_upstream;
+    mw_dns *dns;
+    int dns_failing; /* only the first failure in a row is logged */
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -102,6 +107,8 @@ static void usage(void)
             "       %s-daemon --kill-switch --expect-ip IP "
             "[--pin IP:PORT]... [--allow-lan] [--auto-resume SEC] "
             "[--fw-backend nft|mock] ...\n"
+            "       %s-daemon --dns-listen ADDR:PORT --dns-upstream ADDR:PORT"
+            " ...\n"
             "  --endpoint may be repeated (max %d); no endpoint is contacted "
             "by default.\n"
             "  --interval is the fallback poll, %d-%d seconds (default %d); "
@@ -109,10 +116,15 @@ static void usage(void)
             "  --geo-url is an https:// URL containing {ip}; --geo-db is a "
             "MaxMind DB file.\n"
             "  Use one geo source at most; neither is on by default.\n"
+            "  --dns-listen opens the plain-DNS forwarder and --dns-upstream is "
+            "the\n  server it forwards to (both literal IP:PORT; v6 in "
+            "brackets). Port 53\n  needs root, so the forwarder is off unless "
+            "both are given.\n"
             "  The kill switch needs root with the nft backend; it holds "
             "traffic until the observed IP matches --expect-ip.\n",
-            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_MAX_ENDPOINTS,
-            MW_INTERVAL_MIN_S, MW_INTERVAL_MAX_S, MW_CHECK_INTERVAL_MS / 1000);
+            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
+            MW_MAX_ENDPOINTS, MW_INTERVAL_MIN_S, MW_INTERVAL_MAX_S,
+            MW_CHECK_INTERVAL_MS / 1000);
 }
 
 static int64_t mono_ms(void)
@@ -498,6 +510,10 @@ int main(int argc, char **argv)
             d.auto_resume = (unsigned)secs;
         } else if (strcmp(argv[i], "--fw-backend") == 0 && i + 1 < argc) {
             d.fw_backend = argv[++i];
+        } else if (strcmp(argv[i], "--dns-listen") == 0 && i + 1 < argc) {
+            d.dns_listen = argv[++i];
+        } else if (strcmp(argv[i], "--dns-upstream") == 0 && i + 1 < argc) {
+            d.dns_upstream = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 ||
                    strcmp(argv[i], "--help") == 0) {
             usage();
@@ -526,9 +542,25 @@ int main(int argc, char **argv)
                 MW_PRODUCT_SLUG);
         return EXIT_FAILURE;
     }
+    if ((d.dns_listen == NULL) != (d.dns_upstream == NULL)) {
+        fprintf(stderr,
+                "%s-daemon: --dns-listen and --dns-upstream go together\n",
+                MW_PRODUCT_SLUG);
+        return EXIT_FAILURE;
+    }
     if (d.geodb_path && mw_geodb_open(d.geodb_path, &d.geodb) != MW_OK) {
         fprintf(stderr, "%s-daemon: cannot open geo database %s\n",
                 MW_PRODUCT_SLUG, d.geodb_path);
+        return EXIT_FAILURE;
+    }
+    /* Before the kill switch, so a bad DNS option can never leave the machine
+     * blocked by a daemon that then refuses to start. */
+    if (d.dns_listen &&
+        mw_dns_open(d.dns_listen, d.dns_upstream, &d.dns) != MW_OK) {
+        fprintf(stderr,
+                "%s-daemon: cannot listen on %s or reach upstream %s\n",
+                MW_PRODUCT_SLUG, d.dns_listen, d.dns_upstream);
+        mw_geodb_close(d.geodb);
         return EXIT_FAILURE;
     }
 
@@ -622,6 +654,9 @@ int main(int argc, char **argv)
                  " auto-resume %us; blocked until the first check matches)",
                  d.fw_backend, expected.address, d.nft_cfg.pin_count,
                  d.nft_cfg.allow_lan ? "allowed" : "blocked", d.auto_resume);
+    if (d.dns)
+        log_line(&d, MW_LOG_INFO, "dns forwarder on %s -> %s",
+                 d.dns_listen, d.dns_upstream);
 
     /* The ruleset is in place (or deliberately off): let the boot continue. */
     notify_ready();
@@ -632,9 +667,10 @@ int main(int argc, char **argv)
     }
 
     for (;;) {
-        struct pollfd fds[3];
+        struct pollfd fds[4];
         nfds_t nfds = 0;
         int timeout = -1;
+        int dns_index = -1;
         int rc;
 
         fds[nfds].fd = signal_fd;
@@ -650,6 +686,14 @@ int main(int argc, char **argv)
         if (d.netmon) {
             netmon_index = (int)nfds;
             fds[nfds].fd = mw_netmon_fd(d.netmon);
+            fds[nfds].events = POLLIN;
+            fds[nfds].revents = 0;
+            nfds++;
+        }
+
+        if (d.dns) {
+            dns_index = (int)nfds;
+            fds[nfds].fd = mw_dns_fd(d.dns);
             fds[nfds].events = POLLIN;
             fds[nfds].revents = 0;
             nfds++;
@@ -717,6 +761,20 @@ int main(int argc, char **argv)
             else if (events != 0 && d.endpoint_count > 0)
                 d.next_check = mono_ms() + MW_EVENT_DELAY_MS;
         }
+
+        if (dns_index >= 0 && (fds[dns_index].revents & POLLIN)) {
+            /* One datagram per wake-up keeps a DNS flood from starving the
+             * rest of the loop; the socket stays readable, so poll returns. */
+            if (mw_dns_handle(d.dns) != MW_OK) {
+                if (!d.dns_failing)
+                    log_line(&d, MW_LOG_WARN,
+                             "dns: upstream %s did not answer",
+                             d.dns_upstream);
+                d.dns_failing = 1;
+            } else {
+                d.dns_failing = 0;
+            }
+        }
     }
 
     for (i = 0; i < MW_MAX_SUBS; i++) {
@@ -725,6 +783,7 @@ int main(int argc, char **argv)
     }
     if (d.netmon)
         mw_netmon_close(d.netmon);
+    mw_dns_close(d.dns);
     mw_ipc_server_close(d.server);
     mw_geodb_close(d.geodb);
     if (d.ks_enabled) {

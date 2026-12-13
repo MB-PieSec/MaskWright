@@ -1,0 +1,38 @@
+#ifndef MW_DNS_H
+#define MW_DNS_H
+
+#include <mw/err.h>
+
+/* The daemon's local DNS forwarder (M4.1): plain DNS over UDP, one literal
+ * upstream server. It is how user traffic is meant to reach a resolver once
+ * the daemon points the system at this listener (M4.2) and how DNS policy is
+ * enforced later (M4.3/M7.3). Queries are forwarded byte for byte, so EDNS,
+ * DNSSEC records and every record type keep working. Nothing is logged per
+ * query: browsing hostnames never reach the event log. */
+
+#define MW_DNS_MSG_MAX 4096 /* larger UDP replies are dropped, not truncated */
+
+typedef struct mw_dns mw_dns;
+
+/* Both specs are "ADDR:PORT" or "[ADDR]:PORT" literals; port 0 in the listen
+ * spec asks the kernel for a free port. Hostnames are rejected: a forwarder
+ * must not need DNS to find its upstream, or a kill switch block could never
+ * be resolved. */
+mw_err mw_dns_open(const char *listen_spec, const char *upstream_spec,
+                   mw_dns **out);
+
+/* The listening socket, for the daemon's poll loop. */
+int mw_dns_fd(const mw_dns *dns);
+
+/* The port actually bound (useful when the spec asked for 0). */
+unsigned mw_dns_port(const mw_dns *dns);
+
+/* Reads one pending datagram, forwards it, and sends the reply back to the
+ * sender. Blocks for at most ~2s per query, so it is safe to call from the
+ * poll loop. Invalid or oversized queries are dropped and count as success;
+ * MW_ERR_TIMEOUT/IO means the upstream did not answer. */
+mw_err mw_dns_handle(mw_dns *dns);
+
+void mw_dns_close(mw_dns *dns);
+
+#endif /* MW_DNS_H */

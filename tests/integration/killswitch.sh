@@ -148,12 +148,44 @@ if not ask(marked=True):
 sys.exit(0 if ask(marked=False) is None else 1)
 PY
 }
+
+# A plain unmarked client asks our forwarder over loopback; the forwarder's own
+# upstream socket is marked, so it must work while everything else is blocked.
+dns_forwarder_works() {
+    python3 - <<'PY'
+import socket, struct, sys
+name = b'\x03www\x04test\x00'
+q = (struct.pack('!HHHHHH', 0x4321, 0x0100, 1, 0, 0, 0) + name +
+     struct.pack('!HH', 1, 1))
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.settimeout(3)
+s.sendto(q, ('127.0.0.1', 15353))
+try:
+    ans, _ = s.recvfrom(512)
+except socket.timeout:
+    print('no answer from the forwarder')
+    sys.exit(1)
+# The test DNS server answers every A query with 10.9.0.2, and the ID must be
+# the client's own.
+sys.exit(0 if ans[:2] == b'\x43\x21' and ans[-4:] == b'\x0a\x09\x00\x02'
+         else 1)
+PY
+}
 start_daemon() { # expected IP
     rm -f "$W/d.sock"
     "$D" --socket "$W/d.sock" --log "$W/events.log" \
         --endpoint https://check.test:8443/ip --interval 1 \
         --kill-switch --expect-ip "$1" --pin 203.0.113.9:51820 \
         --auto-resume 30 >>"$W/daemon.out" 2>&1 &
+    DPID=$!
+}
+# No endpoint, so the daemon stays blocked in INIT and only the forwarder runs.
+start_dns_daemon() { # expected IP
+    rm -f "$W/d.sock"
+    "$D" --socket "$W/d.sock" --log "$W/events.log" \
+        --kill-switch --expect-ip "$1" --pin 203.0.113.9:51820 \
+        --dns-listen 127.0.0.1:15353 --dns-upstream 10.9.0.2:53 \
+        >>"$W/daemon.out" 2>&1 &
     DPID=$!
 }
 stop_daemon() {
@@ -277,6 +309,13 @@ else
     chk "rules cleared" "! fw_on"
     stop_daemon
 fi
+
+echo "== F: the local forwarder works while blocked"
+start_dns_daemon 198.51.100.7
+chk "blocks on startup" "expect_fw 100"
+chk "forwarder answers over loopback" dns_forwarder_works
+chk "the same query sent directly is still dropped" dns_dropped
+stop_daemon
 
 echo "RESULT pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

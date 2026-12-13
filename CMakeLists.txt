@@ -59,6 +59,7 @@ add_library(mw_common STATIC
     src/net/netmon_linux.c
     src/net/ipcheck.c
     src/net/dnsquery.c
+    src/net/dns.c
     src/net/ipmon.c
     src/net/geo.c
     src/net/geodb.c

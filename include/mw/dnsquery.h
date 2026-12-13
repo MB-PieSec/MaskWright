@@ -17,9 +17,10 @@ size_t mw_dns_answer_addrs(const unsigned char *pkt, size_t len,
 /* Resolves host through the system nameservers over TCP, with the sockets
  * marked MW_FW_MARK so the query still leaves while the kill switch blocks
  * everything else. Uses systemd-resolved's upstream list when it exists,
- * because its 127.0.0.53 stub forwards over unmarked sockets. The daemon's own
- * resolver (M4.1) will replace this. Returns MW_ERR_IO when nothing answers;
- * *count is then 0. */
+ * because its 127.0.0.53 stub forwards over unmarked sockets. This is only for
+ * the daemon's own endpoint lookups; user traffic goes to the forwarder in
+ * mw/dns.h once the system is pointed at it (M4.2). Returns MW_ERR_IO when
+ * nothing answers; *count is then 0. */
 mw_err mw_dns_query(const char *host, char addrs[][MW_DNS_ADDR_MAX],
                     size_t max, size_t *count);
 
