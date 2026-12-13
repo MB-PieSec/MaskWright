@@ -32,6 +32,11 @@ maskwright-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
 - The upstream socket carries the kill-switch mark (`MW_FW_MARK`), so forwarding
   keeps working while the firewall holds everything else. Clients talk to the
   listener over loopback, which is always allowed.
+- **M4.3 DNS leak rules:** when `--dns-takeover` is active, the kill-switch
+  ruleset explicitly drops direct UDP/TCP port 53 and UDP/TCP port 853.
+  The daemon's marked upstream sockets remain the only DNS/DoT path; loopback
+  clients reach the local forwarder. This is a v1 rule, not an arbitrary-DoH
+  hostname block (M4.5). `maskwrightctl fw dry-run --dns-takeover` prints it.
 - **Nothing is logged per query.** Browsing hostnames must never reach the event
   log; only the startup line, upstream failures, and the shutdown line appear.
 

@@ -31,6 +31,15 @@ int main(void)
         expect(out, mark);
     }
 
+    /* DNS takeover allows only the marked resolver path plus loopback; direct
+     * DNS and DoT are not allowed to bypass the local forwarder. */
+    cfg.dns_takeover = 1;
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_OK);
+    expect(out, "udp dport 53 drop");
+    expect(out, "tcp dport 53 drop");
+    expect(out, "udp dport 853 drop");
+    expect(out, "tcp dport 853 drop");
+
     /* Pinned endpoints are emitted canonically as tcp and udp. */
     cfg.pin_count = 2;
     snprintf(cfg.pins[0].addr, sizeof cfg.pins[0].addr, "%s", "203.0.113.9");

@@ -142,6 +142,13 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
         put(&o, line);
     }
 
+    if (cfg->dns_takeover) {
+        put(&o, "        udp dport 53 drop\n");
+        put(&o, "        tcp dport 53 drop\n");
+        put(&o, "        udp dport 853 drop\n");
+        put(&o, "        tcp dport 853 drop\n");
+    }
+
     for (i = 0; i < cfg->pin_count; i++) {
         mw_err rc = put_pin(&o, &cfg->pins[i]);
 

@@ -622,6 +622,7 @@ int main(int argc, char **argv)
             d.dns_upstream = argv[++i];
         } else if (strcmp(argv[i], "--dns-takeover") == 0) {
             d.dns_takeover = 1;
+            d.nft_cfg.dns_takeover = 1;
         } else if (strcmp(argv[i], "--resolvconf") == 0 && i + 1 < argc) {
             d.resolvconf_path = argv[++i];
         } else if (strcmp(argv[i], "--nm-conf") == 0 && i + 1 < argc) {

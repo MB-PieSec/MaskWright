@@ -349,6 +349,10 @@ start_dns_daemon 198.51.100.7
 chk "blocks on startup" "expect_fw 100"
 chk "forwarder answers over loopback" dns_forwarder_works
 chk "the same query sent directly is still dropped" dns_dropped
+chk "direct TCP DNS is dropped" \
+    "! timeout 2 bash -c 'exec 3<>/dev/tcp/10.9.0.2/53' >/dev/null 2>&1"
+chk "direct DoT TCP 853 is dropped" \
+    "! timeout 2 bash -c 'exec 3<>/dev/tcp/10.9.0.2/853' >/dev/null 2>&1"
 stop_daemon
 
 echo "== G: resolv.conf takeover on port 53"

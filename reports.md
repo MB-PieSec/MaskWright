@@ -1840,3 +1840,52 @@ MW_ALLOW_INTEGRATION=1 MW_BIN_DIR=build bash tests/integration/killswitch.sh
 - M4.2c is isolated as one commit and M4.3 is not started.
 
 **Proposed next task:** M4.3 — DNS leak firewall rules.
+
+---
+
+### M4.3 — DNS leak firewall rules
+**Status:** confirmed · **Commit:** pending
+
+**What I did**
+Added DNS/DoT leak rules to the blocked nftables ruleset. When DNS takeover is active, direct UDP/TCP port 53 and UDP/TCP port 853 are dropped. The existing `MW_FW_MARK` accept remains the explicit exception for the daemon's marked resolver/upstream sockets, while loopback remains allowed for clients of the local forwarder. Wired the flag through both the daemon and `maskwrightctl fw dry-run/apply`, and added golden and namespace integration checks.
+
+**Files changed**
+- `include/mw/nft_rules.h` — `dns_takeover` ruleset flag
+- `src/fw/nft_rules.c` — direct 53/853 drops
+- `src/daemon/main.c` — sets the flag from `--dns-takeover`
+- `src/cli/main.c` — accepts `--dns-takeover` for firewall dry-run/apply
+- `tests/test_nft_rules.c` — golden output assertions
+- `tests/integration/killswitch.sh` — direct TCP DNS/DoT checks
+- `docs/DNS.md`, `docs/PROGRESS.md`
+
+**How I verified it**
+- `cmake --build build -j` — success, including all changed targets.
+- `./build/tests/test_nft_rules` — pass.
+- `./build/maskwrightctl fw dry-run --dns-takeover` — rendered all four drops: UDP/TCP 53 and UDP/TCP 853.
+- `./scripts/ci.sh` — 23/23 pass; integration skipped by default.
+- `MW_ALLOW_INTEGRATION=1 MW_BIN_DIR=build bash tests/integration/killswitch.sh` — 44/44 pass.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+./build/tests/test_nft_rules
+./build/maskwrightctl fw dry-run --dns-takeover
+./scripts/ci.sh
+MW_ALLOW_INTEGRATION=1 MW_BIN_DIR=build bash tests/integration/killswitch.sh
+```
+
+**Not tested / known gaps**
+- No live host firewall changes were made.
+- UDP/853 is asserted in the golden ruleset; the namespace test proved direct TCP DNS/DoT and direct UDP 53 without relying on UDP "no response" ambiguity.
+- Arbitrary DoH to unknown HTTPS hosts remains out of scope for v1.
+- TCP DNS forwarding itself is not implemented (M4.5/forwarder scope).
+- Host nft cache check was denied by the environment.
+
+**Risks / decisions I made**
+- DoT (853) is blocked in both UDP and TCP when takeover is active.
+- Plain DNS (53) is dropped except for marked daemon traffic and loopback-local traffic.
+- The rules apply only to the blocked kill-switch ruleset; when no kill switch is active, DNS behavior is unchanged.
+- This task does not block arbitrary port-443 DoH, per AGENTS.md scope.
+
+**Proposed next task:** M4.4 — IPv6 block/allow-in-tunnel.
