@@ -1893,7 +1893,7 @@ MW_ALLOW_INTEGRATION=1 MW_BIN_DIR=build bash tests/integration/killswitch.sh
 ---
 
 ### M4.4 — IPv6 block / allow-in-tunnel
-**Status:** confirmed · **Commit:** pending
+**Status:** confirmed · **Commit:** `4855b5b`
 
 **What I did**
 Added IPv6 handling to the blocked kill-switch ruleset. IPv6 is explicitly dropped by default. `--allow-ipv6-tunnel` is now accepted by the daemon and `maskwrightctl fw`, and adds output-interface globs for common Linux tunnel names (`tun*`, `wg*`, `ppp*`, `tap*`, IPsec/VTI/GRE/SIT, and known VPN names). This covers newly-created adapters by name instead of interface index. It also keeps the explicit IPv6 drop after the tunnel exception, so unrecognized interfaces remain blocked.
