@@ -29,7 +29,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M3.6 | Integration test in a network namespace | confirmed |
 | M4.1 | Local resolver/forwarder (plain DNS first) | confirmed |
 | M4.2a | resolv.conf takeover + restore (symlink-aware, crash-recoverable) | confirmed |
-| M4.2b | systemd-resolved integration via resolvectl (revert + re-apply on link events) | awaiting-confirmation |
+| M4.2b | systemd-resolved integration via resolvectl (revert + re-apply on link events) | confirmed |
 | M4.2c | NetworkManager integration | pending |
 | M4.3 | DNS leak firewall rules | pending |
 | M4.4 | IPv6 block/allow-in-tunnel | pending |

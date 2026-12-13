@@ -1692,7 +1692,7 @@ but shells out to a tool whose output can change).
 ---
 
 ### M4.2b — systemd-resolved takeover via resolvectl
-**Status:** awaiting-confirmation · **Commit:** pending
+**Status:** confirmed · **Commit:** `6beddb4`
 
 **What I did**
 On hosts where programs resolve through systemd-resolved, editing
