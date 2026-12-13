@@ -68,6 +68,7 @@ add_library(mw_common STATIC
     src/net/geodb.c
     src/core/killswitch.c
     src/core/ksctl.c
+    src/core/profile.c
     src/fw/fw.c
     src/fw/fw_mock.c
     src/fw/fw_nft.c

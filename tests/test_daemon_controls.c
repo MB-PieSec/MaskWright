@@ -29,15 +29,17 @@ static void wait_ms(long ms)
         ;
 }
 
-static pid_t start_daemon(const char *socket_path, const char *log_path)
+static pid_t start_daemon(const char *socket_path, const char *log_path,
+                          const char *profiles_path)
 {
     pid_t pid = fork();
 
     if (pid != 0)
         return pid;
     execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
-          log_path, "--kill-switch", "--expect-ip", "198.51.100.7",
-          "--auto-resume", "30", "--fw-backend", "mock", (char *)NULL);
+          log_path, "--profiles", profiles_path, "--kill-switch",
+          "--expect-ip", "198.51.100.7", "--auto-resume", "30",
+          "--fw-backend", "mock", (char *)NULL);
     _exit(127);
 }
 
@@ -109,10 +111,31 @@ static int settings(const char *socket_path, mw_json_obj *reply)
                      reply);
 }
 
+static int profiles(const char *socket_path, mw_json_obj *reply)
+{
+    return send_json(socket_path, "{\"id\":5,\"cmd\":\"profiles\"}", 5,
+                     reply);
+}
+
+/* Reads a whole small file; returns its length or -1. */
+static long read_file(const char *path, char *buf, size_t cap)
+{
+    FILE *fp = fopen(path, "r");
+    size_t len;
+
+    if (!fp)
+        return -1;
+    len = fread(buf, 1, cap - 1, fp);
+    fclose(fp);
+    buf[len] = '\0';
+    return (long)len;
+}
+
 int main(void)
 {
     char dir[] = MW_TEST_TMP_DIR "/daemon-controls-XXXXXX";
-    char socket_path[256], log_path[256];
+    char socket_path[256], log_path[256], profiles_path[256];
+    char saved[1024];
     mw_json_obj reply;
     uint64_t remaining, panic;
     pid_t pid;
@@ -127,8 +150,11 @@ int main(void)
     n = snprintf(log_path, sizeof log_path, "%s/events.log", dir);
     if (n < 0 || (size_t)n >= sizeof log_path)
         return 1;
+    n = snprintf(profiles_path, sizeof profiles_path, "%s/profiles.conf", dir);
+    if (n < 0 || (size_t)n >= sizeof profiles_path)
+        return 1;
 
-    pid = start_daemon(socket_path, log_path);
+    pid = start_daemon(socket_path, log_path, profiles_path);
     MW_CHECK(pid > 0);
     if (pid <= 0)
         return 1;
@@ -179,6 +205,44 @@ int main(void)
                            4, &reply) == 1);
         MW_CHECK(settings(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "endpoint_count", &value) && value == 0);
+    }
+
+    {
+        uint64_t value;
+        const char *stored;
+        long len;
+
+        MW_CHECK(profiles(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 0);
+        MW_CHECK_STR(mw_json_str(&reply, "profiles"), "");
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":5,\"cmd\":\"set-profiles\",\"profiles\":"
+                           "\"home|203.0.113.7|DE|follow-ip||de_DE.UTF-8\\n"
+                           "work||US|custom|America/New_York|en_US.UTF-8\\n\"}",
+                           5, &reply) == 1);
+        MW_CHECK(profiles(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+        stored = mw_json_str(&reply, "profiles");
+        MW_CHECK(stored != NULL);
+        if (stored)
+            MW_CHECK_STR(stored,
+                         "home|203.0.113.7|DE|follow-ip||de_DE.UTF-8\n"
+                         "work||US|custom|America/New_York|en_US.UTF-8\n");
+
+        /* The set is written to the file the daemon was given. */
+        len = read_file(profiles_path, saved, sizeof saved);
+        MW_CHECK(len > 0);
+        if (len > 0)
+            MW_CHECK(strstr(saved, "work||US|custom|America/New_York") != NULL);
+
+        /* A rejected list changes nothing. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":5,\"cmd\":\"set-profiles\","
+                           "\"profiles\":\"broken\\n\"}",
+                           5, &reply) == -1);
+        MW_CHECK(profiles(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
     }
 
     MW_CHECK(send_json(socket_path,

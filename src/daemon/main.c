@@ -18,6 +18,7 @@
 #include <mw/log.h>
 #include <mw/netmon.h>
 #include <mw/nft_rules.h>
+#include <mw/profile.h>
 #include <mw/resolvconf.h>
 #include <mw/resolved.h>
 #include <mw/nm.h>
@@ -103,6 +104,8 @@ struct daemon {
     mw_resolved *resolved;
     int resolved_warned;
     mw_nm nm;
+    mw_profile_set profiles;
+    const char *profiles_path;
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -113,7 +116,7 @@ struct daemon {
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: %s-daemon [--socket PATH] [--log PATH] "
+            "usage: %s-daemon [--socket PATH] [--log PATH] [--profiles PATH] "
             "[--endpoint URL]... [--interval SECONDS] [--geo-url URL] "
             "[--geo-db PATH]\n"
             "       %s-daemon --kill-switch --expect-ip IP "
@@ -143,10 +146,12 @@ static void usage(void)
             "  --resolvconf and --nm-conf override those files, for containers"
             " and tests.\n"
             "  The kill switch needs root with the nft backend; it holds "
-            "traffic until the observed IP matches --expect-ip.\n",
+            "traffic until the observed IP matches --expect-ip.\n"
+            "  --profiles is the profile file (default /var/lib/%s/profiles"
+            ".conf);\n  the UI writes it over IPC.\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_ENDPOINT_MAX, MW_POLL_MIN_S, MW_POLL_MAX_S,
-            MW_CHECK_INTERVAL_MS / 1000, MW_PRODUCT_SLUG);
+            MW_CHECK_INTERVAL_MS / 1000, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
 }
 
 static int64_t mono_ms(void)
@@ -526,9 +531,65 @@ static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(conn, id);
 }
 
-/* Returns 1 when the connection must stay open (a subscriber). */
-static int handle_conn(struct daemon *d, mw_ipc_conn *conn)
+/* Reply text is the config file format with newlines escaped: profile fields
+ * are validated to contain no '|', '"' or '\', so nothing else needs escaping
+ * and 16 lines stay under the size clients can parse. */
+static void reply_profiles(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
+    char text[MW_PROFILE_TEXT_MAX];
+    char escaped[MW_PROFILE_TEXT_MAX * 2];
+    char buf[MW_PROFILE_TEXT_MAX * 2 + 64];
+    size_t used = 0;
+    int n;
+
+    if (mw_profiles_format(&d->profiles, text, sizeof text, &used) != MW_OK) {
+        reply_error(d, conn, id, "cannot format profiles");
+        return;
+    }
+    json_escape(escaped, sizeof escaped, text, used);
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"count\":%zu,\"profiles\":\"%s\"}",
+                 (unsigned long long)id, d->profiles.count, escaped);
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "profiles reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+/* Replaces the whole set. The text is validated and saved before the daemon
+ * state changes, so a rejected or unsavable list leaves the old one in place. */
+static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
+                            const mw_json_obj *req, uint64_t id)
+{
+    const char *text = mw_json_str(req, "profiles");
+    mw_profile_set set;
+    mw_err rc;
+
+    if (!text) {
+        reply_error(d, conn, id, "missing profiles");
+        return;
+    }
+    rc = mw_profiles_parse(&set, text, strlen(text));
+    if (rc != MW_OK) {
+        reply_error(d, conn, id, "bad profile list");
+        return;
+    }
+    rc = mw_profiles_save(d->profiles_path, &set);
+    if (rc != MW_OK) {
+        log_line(d, MW_LOG_ERROR, "cannot save profiles to %s: %s",
+                 d->profiles_path, mw_strerror(rc));
+        reply_error(d, conn, id, "cannot save profiles");
+        return;
+    }
+    d->profiles = set;
+    log_line(d, MW_LOG_INFO, "profiles changed over ipc: %zu profile(s)",
+             set.count);
+    reply_ok(conn, id);
+}
+
+/* Returns 1 when the connection must stay open (a subscriber). */
+static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     const void *body = NULL;
     size_t len = 0;
     mw_json_obj req;
@@ -573,6 +634,14 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn)
     }
     if (strcmp(cmd, "set-settings") == 0) {
         handle_settings(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "profiles") == 0) {
+        reply_profiles(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "set-profiles") == 0) {
+        handle_profiles(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "subscribe") == 0) {
@@ -835,13 +904,16 @@ int main(int argc, char **argv)
     int expected_set = 0;
     char default_socket[128];
     char default_log[128];
+    char default_profiles[128];
     const char *socket_path = NULL;
     const char *log_path = NULL;
+    const char *profiles_path = NULL;
     sigset_t stop_set;
     int signal_fd;
     int exit_code = EXIT_SUCCESS;
     int netmon_index = -1;
     int i;
+    mw_err rc;
 
     memset(&d, 0, sizeof d);
     d.check_interval_ms = MW_CHECK_INTERVAL_MS;
@@ -852,6 +924,8 @@ int main(int argc, char **argv)
             socket_path = argv[++i];
         } else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc) {
             log_path = argv[++i];
+        } else if (strcmp(argv[i], "--profiles") == 0 && i + 1 < argc) {
+            profiles_path = argv[++i];
         } else if (strcmp(argv[i], "--endpoint") == 0 && i + 1 < argc) {
             const char *url = argv[++i];
 
@@ -1090,6 +1164,27 @@ int main(int argc, char **argv)
         mw_fw_close(d.fw);
         mw_geodb_close(d.geodb);
         return EXIT_FAILURE;
+    }
+
+    if (!profiles_path) {
+        if (snprintf(default_profiles, sizeof default_profiles,
+                     "/var/lib/%s/profiles.conf", MW_PRODUCT_SLUG) < 0) {
+            fprintf(stderr, "%s-daemon: profile path too long\n",
+                    MW_PRODUCT_SLUG);
+            mw_eventlog_close(d.events);
+            return EXIT_FAILURE;
+        }
+        profiles_path = default_profiles;
+    }
+    d.profiles_path = profiles_path;
+    /* A broken profile file must not keep the daemon (and the kill switch) from
+     * starting, but it is not silently ignored either. */
+    rc = mw_profiles_load(profiles_path, &d.profiles);
+    if (rc != MW_OK) {
+        d.profiles.count = 0;
+        log_line(&d, MW_LOG_ERROR,
+                 "cannot load profiles from %s: %s; starting with none",
+                 profiles_path, mw_strerror(rc));
     }
 
     sigemptyset(&stop_set);

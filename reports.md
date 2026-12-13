@@ -2123,3 +2123,63 @@ Open Settings, set an interval and one endpoint, press Apply; the confirmation s
 **Proposed next task**
 Persistence for these settings (a config file loaded at startup and rewritten on save), after you approve the path and format. Saving was deliberately left out of M5.4.
 
+
+---
+
+### M6.1a — Profile data model, file storage and IPC (split from M6.1)
+**Status:** confirmed · **Commit:** `core: add profile model, storage and ipc (task M6.1a)` on `main`
+
+**Scope agreed with the owner:** M6.1 is split; this half is the profile struct, its file, the IPC commands and tests. The Profiles screen is M6.1b. First-version fields are name, expected IP/region, timezone mode and locale; geolocation, fingerprint, resolver and firewall fields come with the tiers that use them.
+
+**What I did**
+Added a profile module: a profile is a name, an optional expected IP and country, a timezone mode (`follow-ip`, `system`, `custom` with an IANA id) and an optional locale. The set is stored as one plain line per profile (`name|expect_ip|country|tz_mode|tz|locale`), so the same bytes are the human-editable config file and the IPC string. Loading validates every field and rejects the whole file on a bad line. Saving is atomic (temp file with `O_EXCL`, fsync, rename) and mode `0600`. The daemon loads the file at startup, serves `profiles` (returns the text) and accepts `set-profiles` (validates, saves, then swaps in memory), with a new `--profiles PATH` option defaulting to `/var/lib/<slug>/profiles.conf`. Nothing enforces these values yet; that is M8/M9/M10.
+
+**Files changed**
+- `docs/PROGRESS.md` — M6.1 split into M6.1a (awaiting confirmation) and M6.1b (pending).
+- `include/mw/profile.h` (new) — format description, limits, `mw_profile`, `mw_profile_set`, parse/format/load/save.
+- `src/core/profile.c` (new) — line parser and field validation, canonical IP, atomic save, load.
+- `src/daemon/main.c` — `--profiles`, startup load, `profiles` / `set-profiles` IPC commands, usage text.
+- `CMakeLists.txt`, `tests/CMakeLists.txt` — new module and test target.
+- `tests/test_profile.c` (new) — parse/format round-trip, 14 rejection cases, file mode, atomic-save failures, size limit.
+- `tests/test_daemon_controls.c` — daemon now gets a temp `--profiles` file; IPC round-trip, file written, rejected list changes nothing.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake --build build -j` — succeeded with no warnings.
+- `ctest --test-dir build --output-on-failure` — 26 tests: 25 passed, `integration_killswitch` skipped as designed (needs root and `MW_ALLOW_INTEGRATION=1`).
+- Manual run: started the daemon with `--profiles /tmp/mw-prof/profiles.conf`, sent `set-profiles` over IPC, saw `{"id":5,"ok":1,"count":2,...}`; the file contained both lines with mode `600`; stopped and restarted the daemon and the same two profiles came back.
+- `git diff --check` — clean.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+# a quick manual round-trip, using a file you control:
+mkdir -p /tmp/mw-prof
+./build/maskwright-daemon --socket /tmp/mw-prof/d.sock \
+    --log /tmp/mw-prof/log --profiles /tmp/mw-prof/profiles.conf &
+# then, in another shell, ask for the list (framing: 6-byte header, see tests):
+#   {"id":5,"cmd":"profiles"}  ->  {"id":5,"ok":1,"count":0,"profiles":""}
+cat /tmp/mw-prof/profiles.conf     # after a set-profiles call
+kill %1
+```
+Or edit `/tmp/mw-prof/profiles.conf` by hand (`name|expect_ip|country|tz_mode|tz|locale` per line, `#` comments), restart the daemon and read the list back.
+
+**Not tested / known gaps**
+- The Profiles screen does not exist yet (M6.1b), and neither does a CLI command for profiles.
+- The default `/var/lib/<slug>/profiles.conf` was not exercised: this user cannot create that directory, so saves without `--profiles` fail with a clear logged error. Packaging (M13.2) should create the directory.
+- Profiles are stored but not applied to anything: timezone and locale enforcement arrive in M8/M9, browser fields in M10.
+- No test covers the default-path branch or a read-only profile file.
+- Field validation is ASCII-only: non-ASCII profile names would be rejected.
+
+**Risks / decisions I made**
+- One line per profile with `|` separators, no quoting: fields are validated printable ASCII without `|`, `"` or `\`, so neither the file nor the JSON reply needs escaping.
+- Duplicate profile names are refused, because rules will refer to profiles by name.
+- A broken profile file at startup logs an error and starts with no profiles instead of refusing to start; the kill switch must not be blocked by a typo in an optional file.
+- Expected IPs are canonicalized with the existing `mw_ip_parse`, so `2001:0db8::1` and `2001:db8::1` compare equal later.
+- `set-profiles` is replace-all: the UI will send the complete list, which also makes import/export and undo simple.
+
+**Proposed next task**
+M6.1b: a Profiles screen (list, add, edit, delete) over these two IPC commands, using the same reload-on-tab-entry approach as Settings so typing is not overwritten.
+

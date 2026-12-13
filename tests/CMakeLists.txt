@@ -110,6 +110,12 @@ add_executable(test_nm test_nm.c)
 target_link_libraries(test_nm PRIVATE mw_common mw_hardening)
 add_test(NAME nm COMMAND test_nm)
 
+add_executable(test_profile test_profile.c)
+target_link_libraries(test_profile PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_profile PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME profile COMMAND test_profile)
+
 # Integration tests change real firewall state, so they only run inside their
 # own network namespace and only with MW_ALLOW_INTEGRATION=1 (AGENTS.md §12).
 # Without the opt-in the script exits 77, which CTest reports as skipped.
