@@ -465,5 +465,19 @@ chk "a refusing nmcli leaves no drop-in and no backup" \
 stop_daemon
 unset MW_NM_FAIL
 
+echo "== J: IPv6 block and tunnel exception"
+# Default rules must contain an explicit IPv6 drop. In the opt-in mode the
+# output-interface name set accepts newly-created tunnels without index updates.
+printf '%s\n' "$("$C" fw dry-run)" > "$W/ipv6.default.txt"
+chk "IPv6 is dropped by default rules" \
+    "grep -q 'meta nfproto ipv6 drop' '$W/ipv6.default.txt'"
+printf '%s\n' "$("$C" fw dry-run --allow-ipv6-tunnel)" > "$W/ipv6.tunnel.txt"
+chk "IPv6 tunnel exception uses interface-name globs" \
+    "grep -q 'meta nfproto ipv6 oifname.*\"tun\*\".*\"wg\*\"' '$W/ipv6.tunnel.txt'"
+chk "IPv6 default drop remains after the tunnel exception" \
+    "grep -q 'meta nfproto ipv6 drop' '$W/ipv6.tunnel.txt'"
+
+unset MW_NM_FAIL
+
 echo "RESULT pass=$PASS fail=$FAIL"
 [ "$FAIL" -eq 0 ]

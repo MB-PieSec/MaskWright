@@ -600,6 +600,8 @@ int main(int argc, char **argv)
             d.nft_cfg.pin_count++;
         } else if (strcmp(argv[i], "--allow-lan") == 0) {
             d.nft_cfg.allow_lan = 1;
+        } else if (strcmp(argv[i], "--allow-ipv6-tunnel") == 0) {
+            d.nft_cfg.ipv6_allow_tunnel = 1;
         } else if (strcmp(argv[i], "--auto-resume") == 0 && i + 1 < argc) {
             char *end = NULL;
             long secs;
@@ -643,10 +645,12 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     if (!d.ks_enabled && (expected_set || d.nft_cfg.pin_count > 0 ||
-                          d.nft_cfg.allow_lan || d.auto_resume != 0)) {
+                          d.nft_cfg.allow_lan || d.nft_cfg.ipv6_allow_tunnel ||
+                          d.auto_resume != 0)) {
         fprintf(stderr,
-                "%s-daemon: --expect-ip, --pin, --allow-lan and"
-                " --auto-resume need --kill-switch\n", MW_PRODUCT_SLUG);
+                "%s-daemon: --expect-ip, --pin, --allow-lan,"
+                " --allow-ipv6-tunnel and --auto-resume need --kill-switch\n",
+                MW_PRODUCT_SLUG);
         return EXIT_FAILURE;
     }
 

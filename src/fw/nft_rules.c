@@ -149,6 +149,14 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
         put(&o, "        tcp dport 853 drop\n");
     }
 
+    if (cfg->ipv6_allow_tunnel)
+        put(&o, "        meta nfproto ipv6 oifname { \"tun*\", \"wg*\","
+                " \"ppp*\", \"tap*\", \"ipsec*\", \"vti*\", \"gre*\","
+                " \"sit*\", \"nordlynx*\", \"tailscale*\", \"utun*\","
+                " \"zt*\" } accept\n");
+
+    put(&o, "        meta nfproto ipv6 drop\n");
+
     for (i = 0; i < cfg->pin_count; i++) {
         mw_err rc = put_pin(&o, &cfg->pins[i]);
 

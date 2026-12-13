@@ -23,9 +23,10 @@ static void usage(void)
     fprintf(stderr,
             "usage: %sctl [--socket PATH] status\n"
             "       %sctl fw dry-run [--pin IP:PORT]... [--allow-lan]"
-            " [--dns-takeover]\n"
+            " [--dns-takeover] [--allow-ipv6-tunnel]\n"
             "       %sctl fw apply --dev-revert-after SEC"
-            " [--pin IP:PORT]... [--allow-lan] [--dns-takeover]\n"
+            " [--pin IP:PORT]... [--allow-lan] [--dns-takeover]"
+            " [--allow-ipv6-tunnel]\n"
             "       %sctl fw status\n"
             "       %sctl disarm\n"
             "       %sctl dns-restore [PATH]\n",
@@ -55,6 +56,8 @@ static int parse_fw_args(int argc, char **argv, mw_nft_config *cfg,
     for (i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--allow-lan") == 0) {
             cfg->allow_lan = 1;
+        } else if (strcmp(argv[i], "--allow-ipv6-tunnel") == 0) {
+            cfg->ipv6_allow_tunnel = 1;
         } else if (strcmp(argv[i], "--dns-takeover") == 0) {
             cfg->dns_takeover = 1;
         } else if (strcmp(argv[i], "--pin") == 0) {

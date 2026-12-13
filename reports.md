@@ -1889,3 +1889,53 @@ MW_ALLOW_INTEGRATION=1 MW_BIN_DIR=build bash tests/integration/killswitch.sh
 - This task does not block arbitrary port-443 DoH, per AGENTS.md scope.
 
 **Proposed next task:** M4.4 — IPv6 block/allow-in-tunnel.
+
+---
+
+### M4.4 — IPv6 block / allow-in-tunnel
+**Status:** confirmed · **Commit:** pending
+
+**What I did**
+Added IPv6 handling to the blocked kill-switch ruleset. IPv6 is explicitly dropped by default. `--allow-ipv6-tunnel` is now accepted by the daemon and `maskwrightctl fw`, and adds output-interface globs for common Linux tunnel names (`tun*`, `wg*`, `ppp*`, `tap*`, IPsec/VTI/GRE/SIT, and known VPN names). This covers newly-created adapters by name instead of interface index. It also keeps the explicit IPv6 drop after the tunnel exception, so unrecognized interfaces remain blocked.
+
+**Files changed**
+- `include/mw/nft_rules.h` — `ipv6_allow_tunnel` config flag
+- `src/fw/nft_rules.c` — tunnel-name accept + final IPv6 drop
+- `src/daemon/main.c` — `--allow-ipv6-tunnel` parsing and validation
+- `src/cli/main.c` — firewall dry-run/apply parsing and usage
+- `tests/test_nft_rules.c` — default-block and tunnel-exception golden assertions
+- `tests/integration/killswitch.sh` — scenario J rule-text checks
+- `docs/DNS.md`, `docs/PROGRESS.md`
+
+**How I verified it**
+- `cmake --build build -j` — success
+- `./build/tests/test_nft_rules` — pass
+- `./build/maskwrightctl fw dry-run --allow-ipv6-tunnel` — rendered tunnel-name accepts followed by `meta nfproto ipv6 drop`
+- `./scripts/ci.sh` — 23/23 pass
+- `MW_ALLOW_INTEGRATION=1 MW_BIN_DIR=build bash tests/integration/killswitch.sh` — 47/47 pass
+- Daemon without `--kill-switch` rejected `--allow-ipv6-tunnel` as intended
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+./build/tests/test_nft_rules
+./build/maskwrightctl fw dry-run
+./build/maskwrightctl fw dry-run --allow-ipv6-tunnel
+./scripts/ci.sh
+MW_ALLOW_INTEGRATION=1 MW_BIN_DIR=build bash tests/integration/killswitch.sh
+```
+
+**Not tested / known gaps**
+- No live host IPv6 packets or real VPN tunnel were tested.
+- The namespace test checks generated nft text, not packet behavior through a real `wg*`/`tun*` interface.
+- Only the documented name heuristics are recognized; arbitrary future tunnel names require configuration or a later task.
+- IPv6 LAN traffic is not an exception unless the tunnel option is also enabled, then only known tunnel names match before the final IPv6 drop.
+
+**Risks / decisions I made**
+- Default remains fail closed for IPv6.
+- Interface names were used instead of indexes, matching M3.4/M4.4's no-gap requirement.
+- The final `meta nfproto ipv6 drop` makes the exception explicit and easy to audit.
+- The option is kill-switch-only and is rejected by the daemon if `--kill-switch` is absent.
+
+**Proposed next task:** M4.5 — DoT/DoH upstream enforcement.

@@ -24,6 +24,7 @@ typedef struct mw_nft_pin {
 typedef struct mw_nft_config {
     int allow_lan;
     int dns_takeover; /* M4.3: blocked ruleset drops direct 53/853 */
+    int ipv6_allow_tunnel; /* M4.4: allow ip6 only via recognized tunnel names */
     size_t pin_count;
     mw_nft_pin pins[MW_NFT_MAX_PINS];
 } mw_nft_config;

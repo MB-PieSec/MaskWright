@@ -57,6 +57,19 @@ int main(void)
                 " accept");
     expect(out, "ip6 daddr { fc00::/7, fe80::/10 } accept");
 
+    /* IPv6 is blocked by default. An opt-in tunnel exception is name-based,
+     * so a newly-created VPN interface is covered without index updates. */
+    cfg.dns_takeover = 0;
+    cfg.ipv6_allow_tunnel = 0;
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_OK);
+    expect(out, "meta nfproto ipv6 drop");
+    MW_CHECK(strstr(out, "oifname { \"tun*\"") == NULL);
+
+    cfg.ipv6_allow_tunnel = 1;
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_OK);
+    expect(out, "meta nfproto ipv6 oifname { \"tun*\", \"wg*\"");
+    expect(out, "\"tailscale*\", \"utun*\", \"zt*\" } accept");
+
     /* Bad arguments. */
     MW_CHECK(mw_nft_ruleset(NULL, out, sizeof out) == MW_ERR_INVALID);
     MW_CHECK(mw_nft_ruleset(&cfg, NULL, 10) == MW_ERR_INVALID);
