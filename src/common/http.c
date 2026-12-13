@@ -199,9 +199,12 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     else if (cres != CURLE_OK)
         rc = MW_ERR_IO;
     else if (curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) !=
-                 CURLE_OK ||
-             status != 200L)
+                 CURLE_OK)
         rc = MW_ERR_IO;
+    else if (status != 200L)
+        /* The transport worked; the server answered something else. Distinct
+         * from MW_ERR_IO so callers can say "refused", not "network down". */
+        rc = MW_ERR_HTTP;
     else {
         *len = sink.len;
         rc = MW_OK;
@@ -301,8 +304,12 @@ mw_err mw_http_post(const char *url, const char *content_type,
     else if (cres != CURLE_OK)
         rc = MW_ERR_IO;
     else if (curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status) !=
-             CURLE_OK || status != 200L)
+             CURLE_OK)
         rc = MW_ERR_IO;
+    else if (status != 200L)
+        /* The transport worked; the server answered something else. Distinct
+         * from MW_ERR_IO so callers can say "refused", not "network down". */
+        rc = MW_ERR_HTTP;
     else {
         *len = sink.len;
         rc = MW_OK;

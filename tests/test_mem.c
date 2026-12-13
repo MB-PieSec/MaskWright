@@ -27,6 +27,7 @@ int main(void)
 
     MW_CHECK(mw_strerror(MW_OK) != NULL);
     MW_CHECK(mw_strerror(MW_ERR_NOMEM) != NULL);
+    MW_CHECK(mw_strerror(MW_ERR_HTTP) != NULL);
 
     return mw_test_failures ? 1 : 0;
 }

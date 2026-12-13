@@ -1,6 +1,7 @@
 #include <cui/cui.h>
 #include <cui/cui_app.h>
 #include <mw/branding.h>
+#include <mw/geo.h>
 #include <mw/ipcheck.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
@@ -119,6 +120,17 @@ typedef struct ui_strings {
     const char *dns_save;
     const char *dns_saved;
     const char *dns_invalid;
+    const char *geo_settings;
+    const char *geo_description;
+    const char *geo_unavailable;
+    const char *geo_mode_off;
+    const char *geo_mode_online;
+    const char *geo_mode_offline;
+    const char *geo_url;
+    const char *geo_path;
+    const char *geo_save;
+    const char *geo_saved;
+    const char *geo_invalid;
 } ui_strings;
 
 static const ui_strings text = {
@@ -224,7 +236,18 @@ static const ui_strings text = {
     "DoT",
     "Apply DNS settings",
     "DNS settings applied.",
-    "Check the listen address, the upstream, and that DoH is an https:// URL."
+    "Check the listen address, the upstream, and that DoH is an https:// URL.",
+    "Location source",
+    "Where the app learns the region, city and timezone for the current IP. Off contacts nothing; online calls your HTTPS template; the offline database is a GeoLite2 file you supply and is never bundled.",
+    "Could not read or change the location source.",
+    "Off",
+    "Online",
+    "Offline database",
+    "Online URL template (https://, with {ip})",
+    "Offline database path (GeoLite2-City .mmdb)",
+    "Apply location source",
+    "Location source applied.",
+    "Check the fields: the online URL must be https:// and contain {ip}, and the database path must exist."
 };
 
 /* Sends one request over a fresh connection and parses the reply. Returns 1
@@ -650,6 +673,62 @@ static int write_dns_settings(const char *socket_path,
     return send_control(socket_path, request, 7);
 }
 
+typedef struct geo_settings_state {
+    int ok;
+    int loaded;
+    int mode; /* 0 off, 1 online, 2 offline */
+    char url[MW_GEO_URL_MAX];
+    char path[MW_GEO_PATH_MAX];
+    cui_tone notice_tone;
+    const char *notice;
+} geo_settings_state;
+
+static int read_geo_settings(const char *socket_path, geo_settings_state *s,
+                             int load_form)
+{
+    static const char request[] = "{\"id\":8,\"cmd\":\"geo-settings\"}";
+    mw_json_obj parsed;
+    uint64_t mode;
+    const char *value;
+
+    if (!s)
+        return 0;
+    if (call_daemon(socket_path, request, 8, &parsed) != 1)
+        return 0;
+    if (!mw_json_uint(&parsed, "mode", &mode) || mode > 2)
+        return 0;
+    s->ok = 1;
+    if (!load_form)
+        return 1;
+    s->mode = (int)mode;
+    value = mw_json_str(&parsed, "url");
+    if (!value || snprintf(s->url, sizeof s->url, "%s", value) < 0)
+        return 0;
+    value = mw_json_str(&parsed, "path");
+    if (!value || snprintf(s->path, sizeof s->path, "%s", value) < 0)
+        return 0;
+    return 1;
+}
+
+static int write_geo_settings(const char *socket_path,
+                              const geo_settings_state *s)
+{
+    char request[1400];
+    int n;
+
+    /* The daemon validates too; this only keeps JSON metacharacters out. */
+    if (strchr(s->url, '"') || strchr(s->path, '"') ||
+        strchr(s->url, '\\') || strchr(s->path, '\\'))
+        return -1;
+    n = snprintf(request, sizeof request,
+                 "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":%d,"
+                 "\"url\":\"%s\",\"path\":\"%s\"}",
+                 s->mode, s->url, s->path);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    return send_control(socket_path, request, 8);
+}
+
 typedef struct profiles_state {
     mw_profile_set set;
     int ok;
@@ -713,6 +792,7 @@ typedef struct dashboard_state {
     settings_state settings;
     kill_switch_settings_state kill_switch;
     dns_settings_state dns;
+    geo_settings_state geo;
     profiles_state profiles;
     int connected;
     int events_ok;
@@ -909,7 +989,7 @@ static void draw_event_log(cui_ctx *ui, dashboard_state *dashboard)
 static void draw_settings(cui_ctx *ui, const char *socket_path,
                           settings_state *settings,
                           kill_switch_settings_state *kill_switch,
-                          dns_settings_state *dns)
+                          dns_settings_state *dns, geo_settings_state *geo)
 {
     char lines[MW_JSON_STR_MAX];
     char *line;
@@ -1186,6 +1266,45 @@ static void draw_settings(cui_ctx *ui, const char *socket_path,
                         cui_alert(ui, dns->notice, .tone = dns->notice_tone);
                 }
             }
+
+            cui_card(ui, .id = "geo-settings", .pad = 12, .gap = 8,
+                     .width = CUI_FILL) {
+                static const char *const modes[] = { "Off", "Online",
+                                                     "Offline" };
+                cui_heading(ui, text.geo_settings, 3);
+                cui_secondary(ui, text.geo_description);
+                if (!geo->ok) {
+                    cui_alert(ui, text.geo_unavailable, .tone = CUI_TONE_DANGER);
+                } else {
+                    int mode = geo->mode;
+
+                    (void)cui_segmented(ui, "geo-mode", modes, 3, &mode,
+                                        .full_width = true);
+                    geo->mode = mode;
+                    if (geo->mode == 1)
+                        cui_input(ui, "geo-url", geo->url, sizeof geo->url,
+                                  .label = text.geo_url,
+                                  .placeholder = "https://ipwho.is/{ip}");
+                    else if (geo->mode == 2)
+                        cui_input(ui, "geo-path", geo->path, sizeof geo->path,
+                                  .label = text.geo_path,
+                                  .placeholder = "/path/GeoLite2-City.mmdb");
+                    if (cui_button(ui, text.geo_save,
+                                   .variant = CUI_BUTTON_PRIMARY)) {
+                        int rc = write_geo_settings(socket_path, geo);
+
+                        geo->notice = rc == 1 ? text.geo_saved :
+                                      rc < 0 ? text.geo_invalid :
+                                               text.geo_unavailable;
+                        geo->notice_tone = rc == 1 ? CUI_TONE_INFO :
+                                                     CUI_TONE_DANGER;
+                        if (rc == 1)
+                            (void)read_geo_settings(socket_path, geo, 1);
+                    }
+                    if (geo->notice)
+                        cui_alert(ui, geo->notice, .tone = geo->notice_tone);
+                }
+            }
         }
     }
 }
@@ -1363,16 +1482,22 @@ int main(void)
                 dashboard.dns.ok =
                     read_dns_settings(socket_path, &dashboard.dns,
                                       !dashboard.dns.loaded);
+                dashboard.geo.ok =
+                    read_geo_settings(socket_path, &dashboard.geo,
+                                      !dashboard.geo.loaded);
                 if (dashboard.settings.ok)
                     dashboard.settings.loaded = 1;
                 if (dashboard.kill_switch.ok)
                     dashboard.kill_switch.loaded = 1;
                 if (dashboard.dns.ok)
                     dashboard.dns.loaded = 1;
+                if (dashboard.geo.ok)
+                    dashboard.geo.loaded = 1;
             } else {
                 dashboard.settings.loaded = 0; /* reload the form next visit */
                 dashboard.kill_switch.loaded = 0;
                 dashboard.dns.loaded = 0;
+                dashboard.geo.loaded = 0;
             }
             if (dashboard.tab == 3 && !dashboard.profiles.loaded) {
                 dashboard.profiles.ok =
@@ -1396,7 +1521,8 @@ int main(void)
             draw_event_log(ui, &dashboard);
         else if (dashboard.tab == 2)
             draw_settings(ui, socket_path, &dashboard.settings,
-                          &dashboard.kill_switch, &dashboard.dns);
+                          &dashboard.kill_switch, &dashboard.dns,
+                          &dashboard.geo);
         else
             draw_profiles(ui, socket_path, &dashboard.profiles);
         cui_request_wakeup(ui, 1.0f);

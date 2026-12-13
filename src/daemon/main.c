@@ -79,8 +79,11 @@ struct daemon {
     mw_netmon *netmon;
     mw_eventlog *events;
     mw_ip_state state;
-    const char *geo_url;
-    const char *geodb_path;
+    /* Geo source (M5.8): 0 off, 1 online template, 2 offline database. The
+     * --geo-* flags seed these and set-geo replaces them at runtime. */
+    int geo_mode;
+    char geo_url_text[MW_GEO_URL_MAX];
+    char geodb_path_text[MW_GEO_PATH_MAX];
     mw_geodb *geodb;
     mw_geo geo;
     int geo_valid;
@@ -752,6 +755,9 @@ static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
 static void reply_dns_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id);
 static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
                                 const mw_json_obj *req, uint64_t id);
+static void reply_geo_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id);
+static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
+                                const mw_json_obj *req, uint64_t id);
 
 static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     const void *body = NULL;
@@ -824,6 +830,14 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
         handle_dns_settings(d, conn, &req, id);
         return 0;
     }
+    if (strcmp(cmd, "geo-settings") == 0) {
+        reply_geo_settings(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "set-geo") == 0) {
+        handle_geo_settings(d, conn, &req, id);
+        return 0;
+    }
     if (strcmp(cmd, "subscribe") == 0) {
         size_t i;
 
@@ -892,16 +906,18 @@ static void fetch_geo(struct daemon *d)
     if ((d->state.flags & MW_IPSTATE_VALID) == 0)
         return;
 
-    if (d->geodb)
+    if (d->geo_mode == 2 && d->geodb)
         rc = mw_geodb_lookup(d->geodb, d->state.ip.address, &geo);
-    else if (d->geo_url)
-        rc = mw_geo_fetch(d->geo_url, d->state.ip.address, &geo);
+    else if (d->geo_mode == 1 && d->geo_url_text[0])
+        rc = mw_geo_fetch(d->geo_url_text, d->state.ip.address, &geo);
     else
         return;
     if (rc != MW_OK) {
         memset(&d->geo, 0, sizeof d->geo);
         d->geo_valid = 0;
-        log_line(d, MW_LOG_WARN, "geo lookup failed: %s", mw_strerror(rc));
+        log_line(d, MW_LOG_WARN, "geo lookup failed (%s): %s",
+                 d->geo_mode == 2 ? "offline database" :
+                 "online endpoint", mw_strerror(rc));
         return;
     }
     d->geo = geo;
@@ -1262,6 +1278,99 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(conn, id);
 }
 
+/* Switches the geo source. A new offline database is opened before the old
+ * source is dropped, so a bad path changes nothing. Any field change clears
+ * the derived location and looks it up again for the current IP. */
+static mw_err set_geo_runtime(struct daemon *d, int mode, const char *url,
+                              const char *path)
+{
+    mw_geodb *db = NULL;
+
+    if (mode == 1) {
+        if (strncmp(url, "https://", 8) != 0 || !strstr(url, "{ip}"))
+            return MW_ERR_INVALID;
+    } else if (mode == 2) {
+        if (mw_geodb_open(path, &db) != MW_OK)
+            return MW_ERR_INVALID;
+    }
+
+    mw_geodb_close(d->geodb);
+    d->geodb = db;
+    d->geo_mode = mode;
+    (void)snprintf(d->geo_url_text, sizeof d->geo_url_text, "%s", url);
+    (void)snprintf(d->geodb_path_text, sizeof d->geodb_path_text, "%s", path);
+    d->geo_valid = 0;
+    memset(&d->geo, 0, sizeof d->geo);
+    if (d->state.flags & MW_IPSTATE_VALID)
+        fetch_geo(d);
+    log_line(d, MW_LOG_INFO, "geo source changed over ipc: %s",
+             mode == 2 ? "offline database" :
+             mode == 1 ? "online endpoint" : "off");
+    return MW_OK;
+}
+
+static void reply_geo_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    char buf[MW_GEO_URL_MAX * 2 + 512];
+    size_t used;
+    int n;
+
+    used = 0;
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"mode\":%d,\"url\":\"",
+                 (unsigned long long)id, d->geo_mode);
+    if (n <= 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "geo settings reply too large");
+        return;
+    }
+    used = (size_t)n;
+    /* Both saved strings are untrusted (CLI or IPC), so escape them. */
+    json_escape(buf + used, sizeof buf - used, d->geo_url_text,
+                strlen(d->geo_url_text));
+    used += strlen(buf + used);
+    n = snprintf(buf + used, sizeof buf - used, "\",\"path\":\"");
+    if (n <= 0 || (size_t)n >= sizeof buf - used) {
+        reply_error(d, conn, id, "geo settings reply too large");
+        return;
+    }
+    used += (size_t)n;
+    json_escape(buf + used, sizeof buf - used, d->geodb_path_text,
+                strlen(d->geodb_path_text));
+    used += strlen(buf + used);
+    n = snprintf(buf + used, sizeof buf - used, "\"}");
+    if (n <= 0 || (size_t)n >= sizeof buf - used) {
+        reply_error(d, conn, id, "geo settings reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
+}
+
+static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
+                                const mw_json_obj *req, uint64_t id)
+{
+    uint64_t mode;
+    const char *url, *path;
+    mw_err rc;
+
+    if (!mw_json_uint(req, "mode", &mode) || mode > 2 ||
+        (url = mw_json_str(req, "url")) == NULL ||
+        (path = mw_json_str(req, "path")) == NULL) {
+        reply_error(d, conn, id, "invalid geo settings");
+        return;
+    }
+    if (strlen(url) >= sizeof d->geo_url_text ||
+        strlen(path) >= sizeof d->geodb_path_text) {
+        reply_error(d, conn, id, "invalid geo settings");
+        return;
+    }
+    rc = set_geo_runtime(d, (int)mode, url, path);
+    if (rc != MW_OK) {
+        reply_error(d, conn, id, "cannot change geo source");
+        return;
+    }
+    reply_ok(conn, id);
+}
+
 static void apply_resolved(struct daemon *d, const char *when)
 {
     unsigned changed = 0;
@@ -1349,15 +1458,36 @@ int main(int argc, char **argv)
         } else if (strcmp(argv[i], "--geo-url") == 0 && i + 1 < argc) {
             const char *url = argv[++i];
 
-            if (strncmp(url, "https://", 8) != 0 || !strstr(url, "{ip}")) {
+            if (d.geo_mode != 0) {
+                fprintf(stderr, "%s-daemon: give either --geo-url or"
+                        " --geo-db, not both\n", MW_PRODUCT_SLUG);
+                return EXIT_FAILURE;
+            }
+            if (strncmp(url, "https://", 8) != 0 || !strstr(url, "{ip}") ||
+                strlen(url) >= sizeof d.geo_url_text) {
                 fprintf(stderr,
                         "%s-daemon: --geo-url must start with https:// and "
                         "contain {ip}\n", MW_PRODUCT_SLUG);
                 return EXIT_FAILURE;
             }
-            d.geo_url = url;
+            d.geo_mode = 1;
+            (void)snprintf(d.geo_url_text, sizeof d.geo_url_text, "%s", url);
         } else if (strcmp(argv[i], "--geo-db") == 0 && i + 1 < argc) {
-            d.geodb_path = argv[++i];
+            const char *path = argv[++i];
+
+            if (d.geo_mode != 0) {
+                fprintf(stderr, "%s-daemon: give either --geo-url or"
+                        " --geo-db, not both\n", MW_PRODUCT_SLUG);
+                return EXIT_FAILURE;
+            }
+            if (strlen(path) >= sizeof d.geodb_path_text) {
+                fprintf(stderr, "%s-daemon: --geo-db path too long\n",
+                        MW_PRODUCT_SLUG);
+                return EXIT_FAILURE;
+            }
+            d.geo_mode = 2;
+            (void)snprintf(d.geodb_path_text, sizeof d.geodb_path_text, "%s",
+                           path);
         } else if (strcmp(argv[i], "--kill-switch") == 0) {
             d.ks_enabled = 1;
         } else if (strcmp(argv[i], "--expect-ip") == 0 && i + 1 < argc) {
@@ -1440,9 +1570,10 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    if (d.geo_url && d.geodb_path) {
-        fprintf(stderr, "%s-daemon: use --geo-url or --geo-db, not both\n",
-                MW_PRODUCT_SLUG);
+    if (d.geo_mode == 2 &&
+        mw_geodb_open(d.geodb_path_text, &d.geodb) != MW_OK) {
+        fprintf(stderr, "%s-daemon: cannot open geo database %s\n",
+                MW_PRODUCT_SLUG, d.geodb_path_text);
         return EXIT_FAILURE;
     }
     {
@@ -1472,11 +1603,6 @@ int main(int argc, char **argv)
     if (d.nm_conf_path && !d.dns_takeover) {
         fprintf(stderr, "%s-daemon: --nm-conf needs --dns-takeover\n",
                 MW_PRODUCT_SLUG);
-        return EXIT_FAILURE;
-    }
-    if (d.geodb_path && mw_geodb_open(d.geodb_path, &d.geodb) != MW_OK) {
-        fprintf(stderr, "%s-daemon: cannot open geo database %s\n",
-                MW_PRODUCT_SLUG, d.geodb_path);
         return EXIT_FAILURE;
     }
     /* Before the kill switch, so a bad DNS option can never leave the machine
@@ -1616,7 +1742,7 @@ int main(int argc, char **argv)
              MW_PRODUCT_NAME, mw_version(), (long)getpid(), socket_path,
              d.endpoint_count, d.endpoint_count ? "on" : "off",
              (long long)d.check_interval_ms,
-             d.geodb_path ? "offline" : d.geo_url ? "online" : "off");
+              d.geo_mode == 2 ? "offline" : d.geo_mode == 1 ? "online" : "off");
     if (d.ks_enabled)
         log_line(&d, MW_LOG_INFO,
                  "kill switch on (backend %s, expected %s, pins %zu, lan %s,"

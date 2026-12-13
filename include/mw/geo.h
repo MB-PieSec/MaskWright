@@ -10,6 +10,10 @@
 #define MW_GEO_TEXT_MAX    64
 #define MW_GEO_LOC_MAX     32
 
+/* Settings limits shared by the daemon, its IPC geo command and the UI. */
+#define MW_GEO_URL_MAX  256 /* online template, https:// and containing {ip} */
+#define MW_GEO_PATH_MAX 256 /* offline database path */
+
 typedef struct mw_geo {
     char country[MW_GEO_COUNTRY_MAX]; /* ISO 3166-1 alpha-2 */
     char region[MW_GEO_TEXT_MAX];

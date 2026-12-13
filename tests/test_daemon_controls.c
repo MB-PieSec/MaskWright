@@ -310,6 +310,49 @@ int main(void)
         MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 0);
     }
 
+    {
+        uint64_t value;
+        const char *stored;
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":8,\"cmd\":\"geo-settings\"}",
+                           8, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 0);
+
+        /* Online needs an https:// template with {ip}. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":1,"
+                           "\"url\":\"http://127.0.0.1/{ip}\",\"path\":\"\"}",
+                           8, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":1,"
+                           "\"url\":\"https://127.0.0.1/x\",\"path\":\"\"}",
+                           8, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":1,"
+                           "\"url\":\"https://127.0.0.1/{ip}\",\"path\":\"\"}",
+                           8, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":8,\"cmd\":\"geo-settings\"}",
+                           8, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 1);
+        stored = mw_json_str(&reply, "url");
+        MW_CHECK(stored && strcmp(stored, "https://127.0.0.1/{ip}") == 0);
+
+        /* Offline needs a database that opens. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":2,"
+                           "\"url\":\"\",\"path\":\"/nonexistent.mmdb\"}",
+                           8, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":0,"
+                           "\"url\":\"\",\"path\":\"\"}", 8, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":8,\"cmd\":\"geo-settings\"}",
+                           8, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 0);
+    }
+
     MW_CHECK(send_json(socket_path,
                        "{\"id\":2,\"cmd\":\"pause\",\"seconds\":1}",
                        2, &reply) == -1);

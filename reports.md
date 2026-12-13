@@ -2679,3 +2679,148 @@ Settings → DNS settings card: enable switch, Plain/DoH/DoT selector, listen an
 M5.8: UI geo source settings (online URL, offline DB, or off).
 
 Confirmed by owner: 2026-12-13 (chat: "confirmed. commit and continue")
+
+---
+
+## Task M5.8: UI location-source settings (off / online URL / offline database) — awaiting your confirmation (2026-12-13 22:13 +0330)
+
+**What I did**
+Settings now has a "Location source" card with a three-way choice: Off, Online (an https:// URL template containing `{ip}`), or Offline database (a GeoLite2-City `.mmdb` path you supply). It sends the choice to the daemon over two new IPC commands, `geo-settings` and `set-geo`, and the daemon applies it live: a new offline database is opened *before* the old source is dropped, so a bad path changes nothing; on success the derived location is cleared and looked up again for the current IP. The existing `--geo-url` / `--geo-db` flags still work and now seed the same fields the card edits, and giving both is an error. The card warns that online calls a third party and that the offline database is never bundled.
+
+**Files changed**
+- `include/mw/geo.h` — `MW_GEO_URL_MAX` / `MW_GEO_PATH_MAX` shared by the daemon, IPC and UI.
+- `src/net/geo.c` — dropped its private duplicate `MW_GEO_URL_MAX` in favour of the header.
+- `src/daemon/main.c` — runtime geo fields, `set_geo_runtime()`, `geo-settings`/`set-geo` IPC (both reply strings JSON-escaped), CLI seeding, startup open and logging.
+- `src/ui/main.c` — `geo_settings_state`, read/write helpers, the Location source card, and its strings.
+- `tests/test_daemon_controls.c` — IPC round-trip: reject a non-https or `{ip}`-less template, accept a good one, reject a missing database, and switch back to off.
+- `docs/GEO.md` — a note that the UI card drives the same options.
+- `docs/PROGRESS.md` — M5.8 moved to awaiting-confirmation.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake --build build -j` — clean, no warnings.
+- `ctest --test-dir build --output-on-failure` — 28 tests: 27 passed, `integration_killswitch` skipped as designed.
+- `daemon_controls` starts the real daemon with the mock firewall backend and drives the new commands over the real socket: the online template round-trips, the rejects above return `ok:0`, and mode returns to 0.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+ctest --test-dir build -R daemon_controls --output-on-failure
+./build/maskwright-daemon --log /tmp/mw-geo.log --profiles /tmp/mw-geo-profiles.conf \
+  --endpoint https://api.ipify.org --fw-backend mock --geo-url 'https://ipinfo.io/{ip}/json' &
+./build/maskwright
+```
+Settings → Location source: the card shows Online with the template. Apply a different template and `/tmp/mw-geo.log` logs the new source. Switch to Offline database with a path to a GeoLite2-City file: a real file applies and the dashboard location refreshes (after the next IP change or immediately if an IP is known); a wrong path shows the red "Check the fields" notice and nothing changes. Switch to Off to stop lookups.
+
+**UI delivered**
+Settings → Location source card: Off / Online / Offline selector, the matching field(s), Apply, and success/invalid/unreachable alerts.
+
+**Not tested / known gaps**
+- The card was not opened on a display; layout and widget behavior are unverified (same as the other settings cards).
+- The offline path was exercised only by its *rejection* (a missing file): no real `.mmdb` is present in this environment, so a successful offline lookup was not run here. The lookup itself is covered by the existing `geodb` unit tests.
+- Nothing is persisted yet: a daemon restart forgets the source (M5.9).
+
+**Risks or decisions I made**
+- Only the offline database is opened eagerly at apply time so a bad path is rejected immediately; the online template is validated by shape (https + `{ip}`), and a network failure stays a logged warning at lookup time, as before.
+- Off means no lookup at all; the previous location is cleared, so the dashboard stops showing a stale region.
+- The path is a user-supplied filesystem path used only by `mw_geodb_open` (read-only mmap); it is never passed to a shell.
+- `MW_GEO_URL_MAX` moved into `geo.h` (256) and `geo.c` now uses it instead of its own 512; a template that embeds one IP is far shorter than 256, and the daemon, the IPC parser and the UI all share the same limit now.
+
+**Proposed next task**
+M5.9: settings persistence — load a config file at startup and rewrite it on save.
+
+---
+
+## Task M5.8: UI location-source settings — revision 2, awaiting your confirmation (2026-12-13 22:20 +0330)
+
+**What I did**
+You hit `geo lookup failed: i/o error`, so I diagnosed and fixed it. Two things were wrong. First, the online endpoint in the log was refusing the request: `https://ipinfo.io/{ip}/json` now answers **HTTP 403** for anonymous callers, and the HTTP client reported every non-200 as the same generic "i/o error", which hid the real reason. A non-200 is now its own error, logged as "geo lookup failed (online endpoint): the endpoint answered with HTTP, but not 200", so a refusal no longer looks like a dead network. Second, the docs shipped that same anonymous ipinfo URL as the example; it now says to add your free token (`?token=...`) and warns that the response must be a flat object (no nested `timezone`, no booleans/floats, at most 18 members) or it will not parse.
+
+**Files changed**
+- `include/mw/err.h`, `src/common/err.c` — new `MW_ERR_HTTP` for "transport worked, status was not 200".
+- `src/common/http.c` — a non-200 now returns `MW_ERR_HTTP` instead of `MW_ERR_IO` (GET and POST). A failed connection or TLS still returns `MW_ERR_IO`.
+- `src/daemon/main.c` — the geo failure log names the source (online endpoint / offline database).
+- `docs/GEO.md` — the example uses a token, plus the 403 note and the required response shape.
+- `tests/test_mem.c` — checks `mw_strerror(MW_ERR_HTTP)`.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake --build build -j` — clean, no warnings.
+- `ctest --test-dir build --output-on-failure` — 28 tests: 27 passed, `integration_killswitch` skipped as designed.
+- Ran the daemon here with the exact command from the log: it reproduced "i/o error" before the change, and now logs `geo lookup failed (online endpoint): the endpoint answered with HTTP, but not 200`. Confirmed with `curl` that `https://ipinfo.io/1.1.1.1/json` returns `403` from this network.
+
+**How YOU can verify it**
+- Get a free token at ipinfo.io, then in Settings → Location source set Online and
+  `https://ipinfo.io/{ip}/json?token=YOUR_TOKEN`, Apply. The log should show a
+  `geo <country> / <city> / <timezone>` line instead of a warning, and the dashboard
+  fills in the location.
+- With the old anonymous URL you will now see the clearer HTTP-not-200 warning
+  instead of "i/o error".
+
+**UI delivered**
+No UI change in this revision: the Location source card from the first report already exposes Off / Online / Offline. The fix is in the error reporting and docs.
+
+**Not tested / known gaps**
+- I could not prove a *successful* online lookup here: it needs a token (or a
+  self-hosted endpoint returning the flat shape), which I do not have, and this
+  sandbox shares the network that ipinfo 403s. A successful fetch is therefore
+  still unverified end to end.
+- No automated test drives a real non-200 through `mw_http_get` (that needs an
+  HTTPS test server); only the error text is asserted, and the behaviour was
+  checked by hand with the live daemon.
+- The parser is still ipinfo-shaped (flat strings, ≤18 members). Services that
+  nest `timezone` or send floats are rejected by design; loosening the shared
+  JSON parser is a separate change if you want one.
+
+**Risks or decisions I made**
+- I did not add default geo endpoints or a "suggested endpoint" button: an online
+  source leaks your IP to a third party, so it stays manual and off by default.
+- `MW_ERR_HTTP` is a new enum value; nothing serialises error codes, so it only
+  changes log text.
+
+**Proposed next task**
+M5.9: settings persistence — load a config file at startup and rewrite it on save.
+
+---
+
+## Task M5.8: UI location-source settings — revision 3, awaiting your confirmation (2026-12-14 00:26 +0330)
+
+**What I did**
+You do not want to sign up for a token, so I found a free endpoint that works anonymously and made the parser accept it. The geo response reader no longer uses the strict IPC JSON parser; it has its own small tolerant reader in `src/net/geo.c` that keeps the fields it knows (`country`/`country_code`, `region`/`region_name`, `city`/`city_name`, `timezone` as a string or as `{"id":...}`, `loc`, `latitude`/`longitude` as numbers) and skips anything else (nested objects, arrays, booleans, null, extra members). `https://ipwho.is/{ip}` answers 200 without a token and now parses end to end. I ran the daemon with it and the log showed a real location for this network.
+
+**Files changed**
+- `src/net/geo.c` — tolerant geo response reader (bounded, no allocation); `mw_geo_parse` now accepts strings, numbers, one nested timezone object, and unknown members.
+- `tests/test_geo.c` — cases for the ipwho.is shape (floats, nested timezone, booleans) and for unknown/extra members.
+- `docs/GEO.md` — a tokenless example (`https://ipwho.is/{ip}`) and what shapes are accepted.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake --build build -j` — clean, no warnings.
+- `ctest --test-dir build --output-on-failure` — 28 tests: 27 passed, `integration_killswitch` skipped as designed.
+- Ran the daemon with `--geo-url 'https://ipwho.is/{ip}'` and a real IP check: the log showed `geo DE / Frankfurt am Main / Europe/Berlin` instead of a warning, so the online success path is verified end to end here.
+
+**How YOU can verify it**
+1. `cmake --build build -j`
+2. Start the daemon (mock firewall is fine) and open the app as in the earlier report.
+3. Settings → Location source → Online, URL `https://ipwho.is/{ip}`, Apply.
+4. The log shows a `geo <country> / <city> / <timezone>` line and the dashboard shows the location.
+
+The offline database mode is unchanged and still needs a GeoLite2-City file you supply.
+
+**UI delivered**
+Same Settings → Location source card (Off / Online / Offline database). No UI change in this revision.
+
+**Not tested / known gaps**
+- Offline database success is still unverified here (no `.mmdb` in this environment); its lookup is covered by the existing `geodb` unit tests.
+- The reader is forgiving by design: it takes the first value it sees for a field, so a provider that repeats a key wins by order. Free providers differ in shape and none of this is a security boundary (values are sanitised before they are re-emitted).
+
+**Risks or decisions I made**
+- I kept the strict IPC parser untouched: only geo responses (third-party, untrusted shape) get the tolerant reader.
+- No default endpoint was added. Online lookup still contacts a third party only when you choose it and enter the URL; the docs simply now suggest one that works without a token.
+- `https://ipwho.is/{ip}` is an example, not a bundled default: it still sees your IP when used.
+
+**Proposed next task**
+M5.9: settings persistence — load a config file at startup and rewrite it on save.
+
+Confirmed by owner: 2026-12-13
