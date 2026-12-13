@@ -2229,6 +2229,8 @@ Note: the daemon keeps its profiles in `/var/lib/<slug>/profiles.conf` by defaul
 **Proposed next task**
 M6.2: rule model + compiler + golden tests (rules map sites/apps to profiles), which is what finally gives profiles an effect.
 
+Confirmed by owner: 2026-12-13 (chat: "works now. confirmed") — see revision 2 below
+
 
 ---
 
@@ -2337,3 +2339,54 @@ Add the same eight rows to AGENTS.md §13 so both files agree (docs only), then 
 
 Confirmed by owner: 2026-12-13 (chat: "add them and commit")
 
+
+---
+
+## Task M6.1b — revision 2: Profiles screen fixes — awaiting your confirmation (2026-12-13 18:21 +0330)
+
+**What I did**
+You reported that Add profile does nothing. It did add a profile, and the same frame removed it again: the "which card's Delete was clicked" variable was initialised to the profile count, so as soon as Add raised the count, that sentinel became a real index and the end-of-frame delete step removed the profile that had just been added. The sentinel is now `SIZE_MAX`, which Add can never produce. Two smaller bugs in the same screen are fixed as well: every Delete button used the same widget id because the label was the id, so any Delete removed the *last* card, and both actions sat *below* the card list inside a fixed-height scroll area, so once a card is on screen the buttons are only reachable by scrolling. Both actions now use the label only as the visible text with per-card ids (`Delete###p0`) and sit in a row under the heading, so they stay reachable however long the list gets. The screen's drawing code is now covered by a headless test that clicks the real buttons.
+
+**Files changed**
+- `src/ui/main.c` — `delete_at` sentinel fixed, per-card Delete ids, Apply/Add moved to the top of the screen.
+- `tests/test_profiles_ui.c` (new) — drives the real `draw_profiles()` with synthetic mouse input: Add twice (counts and names), scroll, Delete card 0, check card 1 is the survivor.
+- `tests/CMakeLists.txt` — the `profiles_ui` test target.
+- `docs/PROGRESS.md` — unchanged, M6.1b stays `awaiting-confirmation`.
+- `reports.md` — this entry.
+
+**How I verified it**
+- Reproduced the bug first with a scratch harness against the old code: clicking the free-standing Add button (I clicked its rectangle from `cui_get_rect`) left the count at 0, while clicking Apply registered — so the click reached the screen and the screen threw the profile away.
+- After the fix the same harness reports 1, 2, "profile1, profile2", then deleting card 0 leaves `profile2`.
+- `cmake --build build -j` — clean, no warnings.
+- `ctest --test-dir build --output-on-failure` — 27 tests: 26 passed, `integration_killswitch` skipped as designed, including the new `profiles_ui`.
+- `git diff --check` — clean.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+pkill -f 'build/maskwright-daemon'; sleep 1
+./build/maskwright-daemon --log /tmp/mw-prof/events.log \
+                          --profiles /tmp/mw-prof/profiles.conf &
+./build/maskwright
+```
+Profiles tab: Apply and Add profile are now in a row under the heading. Press Add twice — two cards, `profile1` and `profile2`. Press Add after that and a third card appears directly (no scrolling needed). Scroll down, click Delete on the *first* card only — the first card disappears, the others stay. Apply, then `cat /tmp/mw-prof/profiles.conf` shows the remaining lines in order.
+
+**UI delivered**
+The Profiles screen itself (M6.1b). This revision fixes its Add and Delete controls and moves the actions out of the scroll area.
+
+**Not tested / known gaps**
+- The headless test covers Add, Delete and Apply click handling, but not typing into the inputs, the timezone dropdown, or focus order; those are still only checked by eye.
+- The test only runs in this headless renderer, not on X11/Wayland; the click plumbing is the same code either way.
+- Nothing enforces profiles yet — the screen says so.
+
+**Risks or decisions I made**
+- Put Apply and Add above the cards instead of below them: with a 480 px scroll view and ~330 px cards, a bottom toolbar is invisible most of the time.
+- Apply stays the left, primary button; Add is secondary next to it.
+- The new test includes `src/ui/main.c` with `main` renamed, so it compiles the real screen rather than a copy. It adds no dependency and no runtime cost to the app.
+
+**Proposed next task**
+Still M6.2 (rule model + compiler + golden tests). Not started.
+
+
+Confirmed by owner: 2026-12-13 (chat: "works now. confirmed")

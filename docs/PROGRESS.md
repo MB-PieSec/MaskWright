@@ -47,7 +47,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M5.10 | UI: export the event log | pending |
 | M5.11 | Unsafe-moments timeline in the event log | pending |
 | M6.1a | Profile data model + file storage + IPC (split from M6.1) | confirmed |
-| M6.1b | Profiles UI screen | awaiting-confirmation |
+| M6.1b | Profiles UI screen | confirmed |
 | M6.2 | Rule model + compiler + golden tests | pending |
 | M6.3 | Rules UI | pending |
 | M6.4 | Apply rules to firewall/resolver | pending |

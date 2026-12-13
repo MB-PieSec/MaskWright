@@ -5,6 +5,7 @@
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <mw/netmon.h>
+#include <mw/profile.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -65,6 +66,24 @@ typedef struct ui_strings {
     const char *iface_tunnel;
     const char *iface_physical;
     const char *iface_other;
+    const char *profiles;
+    const char *profiles_description;
+    const char *profiles_empty;
+    const char *profiles_add;
+    const char *profiles_remove;
+    const char *profiles_save;
+    const char *profiles_saved;
+    const char *profiles_invalid;
+    const char *profiles_unavailable;
+    const char *profile_name;
+    const char *profile_expect_ip;
+    const char *profile_country;
+    const char *profile_tz_mode;
+    const char *profile_tz;
+    const char *profile_locale;
+    const char *tz_follow_ip;
+    const char *tz_system;
+    const char *tz_custom;
 } ui_strings;
 
 static const ui_strings text = {
@@ -119,85 +138,36 @@ static const ui_strings text = {
     "No interfaces reported.",
     "Tunnel",
     "Physical",
-    "Other"
+    "Other",
+    "Profiles",
+    "What you want to look like per set of sites: an expected IP and region, a timezone and a locale. Stored now, enforced once the timezone and browser tasks land.",
+    "No profiles yet. Add one to get started.",
+    "Add profile",
+    "Delete",
+    "Apply",
+    "Profiles saved. They are stored but not enforced yet.",
+    "Check the fields: names must be unique, country is two letters like DE, and a custom timezone needs an IANA id.",
+    "Could not read profiles from the daemon.",
+    "Name",
+    "Expected IP (empty follows the current IP)",
+    "Country (empty for any)",
+    "Timezone",
+    "IANA timezone id",
+    "Locale",
+    "Follow the current IP",
+    "Keep the system timezone",
+    "Custom timezone"
 };
 
-static int read_status(const char *socket_path, mw_json_obj *status)
-{
-    static const char request[] = "{\"id\":1,\"cmd\":\"status\"}";
-    const void *body = NULL;
-    size_t len = 0;
-    mw_ipc_conn *conn = NULL;
-    mw_json_obj parsed;
-    uint64_t id, ok, pid;
-    const char *state, *version;
-    mw_err rc;
-
-    rc = mw_ipc_client_connect(socket_path, &conn);
-    if (rc != MW_OK)
-        return 0;
-    rc = mw_ipc_conn_send(conn, request, sizeof request - 1);
-    if (rc == MW_OK)
-        rc = mw_ipc_conn_recv(conn, &body, &len);
-    if (rc == MW_OK)
-        rc = mw_json_parse(body, len, &parsed);
-    mw_ipc_conn_close(conn);
-    if (rc != MW_OK || !mw_json_uint(&parsed, "id", &id) || id != 1 ||
-        !mw_json_uint(&parsed, "ok", &ok) || ok != 1 ||
-        !mw_json_uint(&parsed, "pid", &pid) || pid == 0)
-        return 0;
-
-    state = mw_json_str(&parsed, "status");
-    version = mw_json_str(&parsed, "version");
-    if (!state || strcmp(state, "running") != 0 || !version || !version[0])
-        return 0;
-    *status = parsed;
-    return 1;
-}
-
-static int read_events(const char *socket_path, char *events, size_t capacity)
-{
-    static const char request[] = "{\"id\":3,\"cmd\":\"events\"}";
-    const void *body = NULL;
-    size_t len = 0;
-    mw_ipc_conn *conn = NULL;
-    mw_json_obj parsed;
-    uint64_t id, ok;
-    const char *text_value;
-    mw_err rc;
-
-    if (!events || capacity == 0)
-        return 0;
-    events[0] = '\0';
-    rc = mw_ipc_client_connect(socket_path, &conn);
-    if (rc != MW_OK)
-        return 0;
-    rc = mw_ipc_conn_send(conn, request, sizeof request - 1);
-    if (rc == MW_OK)
-        rc = mw_ipc_conn_recv(conn, &body, &len);
-    if (rc == MW_OK)
-        rc = mw_json_parse(body, len, &parsed);
-    mw_ipc_conn_close(conn);
-    if (rc != MW_OK || !mw_json_uint(&parsed, "id", &id) || id != 3 ||
-        !mw_json_uint(&parsed, "ok", &ok) || ok != 1)
-        return 0;
-    text_value = mw_json_str(&parsed, "events");
-    if (!text_value)
-        return 0;
-    if (snprintf(events, capacity, "%s", text_value) < 0)
-        return 0;
-    return 1;
-}
-
-/* Returns 1 when the daemon accepted the command, -1 when it rejected it, and
- * 0 when the daemon could not be reached or the reply was malformed. */
-static int send_control(const char *socket_path, const char *request,
-                        uint64_t expected_id)
+/* Sends one request over a fresh connection and parses the reply. Returns 1
+ * when the daemon said ok, -1 when it rejected the command, and 0 when it could
+ * not be reached or the reply was malformed. */
+static int call_daemon(const char *socket_path, const char *request,
+                       uint64_t expected_id, mw_json_obj *reply)
 {
     const void *body = NULL;
     size_t len = 0;
     mw_ipc_conn *conn = NULL;
-    mw_json_obj reply;
     uint64_t id, ok;
     mw_err rc;
 
@@ -208,12 +178,56 @@ static int send_control(const char *socket_path, const char *request,
     if (rc == MW_OK)
         rc = mw_ipc_conn_recv(conn, &body, &len);
     if (rc == MW_OK)
-        rc = mw_json_parse(body, len, &reply);
+        rc = mw_json_parse(body, len, reply);
     mw_ipc_conn_close(conn);
-    if (rc != MW_OK || !mw_json_uint(&reply, "id", &id) || id != expected_id ||
-        !mw_json_uint(&reply, "ok", &ok))
+    if (rc != MW_OK || !mw_json_uint(reply, "id", &id) || id != expected_id ||
+        !mw_json_uint(reply, "ok", &ok))
         return 0;
     return ok == 1 ? 1 : -1;
+}
+
+static int read_status(const char *socket_path, mw_json_obj *status)
+{
+    static const char request[] = "{\"id\":1,\"cmd\":\"status\"}";
+    uint64_t pid;
+    const char *state, *version;
+
+    if (call_daemon(socket_path, request, 1, status) != 1 ||
+        !mw_json_uint(status, "pid", &pid) || pid == 0)
+        return 0;
+
+    state = mw_json_str(status, "status");
+    version = mw_json_str(status, "version");
+    if (!state || strcmp(state, "running") != 0 || !version || !version[0])
+        return 0;
+    return 1;
+}
+
+static int read_events(const char *socket_path, char *events, size_t capacity)
+{
+    static const char request[] = "{\"id\":3,\"cmd\":\"events\"}";
+    mw_json_obj parsed;
+    const char *value;
+
+    if (!events || capacity == 0)
+        return 0;
+    events[0] = '\0';
+    if (call_daemon(socket_path, request, 3, &parsed) != 1)
+        return 0;
+    value = mw_json_str(&parsed, "events");
+    if (!value)
+        return 0;
+    return snprintf(events, capacity, "%s", value) >= 0;
+}
+
+/* Returns 1 when the daemon accepted the command, -1 when it rejected it, and
+ * 0 when the daemon could not be reached or the reply was malformed. */
+static int send_control(const char *socket_path, const char *request,
+                        uint64_t expected_id)
+{
+    mw_json_obj reply;
+
+    return call_daemon(socket_path, request, expected_id, &reply);
 }
 
 typedef struct settings_state {
@@ -232,27 +246,13 @@ static int read_settings(const char *socket_path, settings_state *settings,
                          int load_form)
 {
     static const char request[] = "{\"id\":4,\"cmd\":\"settings\"}";
-    const void *body = NULL;
-    size_t len = 0;
-    mw_ipc_conn *conn = NULL;
     mw_json_obj parsed;
-    uint64_t id, ok, interval = 0, count = 0, i;
+    uint64_t interval = 0, count = 0, i;
     const char *value;
-    mw_err rc;
 
     if (!settings)
         return 0;
-    rc = mw_ipc_client_connect(socket_path, &conn);
-    if (rc != MW_OK)
-        return 0;
-    rc = mw_ipc_conn_send(conn, request, sizeof request - 1);
-    if (rc == MW_OK)
-        rc = mw_ipc_conn_recv(conn, &body, &len);
-    if (rc == MW_OK)
-        rc = mw_json_parse(body, len, &parsed);
-    mw_ipc_conn_close(conn);
-    if (rc != MW_OK || !mw_json_uint(&parsed, "id", &id) || id != 4 ||
-        !mw_json_uint(&parsed, "ok", &ok) || ok != 1)
+    if (call_daemon(socket_path, request, 4, &parsed) != 1)
         return 0;
 
     value = mw_json_str(&parsed, "interfaces");
@@ -332,10 +332,68 @@ static int save_settings(const char *socket_path,
     return send_control(socket_path, request, 4);
 }
 
+typedef struct profiles_state {
+    mw_profile_set set;
+    int ok;
+    int loaded; /* the form was filled from this daemon instance */
+    cui_tone notice_tone;
+    const char *notice;
+} profiles_state;
+
+static int read_profiles(const char *socket_path, profiles_state *profiles)
+{
+    static const char request[] = "{\"id\":5,\"cmd\":\"profiles\"}";
+    mw_json_obj parsed;
+    const char *value;
+
+    if (!profiles)
+        return 0;
+    if (call_daemon(socket_path, request, 5, &parsed) != 1)
+        return 0;
+    value = mw_json_str(&parsed, "profiles");
+    if (!value)
+        return 0;
+    return mw_profiles_parse(&profiles->set, value, strlen(value)) == MW_OK;
+}
+
+/* Sends the whole set. Returns -1 when a field is invalid locally, 0 when the
+ * daemon could not be reached, and 1 when it accepted the set. */
+static int write_profiles(const char *socket_path, const mw_profile_set *set)
+{
+    char blob[MW_PROFILE_TEXT_MAX];
+    char escaped[MW_PROFILE_TEXT_MAX * 2];
+    char request[MW_PROFILE_TEXT_MAX * 2 + 64];
+    size_t used = 0;
+    size_t i, j = 0;
+    int n;
+
+    if (mw_profiles_format(set, blob, sizeof blob, &used) != MW_OK)
+        return -1;
+    /* Fields cannot contain JSON metacharacters (the format rejects them), so
+     * only the line breaks of the text itself need escaping. */
+    for (i = 0; i < used; i++) {
+        if (blob[i] == '\n') {
+            escaped[j++] = '\\';
+            escaped[j++] = 'n';
+        } else {
+            escaped[j++] = blob[i];
+        }
+    }
+    escaped[j] = '\0';
+
+    n = snprintf(request, sizeof request,
+                 "{\"id\":5,\"cmd\":\"set-profiles\",\"profiles\":\"%s\"}",
+                 escaped);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    return send_control(socket_path, request, 5);
+}
+
 typedef struct dashboard_state {
     mw_json_obj status;
     char events[MW_JSON_STR_MAX];
     settings_state settings;
+    profiles_state profiles;
     int connected;
     int events_ok;
     int tab;
@@ -623,6 +681,141 @@ static void draw_settings(cui_ctx *ui, const char *socket_path,
     }
 }
 
+static void profiles_add(profiles_state *profiles)
+{
+    mw_profile *p;
+    unsigned n = 1;
+    int i;
+
+    if (profiles->set.count >= MW_PROFILE_MAX)
+        return;
+    p = &profiles->set.items[profiles->set.count];
+    memset(p, 0, sizeof *p);
+    /* A fresh row gets a unique name so it stays valid without editing. */
+    for (;;) {
+        (void)snprintf(p->name, sizeof p->name, "profile%u", n);
+        for (i = 0; i < (int)profiles->set.count; i++) {
+            if (strcmp(profiles->set.items[i].name, p->name) == 0)
+                break;
+        }
+        if (i == (int)profiles->set.count)
+            break;
+        n++;
+    }
+    p->tz_mode = MW_TZ_FOLLOW_IP;
+    profiles->set.count++;
+}
+
+static void profiles_remove(profiles_state *profiles, size_t index)
+{
+    size_t i;
+
+    if (index >= profiles->set.count)
+        return;
+    for (i = index; i + 1 < profiles->set.count; i++)
+        profiles->set.items[i] = profiles->set.items[i + 1];
+    profiles->set.count--;
+}
+
+static void draw_profiles(cui_ctx *ui, const char *socket_path,
+                          profiles_state *profiles)
+{
+    const char *tz_items[] = { text.tz_follow_ip, text.tz_system,
+                               text.tz_custom };
+    size_t delete_at = SIZE_MAX; /* SIZE_MAX means "none" */
+    size_t i;
+
+    cui_scroll(ui, .id = "profiles", .height = CUI_PX(480),
+               .width = CUI_FILL) {
+        cui_column(ui, .pad = 24, .gap = 12, .width = CUI_FILL) {
+            cui_heading(ui, text.profiles, 2);
+            cui_secondary(ui, text.profiles_description);
+
+            if (!profiles->ok) {
+                cui_alert(ui, text.profiles_unavailable,
+                          .tone = CUI_TONE_DANGER);
+            } else {
+                /* The actions sit at the top: a long list pushes a trailing
+                 * button out of the scroll view. */
+                bool can_add = profiles->set.count < MW_PROFILE_MAX;
+
+                cui_row(ui, .gap = 8, .width = CUI_FILL) {
+                    if (cui_button(ui, text.profiles_save,
+                                   .variant = CUI_BUTTON_PRIMARY)) {
+                        int rc = write_profiles(socket_path, &profiles->set);
+
+                        profiles->notice = rc == 1 ? text.profiles_saved :
+                                           rc < 0 ? text.profiles_invalid :
+                                                    text.profiles_unavailable;
+                        profiles->notice_tone = rc == 1 ? CUI_TONE_INFO :
+                                                          CUI_TONE_DANGER;
+                        if (rc == 1)
+                            (void)read_profiles(socket_path, profiles);
+                    }
+                    if (can_add &&
+                        cui_button(ui, text.profiles_add,
+                                   .variant = CUI_BUTTON_SECONDARY))
+                        profiles_add(profiles);
+                }
+                if (profiles->notice)
+                    cui_alert(ui, profiles->notice,
+                              .tone = profiles->notice_tone);
+
+                if (profiles->set.count == 0)
+                    cui_secondary(ui, text.profiles_empty);
+
+                for (i = 0; i < profiles->set.count; i++) {
+                    mw_profile *p = &profiles->set.items[i];
+                    char card[16];
+                    char id[32];
+                    int mode = (int)p->tz_mode;
+
+                    (void)snprintf(card, sizeof card, "p%u", (unsigned)i);
+                    cui_card(ui, .id = card, .pad = 12, .gap = 8,
+                             .width = CUI_FILL) {
+                        (void)snprintf(id, sizeof id, "p%u_name", (unsigned)i);
+                        cui_input(ui, id, p->name, sizeof p->name,
+                                  .label = text.profile_name);
+                        (void)snprintf(id, sizeof id, "p%u_ip", (unsigned)i);
+                        cui_input(ui, id, p->expect_ip, sizeof p->expect_ip,
+                                  .label = text.profile_expect_ip,
+                                  .placeholder = "203.0.113.7");
+                        (void)snprintf(id, sizeof id, "p%u_cc", (unsigned)i);
+                        cui_input(ui, id, p->country, sizeof p->country,
+                                  .label = text.profile_country,
+                                  .placeholder = "DE");
+                        (void)snprintf(id, sizeof id, "p%u_mode", (unsigned)i);
+                        if (cui_select(ui, id, tz_items, 3, &mode,
+                                       .label = text.profile_tz_mode))
+                            p->tz_mode = (mw_tz_mode)mode;
+                        if (p->tz_mode == MW_TZ_CUSTOM) {
+                            (void)snprintf(id, sizeof id, "p%u_tz",
+                                           (unsigned)i);
+                            cui_input(ui, id, p->tz, sizeof p->tz,
+                                      .label = text.profile_tz,
+                                      .placeholder = "Europe/Berlin");
+                        }
+                        (void)snprintf(id, sizeof id, "p%u_locale",
+                                       (unsigned)i);
+                        cui_input(ui, id, p->locale, sizeof p->locale,
+                                  .label = text.profile_locale,
+                                  .placeholder = "en_US.UTF-8");
+                        (void)snprintf(id, sizeof id, "%s###p%u",
+                                       text.profiles_remove, (unsigned)i);
+                        if (cui_button(ui, id,
+                                       .variant = CUI_BUTTON_SECONDARY))
+                            delete_at = i;
+                    }
+                }
+            }
+        }
+    }
+
+    /* Outside the CUI blocks: removing mid-frame would shift the widget ids. */
+    if (delete_at != SIZE_MAX)
+        profiles_remove(profiles, delete_at);
+}
+
 int main(void)
 {
     cui_app *app;
@@ -660,21 +853,30 @@ int main(void)
             } else {
                 dashboard.settings.loaded = 0; /* reload the form next visit */
             }
+            if (dashboard.tab == 3 && !dashboard.profiles.loaded) {
+                dashboard.profiles.ok =
+                    read_profiles(socket_path, &dashboard.profiles);
+                dashboard.profiles.loaded = dashboard.profiles.ok;
+            } else if (dashboard.tab != 3) {
+                dashboard.profiles.loaded = 0;
+            }
             dashboard.refresh_now = 0;
             refresh_at = now + 1.0;
         }
 
         static const char *tabs[] = { text.dashboard, text.event_log,
-                                      text.settings };
+                                      text.settings, text.profiles };
 
-        cui_tabs(ui, "main", tabs, 3, &dashboard.tab,
+        cui_tabs(ui, "main", tabs, 4, &dashboard.tab,
                  .variant = CUI_TABS_PILL);
         if (dashboard.tab == 0)
             draw_dashboard(ui, socket_path, &dashboard);
         else if (dashboard.tab == 1)
             draw_event_log(ui, &dashboard);
-        else
+        else if (dashboard.tab == 2)
             draw_settings(ui, socket_path, &dashboard.settings);
+        else
+            draw_profiles(ui, socket_path, &dashboard.profiles);
         cui_request_wakeup(ui, 1.0f);
     }
     cui_app_destroy(app);
