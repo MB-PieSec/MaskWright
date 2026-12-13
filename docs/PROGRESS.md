@@ -40,7 +40,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M5.3 | Event log screen | confirmed |
 | M5.4 | Settings screen (endpoints, intervals, interfaces to protect) | confirmed |
 | M5.5 | UI: kill switch settings (arm, expected IP, pinned endpoints, allow LAN, allow IPv6 in tunnel, auto-resume) | confirmed |
-| M5.6 | UI + daemon: choose which interfaces the kill switch protects | pending |
+| M5.6 | UI + daemon: choose which interfaces the kill switch protects | confirmed |
 | M5.7 | UI: DNS settings (enable the resolver, plain/DoT/DoH upstream, system takeover and restore) | pending |
 | M5.8 | UI: geo source settings (online URL, offline DB, or off) | pending |
 | M5.9 | Settings persistence: config file loaded at startup and rewritten on save | pending |

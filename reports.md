@@ -2492,3 +2492,99 @@ Settings screen → Kill switch settings card: arm toggle, expected-IP input, LA
 M5.6: UI + daemon: choose which interfaces the kill switch protects. Do not start it until M5.5 is confirmed.
 
 Confirmed by owner: 2026-12-13
+
+---
+
+## Task M5.6: choose which interfaces the kill switch protects (UI + daemon) — awaiting your confirmation (2026-12-13 20:45 +0330)
+
+**What I did**
+The kill switch can now exempt individual network interfaces, and the Settings screen shows a "Protect <name>" switch for every interface the daemon reports. Everything stays protected by default, so a VPN adapter that appears later is still covered; unchecking an interface is an explicit exemption, and the UI warns that exempt traffic can leak your real IP. The daemon validates the names and the blocking ruleset gains one `oifname { ... } accept` line, so the choice survives state changes like the other kill switch settings. The list travels over the existing `set-kill-switch` / `kill-switch-settings` IPC commands as replace-all fields (`exempt_count`, `exempt0`...), and stays runtime-only until M5.9 persists settings.
+
+**Files changed**
+- `include/mw/nft_rules.h` — exemption fields on `mw_nft_config`, limits, `mw_nft_ifname_valid()`.
+- `src/fw/nft_rules.c` — interface-name validation and the exemption accept line.
+- `src/daemon/main.c` — parse and reply the exemption list over IPC; log it.
+- `src/ui/main.c` — per-interface Protect switches, exemption set helpers, new strings.
+- `docs/FIREWALL.md` — a paragraph on the exemption line.
+- `tests/test_nft_rules.c` — ruleset text, name validation, limits.
+- `tests/test_daemon_controls.c` — IPC round-trip and rejection of a bad name.
+- `tests/test_killswitch_ui.c` (new) and `tests/CMakeLists.txt` — exemption set logic.
+- `docs/PROGRESS.md` — moved M5.6 to awaiting-confirmation.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake --build build -j` — clean, no warnings.
+- `ctest --test-dir build --output-on-failure` — 28 tests: 27 passed, `integration_killswitch` skipped as designed (it needs a network namespace and the explicit opt-in).
+- `daemon_controls` starts the real daemon with the mock firewall backend: `set-kill-switch` with `exempt0=eth0, exempt1=wg0` round-trips through `kill-switch-settings`, and `exempt0="bad name"` is rejected.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+ctest --test-dir build -R "nft_rules|daemon_controls|killswitch_ui" --output-on-failure
+./build/maskwright-daemon --log /tmp/mw-m56.log --profiles /tmp/mw-m56-profiles.conf --kill-switch --expect-ip 198.51.100.7 --fw-backend mock --allow-lan &
+./build/maskwright
+```
+In Settings → Kill switch settings: each interface has a "Protect …" switch. Uncheck one, press Apply, then check it stayed unchecked after the screen refreshes and `/tmp/mw-m56.log` shows `exempt=1`. Re-check it and Apply again. The mock backend applies no real firewall rules. Without `--profiles /tmp/...` the daemon needs root for its default profile path; `/run/maskwright` must be owned by you for the UI to connect.
+
+**UI delivered**
+Settings → Kill switch settings card → one Protect switch per interface, a hint explaining the leak risk, and the existing Apply button sends the list.
+
+**Not tested / known gaps**
+- The screen was not opened on a real display; the switch-to-exemption logic is covered headlessly, but layout and widget behavior are not visually verified.
+- No real nftables rules were applied; the generated line is asserted as text and its `nft` syntax was not machine-checked.
+- Exemptions are lost on daemon restart (M5.9 owns persistence).
+- There is no daemon CLI flag for exemptions; they are set through the UI over IPC.
+
+**Risks or decisions I made**
+- Fail-closed semantics: the stored list is an *exemption* list, empty by default. A newly created adapter is protected until explicitly exempted, which matches F9's "no gap" requirement. Unchecking is the only way to let traffic out beside loopback, pins and LAN.
+- Names are limited to `[A-Za-z0-9_.:-]` and shorter than IFNAMSIZ so they can never inject nft syntax.
+- Cap is 16 exempt interfaces; extra toggles are ignored in the UI and rejected by the daemon.
+- The exemption line is emitted before the DNS and IPv6 drops: an exempt interface is fully outside the kill switch, by definition.
+
+**Proposed next task**
+M6.2: rule model + compiler + golden tests.
+
+Confirmed by owner: 2026-12-13 (chat: "let's first move on with the next step of the program. we could test all these later")
+
+---
+
+## Task M5.6: choose which interfaces the kill switch protects (UI + daemon) — revision 2, awaiting your confirmation (2026-12-13 20:51 +0330)
+
+**What I did**
+Fixed the reported bug: the Allow IPv6 switch (and the same bug affected Allow LAN, auto-resume and the pin count) flipped back about a second after you toggled it. The screen refreshes the kill switch settings from the daemon every second, and that refresh was overwriting the form fields even when it was not supposed to reload the form. Now a refresh only re-reads the settings when the tab is opened; while you are editing, your toggles stay as you set them.
+
+About "Allow IPv6 through tunnel names": IPv6 is the most common leak, so the blocked ruleset drops all IPv6 by default. If your VPN carries IPv6, that would break IPv6 inside the tunnel, so this switch allows IPv6 only when it leaves through an interface whose name looks like a tunnel (`tun*`, `wg*`, `ppp*`, `tap*`, `ipsec*`, `vti*`, `gre*`, `sit*`, `nordlynx*`, `tailscale*`, `utun*`, `zt*`) and keeps dropping it everywhere else. It is name-based because the interface name is the portable signal we have; it does not affect IPv4.
+
+**Files changed**
+- `src/ui/main.c` — `read_kill_switch_settings()` only fills the form fields when the tab is first loaded, not on the per-second refresh.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake --build build -j` — clean, no warnings.
+- `ctest --test-dir build --output-on-failure` — 28 tests: 27 passed, `integration_killswitch` skipped as designed.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+./build/maskwright-daemon --log /tmp/mw-m56.log --profiles /tmp/mw-m56-profiles.conf --kill-switch --expect-ip 198.51.100.7 --fw-backend mock --allow-lan &
+./build/maskwright
+```
+In Settings → Kill switch settings, toggle "Allow IPv6 through tunnel names" and "Allow LAN traffic", wait several seconds: they should stay as you set them. Press Apply, leave the tab and come back: the saved values are shown. (Leaving the tab still discards unsaved edits by design.)
+
+**UI delivered**
+Same Settings → Kill switch settings card; its switches now stay where you put them.
+
+**Not tested / known gaps**
+- The fix was not exercised in a real window: I cannot click the UI here, so it is verified by reading the refresh path and by the existing headless tests only.
+- Everything else from the M5.6 report still applies (no real nftables rules were applied, exemptions are not persisted until M5.9).
+
+**Risks or decisions I made**
+- I did not add an automated test for this: reproducing it needs a running daemon plus a UI event loop, and the existing UI tests do not have a daemon fixture. The change is a four-line reordering in the refresh path.
+- Unsaved edits are still discarded when you leave the tab; that is the M5.5 design, not a regression.
+
+**Proposed next task**
+M6.2: rule model + compiler + golden tests.
+
+Confirmed by owner: 2026-12-13 (chat: "let's first move on with the next step of the program. we could test all these later")

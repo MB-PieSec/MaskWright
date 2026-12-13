@@ -9,6 +9,8 @@
  * the system. */
 
 #define MW_NFT_MAX_PINS 4
+#define MW_NFT_MAX_EXEMPT 16
+#define MW_NFT_IFNAME_MAX 16 /* IFNAMSIZ */
 #define MW_NFT_ADDR_MAX 46 /* longest IPv6 text plus NUL */
 
 /* Firewall mark on the daemon's own resolver/check sockets (SO_MARK). The
@@ -26,7 +28,16 @@ typedef struct mw_nft_config {
     int ipv6_allow_tunnel; /* M4.4: allow ip6 only via recognized tunnel names */
     size_t pin_count;
     mw_nft_pin pins[MW_NFT_MAX_PINS];
+    /* Interfaces exempted from the kill switch (M5.6). Empty means every
+     * interface is protected, which is the fail-closed default: a new
+     * adapter is covered until the user explicitly exempts it by name. */
+    size_t exempt_count;
+    char exempt[MW_NFT_MAX_EXEMPT][MW_NFT_IFNAME_MAX];
 } mw_nft_config;
+
+/* Linux interface name that is safe to embed in nft text: non-empty, shorter
+ * than MW_NFT_IFNAME_MAX, and only [A-Za-z0-9_.:-]. */
+int mw_nft_ifname_valid(const char *name);
 
 /* Parses "1.2.3.4:51820" or "[2001:db8::1]:51820" into a pin. Hostnames and
  * port 0 are rejected: the kill-switch exception must be a literal address,
@@ -34,9 +45,9 @@ typedef struct mw_nft_config {
 mw_err mw_nft_pin_parse(const char *text, mw_nft_pin *out);
 
 /* Renders the "blocked" ruleset: drop all output except loopback, the pinned
- * endpoints, and (optionally) LAN ranges. The text replaces the product's
- * table as a whole. MW_ERR_INVALID for bad arguments/pins, MW_ERR_RANGE when
- * out is too small. */
+ * endpoints, exempt interfaces, and (optionally) LAN ranges. The text replaces
+ * the product's table as a whole. MW_ERR_INVALID for bad arguments/pins/names,
+ * MW_ERR_RANGE when out is too small. */
 mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap);
 
 #endif /* MW_NFT_RULES_H */

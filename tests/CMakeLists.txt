@@ -120,6 +120,10 @@ add_executable(test_profiles_ui test_profiles_ui.c)
 target_link_libraries(test_profiles_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME profiles_ui COMMAND test_profiles_ui)
 
+add_executable(test_killswitch_ui test_killswitch_ui.c)
+target_link_libraries(test_killswitch_ui PRIVATE mw_common mw_hardening cui::cui)
+add_test(NAME killswitch_ui COMMAND test_killswitch_ui)
+
 # Integration tests change real firewall state, so they only run inside their
 # own network namespace and only with MW_ALLOW_INTEGRATION=1 (AGENTS.md §12).
 # Without the opt-in the script exits 77, which CTest reports as skipped.

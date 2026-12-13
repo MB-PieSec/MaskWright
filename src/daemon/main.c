@@ -343,7 +343,7 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
                                        uint64_t id)
 {
     char pin_text[128];
-    char buf[1024];
+    char buf[2048];
     size_t used = 0;
     int n, i;
 
@@ -387,6 +387,18 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
             return;
         n = snprintf(buf + used, sizeof buf - used,
                      ",\"pin%u\":\"%s\"", (unsigned)i, pin_text);
+        if (n < 0 || (size_t)n >= sizeof buf - used)
+            return;
+        used += (size_t)n;
+    }
+    n = snprintf(buf + used, sizeof buf - used, ",\"exempt_count\":%zu",
+                 d->nft_cfg.exempt_count);
+    if (n < 0 || (size_t)n >= sizeof buf - used)
+        return;
+    used += (size_t)n;
+    for (i = 0; i < (int)d->nft_cfg.exempt_count; i++) {
+        n = snprintf(buf + used, sizeof buf - used, ",\"exempt%u\":\"%s\"",
+                     (unsigned)i, d->nft_cfg.exempt[i]);
         if (n < 0 || (size_t)n >= sizeof buf - used)
             return;
         used += (size_t)n;
@@ -583,6 +595,25 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         cfg.pin_count++;
     }
 
+    /* Replace-all, like pins. Absent means no exemption: protect everything. */
+    if (!mw_json_uint(req, "exempt_count", &count))
+        count = 0;
+    if (count > MW_NFT_MAX_EXEMPT)
+        { reply_error(d, conn, id, "bad exempt interface count"); return; }
+    cfg.exempt_count = 0;
+    for (i = 0; i < count; i++) {
+        char key[16];
+        const char *name;
+
+        (void)snprintf(key, sizeof key, "exempt%llu", (unsigned long long)i);
+        name = mw_json_str(req, key);
+        if (!name || !mw_nft_ifname_valid(name))
+            { reply_error(d, conn, id, "invalid exempt interface"); return; }
+        (void)snprintf(cfg.exempt[cfg.exempt_count], MW_NFT_IFNAME_MAX, "%s",
+                       name);
+        cfg.exempt_count++;
+    }
+
     if (enabled) {
         const char *expected_text = mw_json_str(req, "expected");
 
@@ -606,8 +637,9 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     d->nft_cfg = cfg;
     d->auto_resume = (unsigned)auto_resume;
     log_line(d, MW_LOG_INFO,
-             "kill switch settings changed over ipc: enabled=%llu, pins=%zu",
-             (unsigned long long)enabled, cfg.pin_count);
+             "kill switch settings changed over ipc: enabled=%llu, pins=%zu,"
+             " exempt=%zu", (unsigned long long)enabled, cfg.pin_count,
+             cfg.exempt_count);
     reply_ok(conn, id);
 }
 

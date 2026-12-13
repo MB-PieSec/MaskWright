@@ -6,6 +6,26 @@
 #include <stdlib.h>
 #include <string.h>
 
+int mw_nft_ifname_valid(const char *name)
+{
+    size_t i, len;
+
+    if (!name)
+        return 0;
+    len = strlen(name);
+    if (len == 0 || len >= MW_NFT_IFNAME_MAX)
+        return 0;
+    for (i = 0; i < len; i++) {
+        char c = name[i];
+
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.' ||
+              c == ':'))
+            return 0;
+    }
+    return 1;
+}
+
 mw_err mw_nft_pin_parse(const char *s, mw_nft_pin *out)
 {
     const char *host = s;
@@ -119,6 +139,8 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
         return MW_ERR_INVALID;
     if (cfg->pin_count > MW_NFT_MAX_PINS)
         return MW_ERR_RANGE;
+    if (cfg->exempt_count > MW_NFT_MAX_EXEMPT)
+        return MW_ERR_RANGE;
 
     out[0] = '\0';
     o.p = out;
@@ -140,6 +162,20 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
         snprintf(line, sizeof line, "        meta mark 0x%08x accept\n",
                  MW_FW_MARK);
         put(&o, line);
+    }
+
+    if (cfg->exempt_count > 0) {
+        put(&o, "        oifname { ");
+        for (i = 0; i < cfg->exempt_count; i++) {
+            if (!mw_nft_ifname_valid(cfg->exempt[i]))
+                return MW_ERR_INVALID;
+            if (i > 0)
+                put(&o, ", ");
+            put(&o, "\"");
+            put(&o, cfg->exempt[i]);
+            put(&o, "\"");
+        }
+        put(&o, " } accept\n");
     }
 
     if (cfg->dns_takeover) {

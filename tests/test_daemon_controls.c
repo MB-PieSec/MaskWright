@@ -302,6 +302,8 @@ int main(void)
                            "\"enabled\":1,\"expected\":\"203.0.113.7\","
                            "\"allow_lan\":1,\"allow_ipv6_tunnel\":1,"
                            "\"pin_count\":1,\"pin0\":\"198.51.100.1:51820\","
+                           "\"exempt_count\":2,\"exempt0\":\"eth0\","
+                           "\"exempt1\":\"wg0\","
                            "\"auto_resume\":45}", 6, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
@@ -311,6 +313,17 @@ int main(void)
         MW_CHECK(mw_json_uint(&reply, "pin_count", &value) && value == 1);
         MW_CHECK(mw_json_uint(&reply, "auto_resume", &value) && value == 45);
         MW_CHECK_STR(mw_json_str(&reply, "pin0"), "198.51.100.1:51820");
+        MW_CHECK(mw_json_uint(&reply, "exempt_count", &value) && value == 2);
+        MW_CHECK_STR(mw_json_str(&reply, "exempt0"), "eth0");
+        MW_CHECK_STR(mw_json_str(&reply, "exempt1"), "wg0");
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":1,\"expected\":\"203.0.113.7\","
+                           "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                           "\"pin_count\":0,\"exempt_count\":1,"
+                           "\"exempt0\":\"bad name\",\"auto_resume\":0}",
+                           6, &reply) == -1);
 
         MW_CHECK(send_json(socket_path,
                            "{\"id\":6,\"cmd\":\"set-kill-switch\","

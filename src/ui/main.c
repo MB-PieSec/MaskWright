@@ -74,6 +74,9 @@ typedef struct ui_strings {
     const char *ks_expected;
     const char *ks_allow_lan;
     const char *ks_allow_ipv6;
+    const char *ks_ifaces;
+    const char *ks_iface_format;
+    const char *ks_ifaces_hint;
     const char *ks_auto_resume;
     const char *ks_pins;
     const char *ks_pin_format;
@@ -149,7 +152,7 @@ static const ui_strings text = {
     "Each endpoint must be an https:// URL without spaces or quotes.",
     "Could not read settings from the daemon.",
     "Interfaces",
-    "The kill switch currently covers all interfaces; selecting individual ones is not implemented yet.",
+    "Protection is switched per interface in the kill switch card below.",
     "No interfaces reported.",
     "Tunnel",
     "Physical",
@@ -160,6 +163,9 @@ static const ui_strings text = {
     "Expected IP",
     "Allow LAN traffic",
     "Allow IPv6 through tunnel names",
+    "Interfaces the kill switch protects",
+    "Protect %s",
+    "Unchecking an interface exempts it from the kill switch while it blocks. Only do that when you know what leaves through it: exempt traffic can leak your real IP.",
     "Auto-resume seconds (0 disables)",
     "Pinned VPN endpoints",
     "Pinned endpoint %d",
@@ -369,10 +375,47 @@ typedef struct kill_switch_settings_state {
     size_t pin_count;
     int allow_lan;
     int allow_ipv6_tunnel;
+    char exempt[MW_NFT_MAX_EXEMPT][MW_NFT_IFNAME_MAX];
+    size_t exempt_count;
     double auto_resume;
     cui_tone notice_tone;
     const char *notice;
 } kill_switch_settings_state;
+
+static int exempted(const kill_switch_settings_state *settings,
+                    const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < settings->exempt_count; i++) {
+        if (strcmp(settings->exempt[i], name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+static void set_exempt(kill_switch_settings_state *settings, const char *name,
+                       int exempt)
+{
+    size_t i;
+
+    for (i = 0; i < settings->exempt_count; i++) {
+        if (strcmp(settings->exempt[i], name) != 0)
+            continue;
+        if (!exempt) {
+            settings->exempt_count--;
+            memcpy(settings->exempt[i], settings->exempt[settings->exempt_count],
+                   MW_NFT_IFNAME_MAX);
+            settings->exempt[settings->exempt_count][0] = '\0';
+        }
+        return;
+    }
+    if (exempt && settings->exempt_count < MW_NFT_MAX_EXEMPT) {
+        (void)snprintf(settings->exempt[settings->exempt_count],
+                       MW_NFT_IFNAME_MAX, "%s", name);
+        settings->exempt_count++;
+    }
+}
 
 static int read_kill_switch_settings(const char *socket_path,
                                      kill_switch_settings_state *settings,
@@ -382,6 +425,7 @@ static int read_kill_switch_settings(const char *socket_path,
         "{\"id\":6,\"cmd\":\"kill-switch-settings\"}";
     mw_json_obj parsed;
     uint64_t enabled, allow_lan, allow_ipv6, count, auto_resume, i;
+    uint64_t exempt_count;
     const char *value;
 
     if (!settings)
@@ -393,18 +437,19 @@ static int read_kill_switch_settings(const char *socket_path,
         !mw_json_uint(&parsed, "allow_ipv6_tunnel", &allow_ipv6) ||
         allow_ipv6 > 1 || !mw_json_uint(&parsed, "pin_count", &count) ||
         count > MW_NFT_MAX_PINS ||
+        !mw_json_uint(&parsed, "exempt_count", &exempt_count) ||
+        exempt_count > MW_NFT_MAX_EXEMPT ||
         !mw_json_uint(&parsed, "auto_resume", &auto_resume) ||
         auto_resume > MW_KS_AUTO_RESUME_MAX)
         return 0;
     settings->ok = 1;
+    if (!load_form)
+        return 1;
+    settings->enabled = (int)enabled;
     settings->allow_lan = (int)allow_lan;
     settings->allow_ipv6_tunnel = (int)allow_ipv6;
     settings->pin_count = (size_t)count;
     settings->auto_resume = (double)auto_resume;
-
-    if (!load_form)
-        return 1;
-    settings->enabled = (int)enabled;
     value = mw_json_str(&parsed, "expected");
     if (!value)
         return 0;
@@ -420,6 +465,22 @@ static int read_kill_switch_settings(const char *socket_path,
             if (!value)
                 return 0;
             if (snprintf(settings->pins[i], sizeof settings->pins[i], "%s", value) < 0)
+                return 0;
+        }
+    }
+    settings->exempt_count = (size_t)exempt_count;
+    for (i = 0; i < MW_NFT_MAX_EXEMPT; i++) {
+        char key[16];
+
+        settings->exempt[i][0] = '\0';
+        if (i < exempt_count) {
+            (void)snprintf(key, sizeof key, "exempt%llu",
+                           (unsigned long long)i);
+            value = mw_json_str(&parsed, key);
+            if (!value || !mw_nft_ifname_valid(value))
+                return 0;
+            if (snprintf(settings->exempt[i], sizeof settings->exempt[i],
+                         "%s", value) < 0)
                 return 0;
         }
     }
@@ -444,21 +505,33 @@ static int write_kill_switch_settings(const char *socket_path,
         if (mw_nft_pin_parse(settings->pins[i], &pin) != MW_OK)
             return -1;
     }
+    for (i = 0; i < settings->exempt_count; i++) {
+        if (!mw_nft_ifname_valid(settings->exempt[i]))
+            return -1;
+    }
 
     n = snprintf(request, sizeof request,
                  "{\"id\":6,\"cmd\":\"set-kill-switch\","
                  "\"enabled\":%d,\"expected\":\"%s\","
                  "\"allow_lan\":%d,\"allow_ipv6_tunnel\":%d,"
-                 "\"pin_count\":%zu,\"auto_resume\":%d",
+                 "\"pin_count\":%zu,\"exempt_count\":%zu,\"auto_resume\":%d",
                  settings->enabled, settings->enabled ? settings->expected : "",
                  settings->allow_lan, settings->allow_ipv6_tunnel,
-                 settings->pin_count, (int)settings->auto_resume);
+                 settings->pin_count, settings->exempt_count,
+                 (int)settings->auto_resume);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
     used = (size_t)n;
     for (i = 0; i < settings->pin_count; i++) {
         n = snprintf(request + used, sizeof request - used,
                      ",\"pin%zu\":\"%s\"", i, settings->pins[i]);
+        if (n < 0 || (size_t)n >= sizeof request - used)
+            return 0;
+        used += (size_t)n;
+    }
+    for (i = 0; i < settings->exempt_count; i++) {
+        n = snprintf(request + used, sizeof request - used,
+                     ",\"exempt%zu\":\"%s\"", i, settings->exempt[i]);
         if (n < 0 || (size_t)n >= sizeof request - used)
             return 0;
         used += (size_t)n;
@@ -844,6 +917,47 @@ static void draw_settings(cui_ctx *ui, const char *socket_path,
                     (void)cui_switch(ui, text.ks_allow_ipv6, &allow_ipv6,
                                      .description = NULL);
                     kill_switch->allow_ipv6_tunnel = allow_ipv6 ? 1 : 0;
+                    cui_label(ui, text.ks_ifaces);
+                    {
+                        char iflines[MW_JSON_STR_MAX];
+                        char *iface;
+
+                        (void)snprintf(iflines, sizeof iflines, "%s",
+                                       settings->interfaces);
+                        iface = iflines;
+                        if (!iface[0])
+                            cui_secondary(ui, text.settings_no_interfaces);
+                        while (iface && *iface) {
+                            char *nl = strchr(iface, '\n');
+                            char *space;
+
+                            if (nl)
+                                *nl = '\0';
+                            space = strrchr(iface, ' ');
+                            if (space) {
+                                char label[64];
+                                char name[MW_NFT_IFNAME_MAX];
+                                int len;
+                                bool protect;
+
+                                *space = '\0';
+                                len = snprintf(name, sizeof name, "%s", iface);
+                                if (len > 0 && (size_t)len < sizeof name) {
+                                    protect = !exempted(kill_switch, name);
+                                    (void)snprintf(label, sizeof label,
+                                                   text.ks_iface_format, name);
+                                    if (cui_switch(ui, label, &protect,
+                                                   .description = NULL))
+                                        set_exempt(kill_switch, name,
+                                                   !protect);
+                                }
+                            }
+                            if (!nl)
+                                break;
+                            iface = nl + 1;
+                        }
+                    }
+                    cui_secondary(ui, text.ks_ifaces_hint);
                     cui_number(ui, "kill-switch-auto-resume",
                                &kill_switch->auto_resume, 0,
                                MW_KS_AUTO_RESUME_MAX, .label = text.ks_auto_resume,

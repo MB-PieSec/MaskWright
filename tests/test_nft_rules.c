@@ -70,6 +70,37 @@ int main(void)
     expect(out, "meta nfproto ipv6 oifname { \"tun*\", \"wg*\"");
     expect(out, "\"tailscale*\", \"utun*\", \"zt*\" } accept");
 
+    /* Exempt interfaces are the only traffic let out beside loopback, pins and
+     * LAN. Names are validated because they are pasted into nft text. */
+    cfg.ipv6_allow_tunnel = 0;
+    cfg.allow_lan = 0;
+    cfg.pin_count = 0;
+    cfg.exempt_count = 1;
+    snprintf(cfg.exempt[0], sizeof cfg.exempt[0], "%s", "wg0");
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_OK);
+    expect(out, "oifname { \"wg0\" } accept");
+    cfg.exempt_count = 2;
+    snprintf(cfg.exempt[1], sizeof cfg.exempt[1], "%s", "eth0.100");
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_OK);
+    expect(out, "oifname { \"wg0\", \"eth0.100\" } accept");
+    snprintf(cfg.exempt[1], sizeof cfg.exempt[1], "%s", "eth0\" accept\n");
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_ERR_INVALID);
+    cfg.exempt_count = 0;
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_OK);
+    MW_CHECK(strstr(out, "oifname {") == NULL);
+    cfg.exempt_count = MW_NFT_MAX_EXEMPT + 1;
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_ERR_RANGE);
+    cfg.exempt_count = 0;
+
+    MW_CHECK(mw_nft_ifname_valid("wg0"));
+    MW_CHECK(mw_nft_ifname_valid("eth0.100"));
+    MW_CHECK(mw_nft_ifname_valid("123456789012345"));
+    MW_CHECK(!mw_nft_ifname_valid("1234567890123456"));
+    MW_CHECK(!mw_nft_ifname_valid(""));
+    MW_CHECK(!mw_nft_ifname_valid("bad name"));
+    MW_CHECK(!mw_nft_ifname_valid("bad\"name"));
+    MW_CHECK(!mw_nft_ifname_valid(NULL));
+
     /* Bad arguments. */
     MW_CHECK(mw_nft_ruleset(NULL, out, sizeof out) == MW_ERR_INVALID);
     MW_CHECK(mw_nft_ruleset(&cfg, NULL, 10) == MW_ERR_INVALID);

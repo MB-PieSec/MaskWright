@@ -48,6 +48,11 @@ table inet maskwright {
   WireGuard and OpenVPN). Hostnames are rejected: resolving DNS to find the
   kill-switch exception would defeat it.
 - `--allow-lan` allows the usual private IPv4 ranges and IPv6 ULA/link-local.
+- Interface exemptions (M5.6) add one line such as
+  `oifname { "wg0", "eth0.100" } accept`. An interface is only exempt when the
+  user explicitly names it; a newly created adapter stays protected. Names are
+  validated (`[A-Za-z0-9_.:-]`, shorter than IFNAMSIZ) before they reach nft
+  text.
 - The first three lines replace our table as a whole: create-if-missing, delete,
   recreate. Repeating an apply cannot stack rules.
 
