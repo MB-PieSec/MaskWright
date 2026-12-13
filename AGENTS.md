@@ -15,8 +15,14 @@ This file is the single source of truth for any AI coding agent working on this 
 3. **Wait for explicit confirmation.** Only an explicit reply from the owner such as "confirmed", "approved", or "next" counts. Silence, "looks ok I guess", or a question is **not** confirmation.
 4. **If the owner reports a problem**, fix it inside the same task, then submit a new completion report and wait again.
 5. **Commit only after confirmation.** One commit per confirmed task. Message format: `<area>: <what> (task <ID>)`. Do not push unless asked.
-6. **Track status in `docs/PROGRESS.md`**, using only these states: `pending`, `in-progress`, `awaiting-confirmation`, `confirmed`. Never mark a task `confirmed` yourself.
+6. **Track status in `docs/PROGRESS.md`**, using only these states: `pending`, `in-progress`, `awaiting-confirmation`, `confirmed`. Never mark a task `confirmed` (here or in `reports.md`) before the owner has explicitly confirmed it in chat.
 7. **Never claim something works if you did not run it.** If you could not test something (for example, Windows code written on Linux), say so plainly in the report.
+8. **Every feature task must also deliver its UI.** A feature is not done if the user can only reach it from the CLI or by editing a file. Each task that adds user-facing behavior must include the screen or control for it (with its states: loading, success, error, daemon unreachable). If the UI cannot be built in the same task, the report must say why and name the exact later task that delivers it. "UI later" without a task ID is not acceptable.
+9. **Every completion report must also be appended to `reports.md`.** This is the owner's existing file in the repo root (if it is not there, ask where it is; do not create a second one). Rules:
+   - Append the **exact same report** you post in chat, as a new entry at the end of the file, **before** you ask for confirmation. Add the date and time on the entry's heading line.
+   - The file is **append-only**. Never edit, reorder, or delete earlier entries.
+   - After the owner explicitly confirms the task, add one line under that task's entry: `Confirmed by owner: <date>`. If the owner reports a problem, add the new report as a **new entry** (for example "Task M2.2 — revision 2") instead of rewriting the old one.
+   - `reports.md` is committed together with the task's commit. A task with no `reports.md` entry is not finished.
 
 ### Completion report template
 
@@ -29,6 +35,7 @@ Use this exact structure after every task:
 **Files changed** (list, with one line each)
 **How I verified it** (exact commands run and their results)
 **How YOU can verify it** (exact commands/steps for the owner to run)
+**UI delivered** (which screen/control exposes this, or the later task ID that will)
 **Not tested / known gaps** (be honest, "none" only if true)
 **Risks or decisions I made** (anything you chose without asking)
 **Proposed next task** (do NOT start it)
@@ -277,6 +284,7 @@ Screens: Dashboard (current IP, region, tunnel, state, big status indicator), Pr
 - The UI shows what the daemon reports and never assumes. If the daemon is unreachable, show a red, unmissable state.
 - Dangerous actions (pause kill switch, wipe history) need a confirmation dialog.
 - All UI strings live in one table so translation is possible later.
+- **Every user-facing feature in this document must be reachable from the UI.** The CLI is an extra, not a substitute. Each feature's UI is delivered in the same task as the feature, or in a named later task (see [§0](#0-the-most-important-rule-task-confirmation-protocol), rule 8).
 
 ### F11. Identity profiles (central concept)
 
@@ -454,6 +462,13 @@ Each numbered item is **one task** and needs owner confirmation before the next 
 - M5.2 Kill switch status + pause/panic controls
 - M5.3 Event log screen
 - M5.4 Settings screen (endpoints, intervals, interfaces to protect)
+- M5.5 UI: kill switch settings (arm, expected IP, pinned endpoints, allow LAN, allow IPv6 in tunnel, auto-resume)
+- M5.6 UI + daemon: choose which interfaces the kill switch protects
+- M5.7 UI: DNS settings (enable the resolver, plain/DoT/DoH upstream, system takeover and restore)
+- M5.8 UI: geo source settings (online URL, offline DB, or off)
+- M5.9 Settings persistence: config file loaded at startup and rewritten on save
+- M5.10 UI: export the event log
+- M5.11 Unsafe-moments timeline in the event log
 
 **M6: Profiles and rules**
 - M6.1 Profile data model + storage + UI
@@ -471,11 +486,13 @@ Each numbered item is **one task** and needs owner confirmation before the next 
 - M8.1 TZ backend (Linux timedate1 D-Bus), store/revert original
 - M8.2 Global toggle + auto-revert + panic revert
 - M8.3 Profile-driven timezone modes
+- M8.4 UI: system-wide timezone toggle, display of original vs current timezone, instant revert button, per-profile timezone mode selector (`follow-ip` / `system` / `custom`), per-site timezone setting in the rules screen
 
 **M9: Per-app launcher (Tier 2)**
 - M9.1 cgroup v2 launcher + env (`TZ`, `LANG`)
 - M9.2 Per-app firewall rules via cgroup match
 - M9.3 Optional network namespace mode
+- M9.4 UI: Apps screen to add/remove launchable apps, assign a profile to each, launch them, and show which are running and under which profile
 
 **M10: Browser integration (Tier 3)**
 - M10.1 Native messaging host (C) + manifests for Firefox/Chromium
@@ -484,12 +501,14 @@ Each numbered item is **one task** and needs owner confirmation before the next 
 - M10.4 Extension: hostname reporting + interstitial page
 - M10.5 Hardened browser profile launcher
 - M10.6 Fingerprint consistency (fixed per-profile seed)
+- M10.7 UI: browser protection panel (extension status, mode choice, hardened launch)
 
 **M11: Verification and extras**
-- M11.1 Leak self-test + kill switch drill
-- M11.2 Reconnect command + endpoint pinning UX
-- M11.3 IP reputation check (optional)
-- M11.4 Panic shortcut / global hotkey helper (separate approval)
+- M11.1 Leak self-test + kill switch drill (daemon + `maskwrightctl selftest`)
+- M11.2 UI: Leak test screen with a run button, PASS/FAIL per check, plain-language explanation and fix steps for each failure, and a safe kill switch drill button
+- M11.3 Reconnect command + endpoint pinning (daemon) and its settings UI
+- M11.4 IP reputation check (optional, off by default) and its settings toggle with the "what will be sent" notice
+- M11.5 Panic shortcut / global hotkey helper (separate approval)
 
 **M12: Windows**
 - M12.1 Windows build of UI/CUI
@@ -539,4 +558,6 @@ Each numbered item is **one task** and needs owner confirmation before the next 
 - Claim code works without running it, or hide a failing test.
 - Invent CUI or system API names. Read the docs/headers, or ask.
 - Write secrets to logs, or store full URLs in history or logs.
+- Deliver a user-facing feature without its UI, unless the report names the exact later task that delivers it.
+- Skip adding the report to `reports.md`, or edit or delete earlier entries in it.
 - Hardcode the product name.

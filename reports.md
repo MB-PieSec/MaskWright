@@ -2183,3 +2183,157 @@ Or edit `/tmp/mw-prof/profiles.conf` by hand (`name|expect_ip|country|tz_mode|tz
 **Proposed next task**
 M6.1b: a Profiles screen (list, add, edit, delete) over these two IPC commands, using the same reload-on-tab-entry approach as Settings so typing is not overwritten.
 
+
+---
+
+### M6.1b — Profiles screen
+**Status:** awaiting-confirmation · **Commit:** not created yet
+
+**What I did**
+Added a Profiles tab: it lists the daemon's profiles as editable cards (name, expected IP, country, timezone mode with an IANA field when `custom` is chosen, locale), with Add and Delete buttons and one Apply that sends the whole set with `set-profiles`. A new profile gets a unique default name so it is valid without editing. The tab loads the list when you enter it and keeps your typing afterwards, so the once-a-second refresh no longer overwrites the form. While the daemon is unreachable the screen shows an error instead of an empty list. Local validation runs before sending, so a bad name, country or missing timezone shows a clear message rather than a daemon rejection.
+
+**Files changed**
+- `src/ui/main.c` — Profiles tab, `read_profiles()` / `write_profiles()`, add/remove helpers, draft validation, 17 new strings in the strings table; the per-request connection boilerplate was reduced to one `call_daemon()` helper now that a third and fourth caller needed it.
+- `docs/PROGRESS.md` — M6.1b moved to awaiting confirmation.
+- `reports.md` — this report.
+
+**How I verified it**
+- `cmake --build build -j` — succeeded with no warnings.
+- `ctest --test-dir build --output-on-failure` — 26 tests: 25 passed, `integration_killswitch` skipped as designed.
+- The daemon side of both calls was exercised manually earlier and again now: `set-profiles` with newline-escaped text returns `{"id":5,"ok":1}`, `profiles` returns the same two lines, and a restart reloads them from the file.
+- `git diff --check` — clean.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+cmake --build build -j
+./build/maskwright-daemon --log /tmp/maskwright-events.log &
+./build/maskwright
+```
+Open the Profiles tab: add a profile, change its country and timezone mode to Custom, press Apply (should show "Profiles saved"), then restart the daemon and reopen the tab — the profile should still be there. Delete it and Apply to remove it. Enter three letters as a country or choose Custom with an empty timezone and Apply should refuse with the validation message.
+
+Note: the daemon keeps its profiles in `/var/lib/<slug>/profiles.conf` by default, which needs root. For a non-root run, add `--profiles /tmp/profiles.conf` to the daemon command.
+
+**Not tested / known gaps**
+- The screen was not opened on a display here: layout, scrolling, the dropdown and focus behaviour are unverified. This is the main gap.
+- No automated test covers the UI code; the profile parsing and IPC it relies on are covered.
+- Nothing enforces profiles yet — no timezone, locale or firewall effect. The screen says so.
+- Deleting a card renumbers the widget ids of the cards after it; typed-but-unapplied text in those later cards may shift. Apply before deleting if that matters.
+- Profiles cannot be reordered; rules-by-name do not need an order yet.
+
+**Risks / decisions I made**
+- Replace-all semantics: Apply sends the complete list, so a stale window could drop a profile added elsewhere (only one UI and no other writers exist today).
+- The UI validates with the same `mw_profiles_format()` the daemon uses, so "invalid" is decided in one place.
+- Pulled the duplicated connect/send/recv/parse code into `call_daemon()`: four copies had accumulated, and the new screen needed a fourth. Behaviour of the existing panels is unchanged (`read_status` still requires a running daemon with a pid).
+
+**Proposed next task**
+M6.2: rule model + compiler + golden tests (rules map sites/apps to profiles), which is what finally gives profiles an effect.
+
+
+---
+
+## Task H1: PROGRESS sync + UI reachability audit — awaiting your confirmation (2026-12-13 18:07 +0330)
+
+**What I did**
+Re-read AGENTS.md after the update, then brought `docs/PROGRESS.md` in line with the new §13 list: added M8.4 (timezone UI) and M9.4 (Apps screen), and renumbered M11 to M11.1–M11.5 with the leak test split into daemon/CLI (M11.1) and screen (M11.2). I then audited everything already built against rule 8 and F10: for each user-facing feature I checked whether the UI can reach it, and for the ones it cannot, named the delivering task or proposed one. Eight gaps exist; the biggest is that the kill switch is armed and configured only through daemon flags.
+
+**Files changed**
+- `docs/PROGRESS.md` — M8.4 and M9.4 added; M11.1–M11.5 renumbered and retitled to match AGENTS.md §13.
+- `reports.md` — this entry (appended).
+- Nothing else: `AGENTS.md` is your edit and stays uncommitted; `src/ui/main.c` (M6.1b) also stays uncommitted until you confirm it.
+
+**Features built so far with no UI path**
+
+| # | Feature (already built) | Reachable today via | UI today | Task that delivers the UI |
+|---|---|---|---|---|
+| 1 | Kill switch: arm, expected IP, pinned endpoint, allow LAN, allow IPv6 in tunnel, auto-resume | daemon flags `--kill-switch --expect-ip --pin --allow-lan --allow-ipv6-tunnel --auto-resume` | Dashboard shows state and pause/panic/resume only; nothing arms it | **propose M5.5** |
+| 2 | Interfaces to protect (F9) | daemon protects every interface; Settings lists them | read-only list, no selection | **propose M5.6** (daemon + UI) |
+| 3 | DNS: resolver, upstream (plain/DoT/DoH), system takeover and restore | `--dns-listen --dns-upstream --dns-doh --dns-dot --dns-takeover`, `maskwrightctl dns-restore` | none | **propose M5.7** |
+| 4 | Geo source: online URL, offline DB, or off | `--geo-url`, `--geo-db` | Dashboard shows the derived location only | **propose M5.8** |
+| 5 | Settings persistence (endpoints, interval, and all of the above) | none — values reset when the daemon restarts | UI says "lost when it restarts" | **propose M5.9** |
+| 6 | Event log export (F20) | nothing, not even the CLI | log view only | **propose M5.10** |
+| 7 | Unsafe-moments timeline (F20) | nothing | none | **propose M5.11** |
+| 8 | Browser protection: extension status and mode choice (M10, not built yet) | planned: extension plus hardened launcher | no UI task exists in §13 | **propose M10.7** |
+
+Already covered or deliberately CLI-only:
+
+- Covered: IP check endpoints and poll interval (Settings), profiles (Profiles), kill switch state with pause/resume/panic (Dashboard), event log (View), status (`maskwrightctl status` is an extra).
+- Operational or emergency only, no UI wanted: `--socket`, `--log`, `--profiles`, `--fw-backend`, `--resolvconf`, `--nm-conf` (set by the service or packaging, M13.2); `maskwrightctl fw dry-run|apply --dev-revert-after` and `disarm` (dev safety and recovery, §9 — they must work when the UI is broken).
+- Site history: M7.3 delivers the mismatch dialog and M7.4 the allow/remember/block, wipe/export/forget actions, so its UI is covered; I would still add "Site history screen" to M7.4's title so rule 8 has an explicit target.
+- The app does not install or start as a service yet, so today the UI needs a manually started daemon. M13.2 packages that; it is not a UI gap.
+
+**How I verified it**
+- Compared the two task lists mechanically: extracted `M<major>.<minor>` ids from AGENTS.md §13 and from `docs/PROGRESS.md`, then `comm`'ed them. The only differences are your earlier approved splits (M2.4a/b, M3.2a/b, M4.2a/b/c, M4.5a/b, M6.1a/b); nothing from the new list is missing and nothing unexpected was added.
+- Re-checked every row above against the code: daemon flags in `src/daemon/main.c`, CLI subcommands in `src/cli/main.c`, IPC command names in `handle_conn`, and the fields `reply_status` returns.
+- `git diff --check` — clean.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+grep -n "M8.4\|M9.4\|M11\." docs/PROGRESS.md
+grep -n "M8.4\|M9.4\|M11\." AGENTS.md
+./build/maskwright-daemon --help 2>&1 | head -20   # the flag surface in the table
+./build/maskwrightctl --help 2>&1 | head -12
+```
+Then look for a way to arm the kill switch from the UI: Dashboard and Settings have none.
+
+**UI delivered**
+Not applicable — no code changed. The deliverable of this task is the gap list above, which gives every missing UI a task id or a proposal.
+
+**Not tested / known gaps**
+- The audit covers features that exist in code; features from M6.2 onward are judged only by their task text.
+- M6.1b (Profiles screen) is still `awaiting-confirmation` and is untouched here.
+- The eight proposed tasks are proposals only and are not yet in PROGRESS.md.
+
+**Risks or decisions I made**
+- PROGRESS.md is kept exactly in sync with AGENTS.md §13; I did not quietly add the proposals, so the file remains the approved list. A follow-up (H2) can add whichever ones you approve.
+- I classed the path/backend flags and the `fw`/`disarm` commands as operational or emergency tooling rather than user features, which is why they stay CLI-only.
+- `dns-restore` is the one recovery action a user may genuinely need, so it is folded into the proposed DNS settings task rather than left in the CLI.
+
+**Proposed next task**
+H2: insert the approved tasks from the table above into PROGRESS.md (docs only, no code). M6.1b still needs your confirmation before it can be committed, and M6.2 stays blocked until you say so.
+
+Confirmed by owner: 2026-12-13 (chat: "insert")
+
+
+---
+
+## Task H2: insert the UI-gap tasks into PROGRESS — awaiting your confirmation (2026-12-13 18:10 +0330)
+
+**What I did**
+Inserted all eight proposals from the H1 audit into `docs/PROGRESS.md` as `pending` rows: M5.5 kill switch settings, M5.6 interface selection, M5.7 DNS settings, M5.8 geo source, M5.9 settings persistence, M5.10 event log export, M5.11 unsafe-moments timeline, and M10.7 browser protection panel. Their titles say what the screen must contain so rule 8 has something to check against. No code changed and no existing task's status changed.
+
+**Files changed**
+- `docs/PROGRESS.md` — eight new rows (M5.5–M5.11 after M5.4, M10.7 after M10.6), all `pending`.
+- `reports.md` — this entry (appended).
+
+**How I verified it**
+- Extracted the task ids from AGENTS.md §13 and from `docs/PROGRESS.md` and `comm`'ed them: PROGRESS now contains exactly the §13 ids, your approved splits (M2.4a/b, M3.2a/b, M4.2a/b/c, M4.5a/b, M6.1a/b) and the eight new ids; nothing else.
+- `git diff --check` — clean.
+
+**How YOU can verify it**
+```bash
+cd ~/MaskWright
+grep -n "M5\.\(5\|6\|7\|8\|9\|10\|11\)\|M10\.7" docs/PROGRESS.md
+grep -n "M5\.4\|M6\.1" docs/PROGRESS.md
+```
+The new rows are between M5.4 and M6.1a, and M10.7 follows M10.6.
+
+**UI delivered**
+Not applicable — docs only. The inserted rows are themselves the UI tasks that close the gaps found in H1.
+
+**Not tested / known gaps**
+- `AGENTS.md` §13 does not contain these eight rows, so the source of truth and PROGRESS now differ by design. Say the word and I add the same rows to AGENTS.md.
+- I did not retitle M7.4 to mention the site history screen; that changes the source of truth and needs your okay.
+- M6.1b is still `awaiting-confirmation`, and H1 plus this task are uncommitted.
+
+**Risks or decisions I made**
+- Read "insert" as all eight proposals rather than a subset.
+- Kept them `pending`: nothing starts until you pick one.
+- Numbered the new rows M5.5–M5.11 so the UI catch-up sits with the other UI-shape tasks, even though the features they configure were built in M2–M4.
+
+**Proposed next task**
+Add the same eight rows to AGENTS.md §13 so both files agree (docs only), then confirm and commit H1, H2 and M6.1b in that order. M6.2 stays blocked until you say so.
+
+Confirmed by owner: 2026-12-13 (chat: "add them and commit")
+

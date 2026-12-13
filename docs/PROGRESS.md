@@ -39,8 +39,15 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M5.2 | Kill switch status + pause/panic controls | confirmed |
 | M5.3 | Event log screen | confirmed |
 | M5.4 | Settings screen (endpoints, intervals, interfaces to protect) | confirmed |
+| M5.5 | UI: kill switch settings (arm, expected IP, pinned endpoints, allow LAN, allow IPv6 in tunnel, auto-resume) | pending |
+| M5.6 | UI + daemon: choose which interfaces the kill switch protects | pending |
+| M5.7 | UI: DNS settings (enable the resolver, plain/DoT/DoH upstream, system takeover and restore) | pending |
+| M5.8 | UI: geo source settings (online URL, offline DB, or off) | pending |
+| M5.9 | Settings persistence: config file loaded at startup and rewritten on save | pending |
+| M5.10 | UI: export the event log | pending |
+| M5.11 | Unsafe-moments timeline in the event log | pending |
 | M6.1a | Profile data model + file storage + IPC (split from M6.1) | confirmed |
-| M6.1b | Profiles UI screen | pending |
+| M6.1b | Profiles UI screen | awaiting-confirmation |
 | M6.2 | Rule model + compiler + golden tests | pending |
 | M6.3 | Rules UI | pending |
 | M6.4 | Apply rules to firewall/resolver | pending |
@@ -51,19 +58,23 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M8.1 | TZ backend (Linux timedate1 D-Bus), store/revert original | pending |
 | M8.2 | Global toggle + auto-revert + panic revert | pending |
 | M8.3 | Profile-driven timezone modes | pending |
+| M8.4 | UI: system-wide timezone toggle, original vs current timezone, instant revert, per-profile mode selector, per-site timezone in the rules screen | pending |
 | M9.1 | cgroup v2 launcher + env (TZ, LANG) | pending |
 | M9.2 | Per-app firewall rules via cgroup match | pending |
 | M9.3 | Optional network namespace mode | pending |
+| M9.4 | UI: Apps screen (add/remove apps, assign profile, launch, show running apps and their profile) | pending |
 | M10.1 | Native messaging host (C) + manifests for Firefox/Chromium | pending |
 | M10.2 | Extension: WebRTC policy | pending |
 | M10.3 | Extension: geolocation + timezone + locale overrides | pending |
 | M10.4 | Extension: hostname reporting + interstitial page | pending |
 | M10.5 | Hardened browser profile launcher | pending |
 | M10.6 | Fingerprint consistency (fixed per-profile seed) | pending |
-| M11.1 | Leak self-test + kill switch drill | pending |
-| M11.2 | Reconnect command + endpoint pinning UX | pending |
-| M11.3 | IP reputation check (optional) | pending |
-| M11.4 | Panic shortcut / global hotkey helper (separate approval) | pending |
+| M10.7 | UI: browser protection panel (extension status, mode choice, hardened launch) | pending |
+| M11.1 | Leak self-test + kill switch drill (daemon + `maskwrightctl selftest`) | pending |
+| M11.2 | UI: Leak test screen (run button, PASS/FAIL per check, explanation and fix steps, safe drill button) | pending |
+| M11.3 | Reconnect command + endpoint pinning (daemon) and its settings UI | pending |
+| M11.4 | IP reputation check (optional, off by default) and its settings toggle with the "what will be sent" notice | pending |
+| M11.5 | Panic shortcut / global hotkey helper (separate approval) | pending |
 | M12.1 | Windows build of UI/CUI | pending |
 | M12.2 | WFP firewall backend + persistent boot filters | pending |
 | M12.3 | Windows timezone, named pipe IPC, service | pending |
