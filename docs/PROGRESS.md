@@ -99,7 +99,7 @@ Design authority is `DESIGN.md`. Same confirmation protocol as everything else: 
 | R6    | Event log restyle                                                                                                                                | confirmed |
 | R7a   | Settings structure: tabs, Kill switch and DNS tabs, unsaved-changes feedback, toasts and inline errors (behavior unchanged)                      | confirmed   |
 | R7b1  | Appearance end to end: daemon stores theme (light/dark/system), accent and reduce motion over IPC; UI applies them and adds the Appearance tab        | confirmed   |
-| R7b2  | Settings, Network tab restyle: hints, dirty gating, toast/inline feedback, read-only interface cards                                              | pending     |
+| R7b2  | Settings, Network tab restyle: hints, one dirty-gated Apply for IP checks and geo, toast/inline feedback, read-only interface cards                  | confirmed   |
 | R8    | Profiles restyle (including the stable per-profile id fix)                                                                                        | pending     |
 | R9    | Polish pass: loading/empty/error states, contrast in both themes, focus order, minimum size, reduced motion, software renderer; "as built" notes  | pending     |
 

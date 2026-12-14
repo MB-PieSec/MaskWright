@@ -3963,3 +3963,119 @@ R7b2: Settings, Network tab restyle (hints, dirty gating, toast/inline feedback,
 read-only interface card). Do not start until you confirm R7b1.
 
 Confirmed by owner: 2026-12-14
+
+## Task R7b2: Settings, Network tab restyle — awaiting your confirmation (2026-12-14 21:21 +0330)
+
+**What I did**
+The Network tab now matches the Kill switch and DNS tabs. It is three cards: "IP
+endpoints and polling", "Location source" and a read-only "Interfaces" list with
+Tunnel / Physical / Other badges; every option has a plain-language hint under
+it and the endpoints card explains that nothing is contacted unless an https://
+URL is listed. Editing anything marks the form dirty, which turns on the single
+Apply at the bottom-right and shows the "Unsaved changes" tag by the tabs; a
+successful save shows a toast, and a rejection stays inline under the card that
+was rejected. Because IP checks and the location source are two separate daemon
+commands, that one Apply saves only the groups you changed: if only IP checks
+changed, only they are written; if both changed and one fails, the error appears
+under the failing card and the other group's change still stays applied (it was
+saved, so its dirty mark is cleared). The "Fill with suggested endpoints"
+button is now an outline secondary action and marks the form dirty instead of
+saving silently. I also corrected the interfaces hint, which said the per-
+interface switches were "in the kill switch card below" — they are in the Kill
+switch tab, not below.
+
+**Files changed**
+- `src/ui/page_settings.c` — the Network tab rebuilt as three cards with hints,
+  dirty tracking for both groups, one gated Apply with per-group inline errors
+  and a single success toast; the unsaved badge now includes section 2 (either
+  group dirty).
+- `src/ui/state.h` — `dirty` on `settings_state` and `geo_settings_state`; the
+  tab comment now covers all four tabs.
+- `src/ui/ui.h` / `src/ui/strings.c` — removed the two strings that became
+  unreachable (`geo_save`, `geo_saved`: the location card no longer has its own
+  Apply), and reworded `settings_interfaces_hint`. Still 167 fields / 167
+  values.
+- `tests/test_settings_ui.c` — Network tab Apply gating: a clean form saves
+  nothing, a dirty IP-checks form reports the unreachable daemon under that
+  card and keeps its dirty mark, and a dirty location form reports under its own
+  card.
+- `src/ui/demo.c`, `scripts/ui_shots.sh` — new `settings-network-unsaved` demo
+  state (badge + enabled Apply).
+- `docs/screenshots/settings-network.png`, `settings-network-unsaved.png` —
+  new/re-shot, plus the rest re-shot by the script.
+
+**How I verified it**
+- `cmake --build build --clean-first -j` -> **0 warnings, 0 errors**;
+  `ctest --test-dir build` -> **100% tests passed out of 33**.
+- `DISPLAY=:0 ./scripts/ui_shots.sh` -> 19 states saved. I looked at
+  `settings-network.png` (first card, hint under the interval, four endpoint
+  rows, disabled Apply) and `settings-network-unsaved.png` (tag by the tabs,
+  Apply enabled).
+- This display is 1366x768, so a normal 720px window only shows the first card.
+  To see the rest I rendered the same demo states twice with a temporary
+  content-scroll offset in `main.c` (removed afterwards, `grep` confirms no
+  diagnostic left): "Location source" with Off / Online / Offline, its two-line
+  description, the path field, the "Interfaces" card showing `wlan0 Physical`
+  and `tun0 Tunnel`, the hint pointing at the Kill switch tab, and Apply bottom-
+  right.
+- Live, against a real daemon: ran the daemon (mock firewall) and the UI in a
+  private mount namespace with the window forced onto the Network tab through a
+  temporary two-line diagnostic (also removed). The card showed the daemon's own
+  values (5-second interval, empty endpoints with the `https://` placeholder,
+  "Connected"), so the read path works with real data.
+- I could not click Apply against a live daemon headlessly (CUI has no pointer
+  injection outside the test renderer), so the write path is covered by the
+  daemon's IPC tests and the UI's gating test, not by a live click.
+
+**How YOU can verify it**
+1. `cmake --build build -j && ctest --test-dir build --output-on-failure`
+2. Open `docs/screenshots/settings-network.png` and
+   `docs/screenshots/settings-network-unsaved.png`.
+3. Live: daemon + UI as before, Settings -> Network. Type in an endpoint field:
+   the "Unsaved changes" tag appears and Apply enables. Press Apply: a green
+   toast appears and the tag clears. Change the location source to Online and
+   Apply: the URL template field appears and is saved with the same button.
+4. Stop the daemon, edit an endpoint and press Apply: the red inline error
+   appears under the IP endpoints card and the tag stays.
+
+**UI delivered**
+The Network tab, with its three cards, hints, one dirty-gated Apply, toast and
+inline errors, plus the read-only interface list.
+
+**Not tested / known gaps**
+- A partially successful Apply (one group saved, the other rejected) is handled
+  in code but not exercised by a test; the daemon would have to accept one
+  command and refuse the other in the same click. The UI test covers each group
+  failing alone.
+- Applying does not reset the other group's on-screen notice, so an older error
+  in the untouched card stays visible until its own next save. Same behaviour as
+  the earlier tabs and not something R7b2 changed.
+- `dirty` is not cleared when you leave and re-enter the tab (the form reloads
+  from the daemon but stays marked). Pre-existing behaviour in the R7a tabs;
+  I left it alone because fixing it means touching the shared load logic.
+- The online URL / offline path validation still comes from the daemon and shows
+  the existing inline wording; there is no per-field marker.
+- Reduced motion, software renderer and full contrast sweep are R9 items.
+- Screen still shows the compiled-in default settings path even when the daemon
+  runs with `--config` (unchanged known gap).
+
+**Risks or decisions I made**
+- **One Apply for two commands**, as I flagged before starting. It saves only
+  changed groups; errors land under the card they belong to; success is one
+  toast. The alternative (an Apply in the location card too) would break the
+  design rule of one primary button per tab.
+- Removing `geo_save` / `geo_saved` rather than leaving unreachable strings in
+  the table (AGENTS: no dead code).
+- Order of cards is IP checks, location source, interfaces, then Apply at the
+  bottom-right of the tab, following the design's tab description and its "one
+  primary button per tab, bottom-right" rule.
+- A new demo state (`settings-network-unsaved`) so the enabled-Apply look is in
+  the screenshots; it is demo-only and compiled out of release builds.
+- `DESIGN.md` and `AGENTS(1).md` remain untracked; not added.
+
+**Proposed next task**
+R8: Profiles restyle — the stable per-profile id fix plus the page's own
+treatment (dirty gating, hints, one primary action). Do not start until you
+confirm R7b2.
+
+Confirmed by owner: 2026-12-14

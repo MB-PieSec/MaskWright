@@ -39,6 +39,7 @@ states=(
     settings-dns
     settings-unsaved
     settings-network
+    settings-network-unsaved
     settings-appearance
     settings-unreachable
     profiles

@@ -187,6 +187,12 @@ int demo_apply(dashboard_state *d, const char *name)
         d->settings.section = 2;
         return 1;
     }
+    if (strcmp(name, "settings-network-unsaved") == 0) {
+        d->tab = 2;
+        d->settings.section = 2;
+        d->settings.dirty = 1;
+        return 1;
+    }
     if (strcmp(name, "settings-appearance") == 0) {
         d->tab = 2;
         d->settings.section = 3;

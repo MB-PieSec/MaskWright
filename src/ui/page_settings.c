@@ -312,10 +312,13 @@ static void appearance_tab(cui_ctx *ui, const char *socket_path,
     }
 }
 
-/* Unchanged controls until R7b2 restyles this tab. */
+/* One Apply for the whole tab: IP checks and the geo source are saved by two
+ * daemon commands, so each group reports its own failure inline and a toast
+ * only appears when both changed groups saved. */
 static void network_tab(cui_ctx *ui, const char *socket_path,
                         dashboard_state *dashboard)
 {
+    static const char *const geo_modes[] = { "Off", "Online", "Offline" };
     settings_state *settings = &dashboard->settings;
     geo_settings_state *geo = &dashboard->geo;
     char lines[MW_JSON_STR_MAX];
@@ -331,10 +334,11 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
         if (!settings->ok) {
             cui_alert(ui, text.settings_unavailable, .tone = CUI_TONE_DANGER);
         } else {
-            cui_number(ui, "interval", &settings->interval, MW_POLL_MIN_S,
-                       MW_POLL_MAX_S, .label = text.settings_interval,
-                       .step = 1, .suffix = "s");
-            cui_secondary(ui, text.settings_interval_hint);
+            if (cui_number(ui, "interval", &settings->interval, MW_POLL_MIN_S,
+                           MW_POLL_MAX_S, .label = text.settings_interval,
+                           .step = 1, .suffix = "s"))
+                settings->dirty = 1;
+            note(ui, text.settings_interval_hint, 0);
             cui_label(ui, text.settings_endpoints);
             for (i = 0; i < MW_ENDPOINT_MAX; i++) {
                 char label[32];
@@ -343,11 +347,13 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
                 (void)snprintf(label, sizeof label,
                                text.settings_endpoint_format, i + 1);
                 (void)snprintf(id, sizeof id, "endpoint%d", i);
-                cui_input(ui, id, settings->endpoints[i],
-                          sizeof settings->endpoints[i], .label = label,
-                          .placeholder = i == 0 ? "https://" : NULL);
+                if (cui_input(ui, id, settings->endpoints[i],
+                              sizeof settings->endpoints[i], .label = label,
+                              .placeholder = i == 0 ? "https://" : NULL) &
+                    CUI_CHANGED)
+                    settings->dirty = 1;
             }
-            cui_secondary(ui, text.settings_endpoints_hint);
+            note(ui, text.settings_endpoints_hint, 0);
             if (cui_button(ui, text.settings_endpoint_defaults,
                            .variant = CUI_BUTTON_OUTLINE)) {
                 static const char *const defaults[] = {
@@ -361,20 +367,9 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
                     (void)snprintf(settings->endpoints[j],
                                    sizeof settings->endpoints[j], "%s",
                                    defaults[j]);
+                settings->dirty = 1;
                 cui_toast(ui, text.settings_endpoint_filled,
                           .tone = CUI_TONE_INFO);
-            }
-            if (cui_button(ui, text.settings_save,
-                           .variant = CUI_BUTTON_PRIMARY)) {
-                int rc = save_settings(socket_path, settings);
-
-                settings->notice = rc == 1 ? text.settings_saved :
-                                   rc < 0 ? text.settings_invalid :
-                                            text.settings_unavailable;
-                settings->notice_tone = rc == 1 ? CUI_TONE_INFO :
-                                                  CUI_TONE_DANGER;
-                if (rc == 1)
-                    (void)read_settings(socket_path, settings, 1);
             }
             if (settings->notice)
                 cui_alert(ui, settings->notice,
@@ -382,9 +377,41 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
         }
     }
 
+    cui_card(ui, .id = "geo-settings", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        cui_heading(ui, text.geo_settings, 3);
+        cui_secondary(ui, text.geo_description);
+        if (!geo->ok) {
+            cui_alert(ui, text.geo_unavailable, .tone = CUI_TONE_DANGER);
+        } else {
+            int mode = geo->mode;
+
+            if (cui_segmented(ui, "geo-mode", geo_modes, 3, &mode,
+                              .full_width = true)) {
+                geo->mode = mode;
+                geo->dirty = 1;
+            }
+            if (geo->mode == 1) {
+                if (cui_input(ui, "geo-url", geo->url, sizeof geo->url,
+                              .label = text.geo_url,
+                              .placeholder = "https://ipwho.is/{ip}") &
+                    CUI_CHANGED)
+                    geo->dirty = 1;
+            } else if (geo->mode == 2) {
+                if (cui_input(ui, "geo-path", geo->path, sizeof geo->path,
+                              .label = text.geo_path,
+                              .placeholder = "/path/GeoLite2-City.mmdb") &
+                    CUI_CHANGED)
+                    geo->dirty = 1;
+            }
+            if (geo->notice)
+                cui_alert(ui, geo->notice, .tone = geo->notice_tone);
+        }
+    }
+
     cui_card(ui, .id = "network-interfaces", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_2, .width = CUI_FILL) {
-        cui_label(ui, text.settings_interfaces);
+        cui_heading(ui, text.settings_interfaces, 3);
         if (!line[0]) {
             cui_secondary(ui, text.settings_no_interfaces);
         } else {
@@ -422,41 +449,38 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
         cui_secondary(ui, text.settings_interfaces_hint);
     }
 
-    cui_card(ui, .id = "geo-settings", .pad = MW_UI_SPACE_4,
-             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
-        static const char *const modes[] = { "Off", "Online", "Offline" };
-        cui_heading(ui, text.geo_settings, 3);
-        cui_secondary(ui, text.geo_description);
-        if (!geo->ok) {
-            cui_alert(ui, text.geo_unavailable, .tone = CUI_TONE_DANGER);
-        } else {
-            int mode = geo->mode;
+    if (apply_row(ui, text.settings_save,
+                  settings->dirty || geo->dirty)) {
+        int ok = 1;
 
-            (void)cui_segmented(ui, "geo-mode", modes, 3, &mode,
-                                .full_width = true);
-            geo->mode = mode;
-            if (geo->mode == 1)
-                cui_input(ui, "geo-url", geo->url, sizeof geo->url,
-                          .label = text.geo_url,
-                          .placeholder = "https://ipwho.is/{ip}");
-            else if (geo->mode == 2)
-                cui_input(ui, "geo-path", geo->path, sizeof geo->path,
-                          .label = text.geo_path,
-                          .placeholder = "/path/GeoLite2-City.mmdb");
-            if (cui_button(ui, text.geo_save,
-                           .variant = CUI_BUTTON_PRIMARY)) {
-                int rc = write_geo_settings(socket_path, geo);
+        if (settings->dirty) {
+            int rc = save_settings(socket_path, settings);
 
-                geo->notice = rc == 1 ? text.geo_saved :
-                              rc < 0 ? text.geo_invalid :
-                                       text.geo_unavailable;
-                geo->notice_tone = rc == 1 ? CUI_TONE_INFO : CUI_TONE_DANGER;
-                if (rc == 1)
-                    (void)read_geo_settings(socket_path, geo, 1);
+            settings->notice = rc < 0 ? text.settings_invalid
+                              : rc == 0 ? text.settings_unavailable : NULL;
+            settings->notice_tone = CUI_TONE_DANGER;
+            if (rc == 1) {
+                settings->dirty = 0;
+                (void)read_settings(socket_path, settings, 1);
+            } else {
+                ok = 0;
             }
-            if (geo->notice)
-                cui_alert(ui, geo->notice, .tone = geo->notice_tone);
         }
+        if (geo->dirty) {
+            int rc = write_geo_settings(socket_path, geo);
+
+            geo->notice = rc < 0 ? text.geo_invalid
+                          : rc == 0 ? text.geo_unavailable : NULL;
+            geo->notice_tone = CUI_TONE_DANGER;
+            if (rc == 1) {
+                geo->dirty = 0;
+                (void)read_geo_settings(socket_path, geo, 1);
+            } else {
+                ok = 0;
+            }
+        }
+        if (ok)
+            cui_toast(ui, text.settings_saved, .tone = CUI_TONE_SUCCESS);
     }
 }
 
@@ -479,6 +503,8 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
                            .variant = CUI_TABS_UNDERLINE);
             if ((settings->section == 0 && dashboard->kill_switch.dirty) ||
                 (settings->section == 1 && dashboard->dns.dirty) ||
+                (settings->section == 2 &&
+                 (dashboard->settings.dirty || dashboard->geo.dirty)) ||
                 (settings->section == 3 && dashboard->appearance.dirty))
                 cui_badge(ui, text.unsaved, .tone = CUI_TONE_WARNING);
         }

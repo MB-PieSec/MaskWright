@@ -113,8 +113,30 @@ int main(void)
     frames(ui, &d, 3);
     click(ui, &d, text.dns_save);
     CHECK(d.dns.notice == NULL); /* clean DNS form must not save either */
+
+    /* Network tab: one Apply covers IP checks and the geo source. A clean
+     * form saves nothing; each dirty group reports its own failure inline. */
     d.settings.section = 2;
     frames(ui, &d, 3);
+    click(ui, &d, text.settings_save);
+    CHECK(d.settings.notice == NULL);
+    CHECK(d.geo.notice == NULL);
+    d.settings.dirty = 1;
+    frames(ui, &d, 2);
+    click(ui, &d, text.settings_save);
+    CHECK(d.settings.notice == text.settings_unavailable);
+    CHECK(d.settings.dirty == 1);
+    CHECK(d.geo.notice == NULL);
+    d.settings.dirty = 0;
+    d.settings.notice = NULL;
+    d.geo.dirty = 1;
+    frames(ui, &d, 2);
+    click(ui, &d, text.settings_save);
+    CHECK(d.geo.notice == text.geo_unavailable);
+    CHECK(d.geo.dirty == 1);
+    d.geo.dirty = 0;
+    d.geo.notice = NULL;
+    frames(ui, &d, 2);
 
     cui_destroy(ui);
     cui_sw_destroy(sw);

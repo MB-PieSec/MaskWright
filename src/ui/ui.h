@@ -118,8 +118,6 @@ typedef struct ui_strings {
     const char *geo_mode_offline;
     const char *geo_url;
     const char *geo_path;
-    const char *geo_save;
-    const char *geo_saved;
     const char *geo_invalid;
     const char *section_protection;
     const char *section_tools;

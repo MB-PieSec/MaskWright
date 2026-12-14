@@ -13,10 +13,12 @@
 typedef struct settings_state {
     char endpoints[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
     double interval;
-    int section; /* selected Settings tab: 0 kill switch, 1 DNS, 2 Network */
+    int section; /* selected Settings tab: 0 kill switch, 1 DNS, 2 Network,
+                  * 3 Appearance */
     char interfaces[MW_JSON_STR_MAX];
     int ok;
     int loaded; /* the form was filled from this daemon instance */
+    int dirty;  /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
 } settings_state;
@@ -59,6 +61,7 @@ typedef struct geo_settings_state {
     int mode; /* 0 off, 1 online, 2 offline */
     char url[MW_GEO_URL_MAX];
     char path[MW_GEO_PATH_MAX];
+    int dirty; /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
 } geo_settings_state;
