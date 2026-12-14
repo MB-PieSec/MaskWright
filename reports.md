@@ -3090,3 +3090,160 @@ fills/custom drawing, then present options A, B and C with screenshots and stop 
 your pick.
 
 Confirmed by owner: 2026-12-14
+
+## Task R3: palette module and gradient spike — awaiting your confirmation (2026-12-14 15:52 +0330)
+
+**What I did**
+Built the palette module (one place for the five role gradients, with darker
+light-theme variants, plus the 4/8/12/16/24/32 spacing scale) and a small test for
+it. Then read the CUI headers for what actually exists around gradients, wrote a
+throwaway spike program, and rendered the same hero card three ways so you can pick.
+CUI has more than DESIGN.md assumed: `cui_draw_rect_gradient` is a real gradient fill
+with rounded corners, and the whole `cui_draw_*` family plus `cui_canvas` is public,
+so option C is short rather than a renderer.
+
+**Files changed**
+- `src/ui/palette.h` / `palette.c` (new, 38 + 53 lines) — the five role pairs from
+  DESIGN §4, `mw_ui_gradient_of(role, light)`, `mw_ui_solid(role, light)`, and
+  `MW_UI_SPACE_1..6`. No call site yet; R5's hero card is the first user.
+- `tests/test_palette_ui.c` (new, 50 lines) and `tests/CMakeLists.txt` — every role
+  returns a real pair, light variants are darker, out-of-range returns an empty pair,
+  spacing values are the documented ones.
+- `CMakeLists.txt` — `palette.c` added to the UI target.
+- `docs/screenshots/gradient-options.png` (new) — the three-option comparison, dark theme.
+- `docs/PROGRESS.md` — R3 status.
+
+**What the spike found**
+
+| | A: native only | B: native gradient fill | C: custom paint |
+|---|---|---|---|
+| How | `cui_spotlight(.beam)` card, `cui_gradient_text` headline, low-alpha rings drawn with `cui_draw_rect_border` outside the card | + `cui_draw_rect_gradient(rect, radius, top, bottom)` inside the card | + `cui_canvas` callback: three stops, corner glow, rows inset to follow the corner radius |
+| New code | none | ~10 lines per card | ~45 lines, and they are ours to maintain |
+| Limits | no fill inside the card; the glow lives outside the edge | vertical two-stop only; needs the card rect from the previous frame (`cui_get_rect`), so the card must have no background of its own | none except what we get wrong; owns its clipping and contrast |
+| Animation | beam + drifting gradient text; CUI wakes the loop only while visible | same | same, plus fill animation if we want it |
+| Text contrast | trivial, card stays neutral | fine at low alpha, washes out when strong | same, worse when strong |
+
+- `cui_card` / `cui_box` take a single `bg` colour, never a gradient. So B and C both
+  draw the fill separately, leave the card background transparent, and draw the border
+  by hand with the stock `cui_draw_rect_border`.
+- A strong tint and a same-hue gradient headline fight each other: with the first
+  alpha the spike used, "Protected" nearly disappeared. The committed picture is the
+  tuned version (alpha 0.30 at the top). R5 must either keep the fill subtle or paint
+  the headline in the surface colour over a strong tint.
+- Theme radii are readable through `cui_theme_get(ui)->radius_surface`, so no corner
+  radius has to be hardcoded.
+
+**My recommendation (yours to make)**
+Option **A** for the hero card: fully native, no new drawing code, text contrast stays
+trivial, and the beam already supplies the movement DESIGN asks for. B is a ten-line
+upgrade if you later want a filled card; C is only worth its maintenance if you want a
+diagonal or radial gradient, or a glow inside the card rather than around its edge.
+
+**How I verified it**
+- Rendered all three options in one window with the ACTIVE role, dark theme,
+  `CUI_SCREENSHOT_FRAMES=60`. Looked at the result, then lowered the tint alphas once
+  because of the contrast problem above.
+- `cmake --build build -j` → 0 warnings, 0 errors; `ctest` → **100% tests passed out of
+  29** (the new palette test included).
+- The spike is a throwaway in `/tmp`; it is not committed and does not touch the app.
+
+**How YOU can verify it**
+Open `docs/screenshots/gradient-options.png`: the three cards are identical except for
+how the gradient is put on. Nothing else in the app changed, so `scripts/ui_shots.sh`
+still produces the same twelve pictures as R2.
+
+**UI delivered**
+n/a for the app: a palette module and a capability report, no visible change. The
+comparison lives in `docs/screenshots/gradient-options.png`.
+
+**Not tested / known gaps**
+- The spike is dark theme only; the light variants (`light` argument) are untested by
+  eye. R9 checks contrast in both themes.
+- A static hero card only. B's "rect from the previous frame" trick is proven at a fixed
+  position, not inside a scrolling list.
+- The palette test checks structure, not looks.
+- I did not measure frame time or CPU for `beam`; CUI's source sets `ui->animating` only
+  while a beam or hover is live, which is the gating DESIGN relies on.
+
+**Risks or decisions I made**
+- Added the palette to the app target although nothing calls it yet: R3 asks for the
+  module and R5 is its first user.
+- Light-theme variants are the same hues with lightness reduced by 0.18 (floor 0.30).
+  Starting values, tuned by eye later.
+- Kept the spike out of the repo so no unused custom drawing is committed before your
+  decision. If you pick C, the routine is about 45 lines.
+
+**Proposed next task**
+R4 (sidebar shell) does not depend on this decision and can start either way. R5 does:
+**pick A, B or C** and I will record it as UI2 in the next report.
+
+## Task R3 — revision 2: smooth gradient, matched components — awaiting your confirmation (2026-12-14 16:05 +0330)
+
+**What I did**
+You picked option C and said the gradient was not smooth and the components did
+not match. Both had the same two causes in my spike, now fixed. The banding came
+from drawing the fill as one flat colour per pixel row; it is now a single
+`cui_draw_rect_gradient` quad whose colours are interpolated in the renderer, so
+it is smooth at any size. The glow was a stack of hard-edged rings; it is now
+`cui_draw_shadow`, a real gaussian falloff. For the second complaint, the four
+alphas a glowing surface needs (fill top, fill bottom, edge, glow) moved out of
+the spike and into `palette.c` as one ladder per theme, so a card's fill, border,
+glow and headline can no longer drift apart, and the secondary button now takes
+the role's own colour instead of the neutral one. The light theme gets a fainter
+ladder because the same alpha over white reads as a solid pastel card.
+
+**Files changed**
+- `src/ui/palette.h` / `palette.c` — new `mw_ui_glow` (edge, glow, top, bottom)
+  and `mw_ui_glow_of(role, light)`; the ladder lives in a two-row table, dark and light.
+- `tests/test_palette_ui.c` — asserts the ladder for every role: edge is partial,
+  fill fades downward, the light ladder is never stronger, out-of-range roles
+  come back empty.
+- `docs/screenshots/hero-c-dark.png`, `hero-c-light.png` (new) — the chosen
+  option, both themes, as tuned.
+- `docs/screenshots/gradient-options.png` (removed) — it showed the banded C;
+  keeping it would have recorded a version that no longer exists.
+- `docs/screenshots/README.md` — notes that the two hero pictures come from the
+  throwaway spike, not from `ui_shots.sh`.
+
+**How I verified it**
+- Rendered the tuned card in both themes with `CUI_SCREENSHOT_FRAMES=60` and looked
+  at them; then sampled pixels to confirm the fill is continuous, not stepped:
+  dark card `(27,80,55) → (23,64,48)`, light card `(208,237,222) → (222,242,234)`,
+  no banding at row boundaries.
+- `cmake --build build --clean-first -j` → **0 warnings, 0 errors**;
+  `ctest` → **100% tests passed out of 29**.
+- The spike stays in `/tmp`, uncommitted.
+
+**How YOU can verify it**
+1. Open `docs/screenshots/hero-c-dark.png` and `docs/screenshots/hero-c-light.png`.
+2. Check that the fill fades without visible steps and that the border, glow,
+   headline and the Pause button all read as the same green family.
+3. Nagging doubt? `grep -rn "cui_oklch" src/` returns only `palette.c`.
+
+**UI delivered**
+n/a, no visible change in the app: this is the palette module plus the chosen
+gradient approach. R5 draws the real hero card with it.
+
+**Not tested / known gaps**
+- Only the ACTIVE role was rendered. PAUSED, BLOCKED, INACTIVE use the same code
+  path but I have not looked at them; R5 renders all five states.
+- The light ladder is an eyeball call, not a measured contrast ratio. R9's contrast
+  check is where that gets proven.
+- The card is static: no hover, no animation, and the shadow was not tested over a
+  scrolling list (it paints from the previous frame's rectangle).
+
+**Risks or decisions I made**
+- Separate alphabets for dark and light, in one table: DESIGN says one palette, and
+  it still is one module, but the light theme now has its own ladder values rather
+  than a formula. If you would rather have a single formula, say so.
+- Removed the A/B/C comparison picture instead of re-rendering it: A and B were not
+  chosen, and the C in it is the version you rejected. The choice is recorded in
+  this report and in the palette module.
+- The Panic button keeps the stock danger colour on purpose: it must stay the most
+  alarming thing on the card even though the card is tinted.
+
+**Proposed next task**
+R4: replace the top tabs with the sidebar and the data-driven page registry, all
+four pages reachable by mouse and keyboard.
+
+Confirmed by owner: 2026-12-14
