@@ -130,6 +130,10 @@ int main(void)
                     read_events(socket_path, dashboard.events,
                                 sizeof dashboard.events);
                 dashboard.events_checked = 1;
+                dashboard.unsafe_ok =
+                    read_unsafe_periods(socket_path, dashboard.unsafe_periods,
+                                        sizeof dashboard.unsafe_periods);
+                dashboard.unsafe_checked = 1;
                 /* Read on every tab: the look is not owned by the page. */
                 dashboard.appearance.ok = read_appearance_settings(
                     socket_path, &dashboard.appearance,

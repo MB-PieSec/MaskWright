@@ -496,9 +496,39 @@ int main(void)
     MW_CHECK_STR(ks_state(&reply), "paused-by-user");
     MW_CHECK(mw_json_uint(&reply, "pause_seconds", &remaining));
     MW_CHECK(remaining <= 1);
+    {
+        /* Unsafe moments (M5.11): the pause above is open right now, so it
+         * is the last line with end 0 and cause 1 (paused by the user). */
+        const char *periods;
+        unsigned long long start = 0, end = 0;
+        unsigned cause = 0;
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":11,\"cmd\":\"unsafe-periods\"}",
+                           11, &reply) == 1);
+        periods = mw_json_str(&reply, "periods");
+        MW_CHECK(periods && sscanf(periods, "%llu|%llu|%u",
+                                   &start, &end, &cause) == 3);
+        MW_CHECK(end == 0 && cause == 1 && start > 0);
+    }
     wait_ms(1200);
     MW_CHECK(status(socket_path, &reply) == 1);
     MW_CHECK_STR(ks_state(&reply), "armed-ok");
+    {
+        /* Once the pause expires, the period is closed: start and end are
+         * both set and nothing is ongoing. */
+        const char *periods;
+        unsigned long long start = 0, end = 0;
+        unsigned cause = 0;
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":11,\"cmd\":\"unsafe-periods\"}",
+                           11, &reply) == 1);
+        periods = mw_json_str(&reply, "periods");
+        MW_CHECK(periods && sscanf(periods, "%llu|%llu|%u",
+                                   &start, &end, &cause) == 3);
+        MW_CHECK(end >= start && cause == 1 && strstr(periods, "|0|") == NULL);
+    }
 
     MW_CHECK(send_json(socket_path,
                        "{\"id\":2,\"cmd\":\"pause\",\"seconds\":1}",
@@ -642,6 +672,25 @@ int main(void)
         MW_CHECK(mw_json_uint(&reply, "theme", &value) && value == 0);
         MW_CHECK(mw_json_uint(&reply, "accent", &value) && value == 4);
         MW_CHECK(mw_json_uint(&reply, "reduce_motion", &value) && value == 1);
+    }
+
+    {
+        const char *periods;
+
+        /* Disarming while a period is open closes it with cause 2, and the
+         * reply's last line is the closed unarmed period (the ring keeps
+         * finished periods only). */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":0,\"expected\":\"\","
+                           "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                           "\"pin_count\":0,\"auto_resume\":0}",
+                           6, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":11,\"cmd\":\"unsafe-periods\"}",
+                           11, &reply) == 1);
+        periods = mw_json_str(&reply, "periods");
+        MW_CHECK(periods && strstr(periods, "|0|2\n") != NULL);
     }
 
     (void)kill(pid, SIGTERM);

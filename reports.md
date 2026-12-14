@@ -4382,3 +4382,50 @@ Yes: the Export button on the event-log page header (DESIGN §6.3), with the sav
 M5.11: unsafe-moments timeline in the event log. (Not started; waiting for your confirmation of M5.10.)
 
 Confirmed by owner: 2026-12-14
+
+---
+
+## Task M5.11: Unsafe-moments timeline in the event log — awaiting your confirmation (2026-12-15 01:15 +0330)
+
+**What I did**
+Added an "Unsafe moments" tab to the event-log page as DESIGN §6.3 requires: a segmented control next to "Log" with no other controls on the page (the only extra header control is the pre-existing Export button from M5.10). Each unsafe period shows start, duration and cause in plain words, using CUI's Timeline component with the BLOCKED tone and an icon so nothing is color-only. Empty state renders "No unsafe moments recorded." Protection-down events are tracked in the daemon as they happen (pause open → resume close, kill switch off → unarmed), exposed through a new `unsafe-periods` IPC command (id 11; ids 1–10 taken), parsed by a strict line validator (`<start>|<end>|<cause>`, known cause, closed periods ordered) so the UI never claims anything the daemon did not send.
+
+**Files changed**
+- `src/daemon/main.c` — `track_unsafe()` runs once per loop pass and records state changes (pause/resume/arm/disarm/expiry) with wall-clock seconds; `unsafe_periods` ring (32 entries) and `reply_unsafe_periods()` IPC handler; `unsafe-periods` command wired into the dispatcher.
+- `src/ui/state.h` — `dashboard_state` gains `unsafe_periods`, `unsafe_ok`, `unsafe_checked`, `eventlog_section`.
+- `src/ui/main.c` — reads unsafe periods on every refresh (cheap IPC read, look not owned by one page).
+- `src/ui/daemon_client.c`/`.h` — `read_unsafe_periods(socket, buffer, capacity)`, id 11, mirrors `read_events`.
+- `src/ui/page_eventlog.c` — segmented control "Log | Unsafe moments", `draw_unsafe_timeline` rendering periods via `cui_timeline_item` (started time, cause, duration in plain words like "3h 25m", "Still ongoing"), CUI_TONE_DANGER icon per cause, empty-state fallback.
+- `src/ui/ui.h`/`.strings.c` — 10 new strings (Log tab, Unsafe moments tab, empty-state title/description, unavailable alert, two causes, ongoing label, started/duration formats).
+- `src/ui/demo.c` — `eventlog-unsafe` and `eventlog-unsafe-empty` demo states.
+- `tests/test_daemon_controls.c` — pause opens an open cause-1 period; after expiry the closed period has start/end/cause 1; disarming closes with cause 2.
+- `tests/test_eventlog_ui.c` — `parse_period` edge cases (bad line, wrong cause, end<start, ongoing), `format_duration` words, page render with loading/empty states.
+- `scripts/ui_shots.sh` — added `eventlog-unsafe` / `eventlog-unsafe-empty` to the screenshot set; display-size probe fix from M5.10 kept.
+- `docs/screenshots/eventlog-unsafe*.png` — new screenshots (8 files: dark/light × full/min × state).
+
+**How I verified it**
+- `cmake --build build -j`: clean, no warnings.
+- `ctest --test-dir build --output-on-failure`: all pass, `integration_killswitch` skipped by design (`MW_ALLOW_INTEGRATION=1` gate respected).
+- End-to-end IPC check embedded in `daemon_controls`: pause → read `unsafe-periods` (open, cause 1, end 0) → wait for expiry → read again (closed, start/end/cause 1, no ongoing line) → disarm → read again (closed, cause 2).
+
+**How YOU can verify it**
+- `cmake --build build -j && ctest --test-dir build --output-on-failure`
+- Start a daemon with the kill switch enabled, run `./build/maskwrightctl --socket … pause 60`, then `./build/maskwrightctl --socket … unsafe-periods` (not yet exposed as a CLI subcommand; read via the daemon socket directly) to see an open cause-1 line, wait 61 s, read again to see it closed; disarm and check cause 2.
+- Open the UI, Event log, click "Unsafe moments": see the timeline with dates/durations and the shield icon; empty state shows a calm message when nothing is recorded.
+
+**UI delivered**
+Yes: the "Unsafe moments" tab on the event-log page (DESIGN §6.3, segmented control), timeline rendering with icon + cause + duration, empty state, plus loading/reunreachable states via skeleton and danger alert.
+
+**Not tested / known gaps**
+- `unsafe-periods` is only reachable via IPC in this task; a CLI subcommand (`maskwrightctl unsafe-periods`) is deliberately not added — that would be a UI/CLI polish call for a later task.
+- The click-through segmented control isn't asserted by an automated test; the demo states exercise both tabs visually and `parse_period` is unit tested.
+- Ring overflow beyond 32 periods is not exercised (drops the oldest); acceptable for v1 since periods are rare.
+
+**Risks or decisions I made**
+- Tracking happens in the main loop, one pass per wake-up, so transitions are recorded within one iteration of the command that caused them — no timers of its own.
+- Cause 2 ("Kill switch was off") covers disarm while a period is open; block states are safe so they never open a period.
+- Wall-clock seconds (not monotonic) match the event log's timestamps.
+- Page stayed in the existing module structure/shell rather than being rewritten for R1–R4, per PROGRESS.md line 106 (that ordering is the owner's to decide).
+
+**Proposed next task**
+M6.1: Profile data model + storage + UI. (Not started; waiting for your confirmation of M5.11.)

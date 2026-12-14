@@ -8,6 +8,10 @@
 
 int read_status(const char *socket_path, mw_json_obj *status);
 int read_events(const char *socket_path, char *events, size_t capacity);
+/* Unsafe-moments list (M5.11): "<start>|<end>|<cause>" lines, epoch seconds,
+ * oldest first, end 0 while the period is ongoing. Returns 1 on success. */
+int read_unsafe_periods(const char *socket_path, char *periods,
+                        size_t capacity);
 /* Exports the daemon's whole event log (not just the visible tail) to
  * out_path: pages through "events-export" replies and writes each chunk,
  * atomically (temp + rename, mode 0600). Returns 1 on success, 0 on any

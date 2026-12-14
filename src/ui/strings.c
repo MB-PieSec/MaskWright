@@ -179,5 +179,15 @@ const ui_strings text = {
     "Export event log",
     "%s-events.log",
     "Event log exported.",
-    "Event log export failed. The daemon may be unreachable."
+    "Event log export failed. The daemon may be unreachable.",
+    "Log",
+    "Unsafe moments",
+    "No unsafe moments recorded.",
+    "Protection was never down during the daemon's lifetime.",
+    "Could not read the unsafe moments from the daemon.",
+    "Paused by you",
+    "Kill switch was off",
+    "Still ongoing",
+    "Started %s",
+    "Duration %s"
 };

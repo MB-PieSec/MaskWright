@@ -186,6 +186,16 @@ typedef struct ui_strings {
     const char *export_name_format;
     const char *export_saved;
     const char *export_failed;
+    const char *log_tab;
+    const char *unsafe_tab;
+    const char *no_unsafe_moments;
+    const char *no_unsafe_moments_description;
+    const char *unsafe_unavailable;
+    const char *unsafe_cause_paused;
+    const char *unsafe_cause_unarmed;
+    const char *unsafe_ongoing;
+    const char *unsafe_started_format;
+    const char *unsafe_duration_format;
 } ui_strings;
 
 extern const ui_strings text;

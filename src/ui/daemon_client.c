@@ -72,6 +72,27 @@ int read_events(const char *socket_path, char *events, size_t capacity)
     return snprintf(events, capacity, "%s", value) >= 0;
 }
 
+/* The unsafe-moments list (M5.11) is plain text, one period per line:
+ * "<start>|<end>|<cause>" in epoch seconds, end 0 while ongoing. Same shape
+ * as the event tail, so the page parses it the same way. */
+int read_unsafe_periods(const char *socket_path, char *periods,
+                        size_t capacity)
+{
+    static const char request[] = "{\"id\":11,\"cmd\":\"unsafe-periods\"}";
+    mw_json_obj parsed;
+    const char *value;
+
+    if (!periods || capacity == 0)
+        return 0;
+    periods[0] = '\0';
+    if (call_daemon(socket_path, request, 11, &parsed) != 1)
+        return 0;
+    value = mw_json_str(&parsed, "periods");
+    if (!value)
+        return 0;
+    return snprintf(periods, capacity, "%s", value) >= 0;
+}
+
 /* Upper bound on pages, so a broken daemon can never loop forever. Each page
  * carries at least one complete line, so this allows ~a million lines. */
 #define MW_EXPORT_MAX_PAGES 100000

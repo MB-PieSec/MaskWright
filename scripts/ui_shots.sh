@@ -84,6 +84,8 @@ states=(
     eventlog
     eventlog-empty
     eventlog-loading
+    eventlog-unsafe
+    eventlog-unsafe-empty
     settings
     settings-dns
     settings-loading

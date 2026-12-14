@@ -94,6 +94,8 @@ typedef struct profiles_state {
 typedef struct dashboard_state {
     mw_json_obj status;
     char events[MW_JSON_STR_MAX];
+    /* Unsafe-moments list (M5.11): "<start>|<end>|<cause>" lines. */
+    char unsafe_periods[MW_JSON_STR_MAX];
     settings_state settings;
     kill_switch_settings_state kill_switch;
     dns_settings_state dns;
@@ -102,10 +104,13 @@ typedef struct dashboard_state {
     profiles_state profiles;
     int connected;
     int events_ok;
+    int unsafe_ok;
     int status_checked;   /* a status read was attempted (loading is over) */
     int events_checked;   /* an event read was attempted */
+    int unsafe_checked;
     int settings_checked; /* a settings read was attempted for this visit */
     int tab;
+    int eventlog_section; /* event log page: 0 log, 1 unsafe moments */
     bool pause_dialog;
     bool resume_dialog;
     int refresh_now;

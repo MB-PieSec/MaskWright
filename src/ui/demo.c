@@ -187,6 +187,27 @@ int demo_apply(dashboard_state *d, const char *name)
         d->events_checked = 0;
         return 1;
     }
+    if (strcmp(name, "eventlog-unsafe") == 0) {
+        /* Two closed periods plus one ongoing: the three cases the timeline
+         * renders differently (duration, cause, ongoing). */
+        d->tab = 1;
+        d->eventlog_section = 1;
+        d->unsafe_ok = 1;
+        d->unsafe_checked = 1;
+        (void)snprintf(d->unsafe_periods, sizeof d->unsafe_periods,
+                       "%llu|%llu|2\n%llu|%llu|1\n%llu|0|1\n",
+                       1765700000ULL, 1765700300ULL, 1765701000ULL,
+                       1765702700ULL, 1765704000ULL);
+        return 1;
+    }
+    if (strcmp(name, "eventlog-unsafe-empty") == 0) {
+        d->tab = 1;
+        d->eventlog_section = 1;
+        d->unsafe_ok = 1;
+        d->unsafe_checked = 1;
+        d->unsafe_periods[0] = '\0';
+        return 1;
+    }
     if (strcmp(name, "settings") == 0) {
         d->tab = 2;
         return 1;

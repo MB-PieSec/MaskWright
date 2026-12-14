@@ -43,6 +43,15 @@
 #define MW_MAX_SUBS          8
 #define MW_CHECK_INTERVAL_MS 5000
 #define MW_EVENT_DELAY_MS    1000
+/* Ring of finished unsafe periods (M5.11). 32 lines keep the IPC reply far
+ * below the JSON string limit. */
+#define MW_UNSAFE_MAX        32
+
+struct unsafe_period {
+    unsigned long long start;
+    unsigned long long end;   /* 0 = still ongoing */
+    unsigned cause;            /* 1 paused by you, 2 not armed */
+};
 
 /* Accent indexes are the UI's accent list (CUI's cui_accent values). The
  * daemon stores and range-checks them but never uses them. */
@@ -132,6 +141,14 @@ struct daemon {
     int ui_theme;  /* 0 light, 1 dark, 2 follow the system */
     int ui_accent; /* index into the UI's accent list */
     int ui_reduce_motion;
+    /* Unsafe moments (M5.11): periods when the kill switch was armed but
+     * paused, or not armed at all. Kept in memory for the daemon's own
+     * lifetime; the counts survive restart only via the log. */
+    struct unsafe_period unsafe[MW_UNSAFE_MAX];
+    size_t unsafe_count; /* entries in the ring, at most MW_UNSAFE_MAX */
+    size_t unsafe_oldest; /* ring start once wrapped */
+    unsigned long long unsafe_start;
+    unsigned unsafe_cause; /* 0 = protection up, 1 paused, 2 unarmed */
 };
 
 static void usage(void)
@@ -186,6 +203,58 @@ static int64_t mono_ms(void)
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
         return 0;
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Wall-clock seconds for the unsafe timeline: periods must line up with the
+ * event log's timestamps, which are wall-clock, not monotonic. */
+static unsigned long long wall_secs(void)
+{
+    time_t now = time(NULL);
+
+    return now < 0 ? 0 : (unsigned long long)now;
+}
+
+/* Why protection is down right now, or 0 when it is up. The kill switch
+ * being off counts: nothing is filtering traffic then. A paused switch is
+ * armed but deliberately not blocking. Blocked states are safe (traffic is
+ * dropped), so they do not count. */
+static unsigned unsafe_cause_now(const struct daemon *d)
+{
+    if (!d->ks_enabled)
+        return 2;
+    if (mw_ksctl_state(&d->ksctl) == MW_KS_PAUSED_BY_USER)
+        return 1;
+    return 0;
+}
+
+/* Closes or opens the current unsafe period. Called once per loop pass, so
+ * every transition (pause, resume, arm, disarm, expiry) is seen right after
+ * the command that made it, with no timers of its own. */
+static void track_unsafe(struct daemon *d)
+{
+    unsigned cause = unsafe_cause_now(d);
+    unsigned long long now;
+
+    if (cause == d->unsafe_cause)
+        return;
+    now = wall_secs();
+    if (d->unsafe_cause != 0) {
+        struct unsafe_period *p =
+            &d->unsafe[(d->unsafe_oldest + d->unsafe_count) % MW_UNSAFE_MAX];
+
+        /* The ring keeps the newest MW_UNSAFE_MAX periods: at capacity the
+         * oldest slot is overwritten and the start moves past it. */
+        if (d->unsafe_count == MW_UNSAFE_MAX) {
+            d->unsafe_oldest = (d->unsafe_oldest + 1) % MW_UNSAFE_MAX;
+            d->unsafe_count--;
+        }
+        p->start = d->unsafe_start;
+        p->end = now;
+        p->cause = d->unsafe_cause;
+        d->unsafe_count++;
+    }
+    d->unsafe_cause = cause;
+    d->unsafe_start = cause != 0 ? now : 0;
 }
 
 static void log_line(struct daemon *d, mw_log_level level, const char *fmt, ...)
@@ -351,6 +420,44 @@ static void reply_events_export(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+/* One line per period, oldest first: "start|end|cause\n". The ongoing
+ * period, when any, is last with end = 0. */
+static void reply_unsafe_periods(struct daemon *d, mw_ipc_conn *conn,
+                                 uint64_t id)
+{
+    char text[MW_JSON_STR_MAX / 2];
+    char escaped[MW_JSON_STR_MAX];
+    char buf[MW_JSON_STR_MAX + 64];
+    size_t used = 0, i;
+    int n, k;
+
+    for (i = 0; i < d->unsafe_count; i++) {
+        const struct unsafe_period *p =
+            &d->unsafe[(d->unsafe_oldest + i) % MW_UNSAFE_MAX];
+        int w = snprintf(text + used, sizeof text - used, "%llu|%llu|%u\n",
+                         p->start, p->end, p->cause);
+
+        if (w < 0 || (size_t)w >= sizeof text - used)
+            break;
+        used += (size_t)w;
+    }
+    if (d->unsafe_cause != 0) {
+        k = snprintf(text + used, sizeof text - used, "%llu|0|%u\n",
+                     d->unsafe_start, d->unsafe_cause);
+        if (k > 0 && (size_t)k < sizeof text - used)
+            used += (size_t)k;
+    }
+    json_escape(escaped, sizeof escaped, text, used);
+
+    n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":1,\"periods\":\"%s\"}",
+                 (unsigned long long)id, escaped);
+    if (n == 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "unsafe periods reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, n);
 }
 
 static void reply_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
@@ -863,6 +970,10 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "events-export") == 0) {
         reply_events_export(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "unsafe-periods") == 0) {
+        reply_unsafe_periods(d, conn, id);
         return 0;
     }
     if (strcmp(cmd, "settings") == 0) {
@@ -2238,6 +2349,12 @@ int main(int argc, char **argv)
         int timeout = -1;
         int dns_index = -1;
         int rc;
+
+        /* Before waiting: the commands handled in the previous pass have
+         * already changed the kill switch state, so each transition is
+         * recorded at the time it happened, not when the next event wakes
+         * the loop. Also records the startup state on the first pass. */
+        track_unsafe(&d);
 
         fds[nfds].fd = signal_fd;
         fds[nfds].events = POLLIN;

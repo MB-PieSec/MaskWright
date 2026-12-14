@@ -1,6 +1,8 @@
 #include <mw/branding.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "daemon_client.h"
 #include "palette.h"
@@ -146,9 +148,125 @@ static bool export_open;
 static char export_dest[1024];
 static int export_failed;
 
+/* Formats a duration in plain words: seconds are only shown under a minute,
+ * then minutes, then hours and minutes. */
+static void format_duration(char *buf, size_t cap, unsigned long long secs)
+{
+    if (secs < 60)
+        (void)snprintf(buf, cap, "%llus", secs);
+    else if (secs < 3600)
+        (void)snprintf(buf, cap, "%llum", secs / 60);
+    else
+        (void)snprintf(buf, cap, "%lluh %llum", secs / 3600,
+                       (secs % 3600) / 60);
+}
+
+/* One possible line "<start>|<end>|<cause>"; anything else is skipped, so a
+ * format change can never make the timeline claim things it did not get. */
+static int parse_period(const char *line, unsigned long long *start,
+                        unsigned long long *end, unsigned *cause)
+{
+    char *p;
+    unsigned long long s, e;
+    unsigned long c;
+
+    s = strtoull(line, &p, 10);
+    if (p == line || *p != '|')
+        return 0;
+    e = strtoull(p + 1, &p, 10);
+    if (*p != '|')
+        return 0;
+    c = (unsigned)strtoul(p + 1, &p, 10);
+    /* end 0 means ongoing, so only a closed period must be ordered. */
+    if ((*p != '\0' && *p != '\n') || (c != 1 && c != 2) ||
+        (e != 0 && e < s))
+        return 0;
+    *start = s;
+    *end = e;
+    *cause = c;
+    return 1;
+}
+
+/* DESIGN 6.3: each period shows start, duration and cause in plain words,
+ * with the BLOCKED palette and an icon (never color alone). CUI's Timeline is
+ * the fit: periods are discrete events, not day buckets, so Uptime bars would
+ * force them into a shape the data does not have. */
+static void draw_unsafe_timeline(cui_ctx *ui, dashboard_state *dashboard,
+                                unsigned long long now)
+{
+    const char *line;
+    int items = 0;
+
+    if (!dashboard->unsafe_checked) {
+        cui_skeleton_group(ui, .dither = true, .gap = MW_UI_SPACE_2) {
+            cui_skeleton(ui, CUI_FILL, 18);
+            cui_skeleton(ui, CUI_FILL, 18);
+        }
+        cui_secondary(ui, text.loading);
+        return;
+    }
+    if (!dashboard->unsafe_ok) {
+        cui_alert(ui, text.unsafe_unavailable, .tone = CUI_TONE_DANGER);
+        return;
+    }
+    line = dashboard->unsafe_periods;
+    while (line && *line) {
+        const char *nl = strchr(line, '\n');
+        unsigned long long start = 0, end = 0;
+        unsigned cause = 0;
+
+        if (parse_period(line, &start, &end, &cause)) {
+            char title[128];
+            char when[64];
+            char dur[32];
+            char desc[192];
+            struct tm *gt;
+            struct tm tm;
+            time_t t = (time_t)start;
+            unsigned long long until = end ? end : now;
+            const char *cause_text =
+                cause == 1 ? text.unsafe_cause_paused : text.unsafe_cause_unarmed;
+
+            /* gmtime is the C99 portable one (gmtime_r needs POSIX); the
+             * UI is single-threaded so the static result is safe to copy. */
+            gt = gmtime(&t);
+            if (gt) {
+                tm = *gt;
+                (void)strftime(when, sizeof when, "%Y-%m-%d %H:%M", &tm);
+            } else
+                (void)snprintf(when, sizeof when, "%llu", start);
+            format_duration(dur, sizeof dur, until > start ? until - start : 0);
+            (void)snprintf(title, sizeof title, text.unsafe_started_format,
+                           when);
+            if (end)
+                (void)snprintf(desc, sizeof desc, "%s · %s", cause_text,
+                               dur);
+            else
+                (void)snprintf(desc, sizeof desc, "%s · %s · %s", cause_text,
+                               text.unsafe_ongoing, dur);
+            cui_timeline_item(ui, title, .time = when, .description = desc,
+                              .icon = cause == 1 ? CUI_ICON_PAUSE
+                                                 : CUI_ICON_TRIANGLE_ALERT,
+                              .tone = CUI_TONE_DANGER);
+            items++;
+        }
+        if (!nl)
+            break;
+        line = nl + 1;
+    }
+    if (items == 0)
+        (void)cui_empty_state(ui, text.no_unsafe_moments,
+                              .icon = CUI_ICON_SHIELD,
+                              .description = text.no_unsafe_moments_description);
+}
+
 void draw_event_log(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard)
 {
+    int *section = &dashboard->eventlog_section;
+    const char *sections[2];
+    unsigned long long now;
+
     cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
                .width = CUI_FILL) {
         char default_name[128];
@@ -189,7 +307,16 @@ void draw_event_log(cui_ctx *ui, const char *socket_path,
             }
         }
 
-        if (!dashboard->events_checked) {
+        /* DESIGN 6.3: the unsafe-moments section is clearly separated from
+         * the log; a segmented control is the accepted shape. */
+        sections[0] = text.log_tab;
+        sections[1] = text.unsafe_tab;
+        (void)cui_segmented(ui, "eventlog-section", sections, 2, section,
+                            .size = CUI_SIZE_MD);
+        now = (unsigned long long)time(NULL);
+        if (*section == 1) {
+            draw_unsafe_timeline(ui, dashboard, now);
+        } else if (!dashboard->events_checked) {
             cui_skeleton_group(ui, .dither = true, .gap = MW_UI_SPACE_2) {
                 cui_skeleton(ui, CUI_FILL, 18);
                 cui_skeleton(ui, CUI_FILL, 18);

@@ -79,6 +79,37 @@ int main(void)
     CHECK(stamp_seconds("short") == 0.0);
     CHECK(stamp_seconds(NULL) == 0.0);
 
+    /* Unsafe-moments lines: only "<start>|<end>|<cause>" with a known cause
+     * and end >= start is accepted; anything else is skipped so the
+     * timeline never claims something the daemon did not send (M5.11). */
+    {
+        unsigned long long start = 0, end = 0;
+        unsigned cause = 0;
+
+        CHECK(parse_period("1765700000|1765700300|2\n", &start, &end, &cause));
+        CHECK(start == 1765700000ULL && end == 1765700300ULL && cause == 2);
+        CHECK(parse_period("1765704000|0|1", &start, &end, &cause));
+        CHECK(start == 1765704000ULL && end == 0 && cause == 1);
+        CHECK(!parse_period("garbage", &start, &end, &cause));
+        CHECK(!parse_period("1|2", &start, &end, &cause));
+        CHECK(!parse_period("1|2|3", &start, &end, &cause)); /* unknown cause */
+        CHECK(!parse_period("2|1|1", &start, &end, &cause)); /* end < start */
+        CHECK(!parse_period("|1|1", &start, &end, &cause));
+        CHECK(!parse_period("", &start, &end, &cause));
+    }
+
+    /* Durations in plain words. */
+    {
+        char buf[32];
+
+        format_duration(buf, sizeof buf, 5);
+        CHECK(strcmp(buf, "5s") == 0);
+        format_duration(buf, sizeof buf, 300);
+        CHECK(strcmp(buf, "5m") == 0);
+        format_duration(buf, sizeof buf, 3 * 3600 + 25 * 60);
+        CHECK(strcmp(buf, "3h 25m") == 0);
+    }
+
     /* Render the page: normal tail, empty tail, unreachable. */
     sw = cui_sw_create();
     ui = cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(sw) });
