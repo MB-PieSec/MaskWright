@@ -1,17 +1,262 @@
+#include <mw/branding.h>
 #include <mw/killswitch.h>
 #include <mw/netmon.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "daemon_client.h"
+#include "palette.h"
 #include "ui.h"
 
-void draw_settings(cui_ctx *ui, const char *socket_path,
-                   dashboard_state *dashboard)
+/* A one-line plain-language note under an option (DESIGN 6.4). Options that
+ * weaken protection use the warning tone, never a full alert. */
+static void note(cui_ctx *ui, const char *line, int warn)
+{
+    cui_text(ui, line, .color = warn ? cui_color_of(ui, CUI_COLOR_WARNING)
+                                     : cui_color_of(ui,
+                                                    CUI_COLOR_TEXT_SECONDARY));
+}
+
+/* Bottom of a tab: that tab's one Apply, disabled until something changed.
+ * Returns true only when the user pressed the enabled button. */
+static int apply_row(cui_ctx *ui, const char *label, int dirty)
+{
+    int pressed = 0;
+
+    cui_row(ui, .justify = CUI_JUSTIFY_END) {
+        if (cui_button(ui, label, .variant = CUI_BUTTON_PRIMARY,
+                       .disabled = !dirty))
+            pressed = 1;
+    }
+    return pressed;
+}
+
+/* Save feedback (DESIGN 6.4): success is a toast and clears the unsaved mark;
+ * a failure stays inline in the existing wording. The save_* calls return
+ * 1 saved, -1 rejected, 0 daemon unreachable. */
+static void save_done(cui_ctx *ui, int rc, const char *saved,
+                      const char *invalid, const char *unavailable, int *dirty,
+                      const char **notice, cui_tone *tone)
+{
+    if (rc == 1) {
+        cui_toast(ui, saved, .tone = CUI_TONE_SUCCESS);
+        *dirty = 0;
+        return;
+    }
+    *notice = rc < 0 ? invalid : unavailable;
+    *tone = CUI_TONE_DANGER;
+}
+
+static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
+                            dashboard_state *dashboard)
+{
+    kill_switch_settings_state *kill_switch = &dashboard->kill_switch;
+    int i;
+
+    cui_card(ui, .id = "kill-switch-settings", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        cui_heading(ui, text.ks_settings, 3);
+        cui_secondary(ui, text.ks_settings_description);
+        if (!kill_switch->ok) {
+            cui_alert(ui, text.ks_unavailable, .tone = CUI_TONE_DANGER);
+        } else {
+            bool arm = kill_switch->enabled != 0;
+            bool allow_lan = kill_switch->allow_lan != 0;
+            bool allow_ipv6 = kill_switch->allow_ipv6_tunnel != 0;
+
+            if (cui_switch(ui, text.ks_arm, &arm, .description = NULL)) {
+                kill_switch->enabled = arm ? 1 : 0;
+                kill_switch->dirty = 1;
+            }
+            if (kill_switch->enabled) {
+                if (cui_input(ui, "kill-switch-expected",
+                              kill_switch->expected,
+                              sizeof kill_switch->expected,
+                              .label = text.ks_expected,
+                              .placeholder = "203.0.113.7") & CUI_CHANGED)
+                    kill_switch->dirty = 1;
+                note(ui, text.ks_expected_hint, 0);
+            }
+            if (cui_switch(ui, text.ks_allow_lan, &allow_lan,
+                           .description = NULL)) {
+                kill_switch->allow_lan = allow_lan ? 1 : 0;
+                kill_switch->dirty = 1;
+            }
+            note(ui, text.ks_allow_lan_hint, 1);
+            if (cui_switch(ui, text.ks_allow_ipv6, &allow_ipv6,
+                           .description = NULL)) {
+                kill_switch->allow_ipv6_tunnel = allow_ipv6 ? 1 : 0;
+                kill_switch->dirty = 1;
+            }
+            note(ui, text.ks_allow_ipv6_hint, 1);
+            cui_label(ui, text.ks_ifaces);
+            {
+                char iflines[MW_JSON_STR_MAX];
+                char *iface;
+
+                (void)snprintf(iflines, sizeof iflines, "%s",
+                               dashboard->settings.interfaces);
+                iface = iflines;
+                if (!iface[0])
+                    cui_secondary(ui, text.settings_no_interfaces);
+                while (iface && *iface) {
+                    char *nl = strchr(iface, '\n');
+                    char *space;
+
+                    if (nl)
+                        *nl = '\0';
+                    space = strrchr(iface, ' ');
+                    if (space) {
+                        char label[64];
+                        char name[MW_NFT_IFNAME_MAX];
+                        int len;
+                        bool protect;
+
+                        *space = '\0';
+                        len = snprintf(name, sizeof name, "%s", iface);
+                        if (len > 0 && (size_t)len < sizeof name) {
+                            protect = !exempted(kill_switch, name);
+                            (void)snprintf(label, sizeof label,
+                                           text.ks_iface_format, name);
+                            if (cui_switch(ui, label, &protect,
+                                           .description = NULL)) {
+                                set_exempt(kill_switch, name, !protect);
+                                kill_switch->dirty = 1;
+                            }
+                        }
+                    }
+                    if (!nl)
+                        break;
+                    iface = nl + 1;
+                }
+            }
+            note(ui, text.ks_ifaces_hint, 1);
+            if (cui_number(ui, "kill-switch-auto-resume",
+                           &kill_switch->auto_resume, 0, MW_KS_AUTO_RESUME_MAX,
+                           .label = text.ks_auto_resume, .step = 1,
+                           .suffix = "s"))
+                kill_switch->dirty = 1;
+            note(ui, text.ks_auto_resume_hint, 0);
+            cui_label(ui, text.ks_pins);
+            for (i = 0; i < MW_NFT_MAX_PINS; i++) {
+                char label[32];
+                char id[32];
+
+                (void)snprintf(label, sizeof label, text.ks_pin_format, i + 1);
+                (void)snprintf(id, sizeof id, "kill-switch-pin%d", i);
+                if (cui_input(ui, id, kill_switch->pins[i],
+                              sizeof kill_switch->pins[i], .label = label,
+                              .placeholder = "198.51.100.1:51820") &
+                    CUI_CHANGED)
+                    kill_switch->dirty = 1;
+                if (kill_switch->pins[i][0] &&
+                    i >= (int)kill_switch->pin_count)
+                    kill_switch->pin_count = i + 1;
+            }
+            if (apply_row(ui, text.ks_save, kill_switch->dirty)) {
+                size_t count = 0;
+
+                for (i = MW_NFT_MAX_PINS - 1; i >= 0; i--) {
+                    if (kill_switch->pins[i][0]) {
+                        count = (size_t)i + 1;
+                        break;
+                    }
+                }
+                kill_switch->pin_count = count;
+                save_done(ui, write_kill_switch_settings(socket_path,
+                                                         kill_switch),
+                          text.ks_saved, text.ks_invalid, text.ks_unavailable,
+                          &kill_switch->dirty, &kill_switch->notice,
+                          &kill_switch->notice_tone);
+                if (kill_switch->dirty == 0)
+                    (void)read_kill_switch_settings(socket_path, kill_switch,
+                                                    1);
+            }
+            if (kill_switch->notice)
+                cui_alert(ui, kill_switch->notice,
+                          .tone = kill_switch->notice_tone);
+        }
+    }
+}
+
+static void dns_tab(cui_ctx *ui, const char *socket_path,
+                    dashboard_state *dashboard)
+{
+    static const char *const modes[] = { "Plain", "DoH", "DoT" };
+    dns_settings_state *dns = &dashboard->dns;
+
+    cui_card(ui, .id = "dns-settings", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        cui_heading(ui, text.dns_settings, 3);
+        cui_secondary(ui, text.dns_description);
+        if (!dns->ok) {
+            cui_alert(ui, text.dns_unavailable, .tone = CUI_TONE_DANGER);
+        } else {
+            bool on = dns->enabled != 0;
+            bool take = dns->takeover != 0;
+            int mode = dns->mode;
+
+            if (cui_switch(ui, text.dns_enable, &on, .description = NULL)) {
+                dns->enabled = on ? 1 : 0;
+                dns->dirty = 1;
+            }
+            note(ui, text.dns_enable_hint, 0);
+            if (dns->enabled) {
+                if (cui_segmented(ui, "dns-mode", modes, 3, &mode,
+                                  .full_width = true)) {
+                    dns->mode = mode;
+                    dns->dirty = 1;
+                }
+                note(ui, text.dns_mode_hint, 0);
+                if (cui_input(ui, "dns-listen", dns->listen,
+                              sizeof dns->listen, .label = text.dns_listen,
+                              .placeholder = "127.0.0.53:53") & CUI_CHANGED)
+                    dns->dirty = 1;
+                if (dns->mode == 0) {
+                    if (cui_input(ui, "dns-upstream", dns->upstream,
+                                  sizeof dns->upstream,
+                                  .label = text.dns_upstream,
+                                  .placeholder = "9.9.9.9:53") & CUI_CHANGED)
+                        dns->dirty = 1;
+                } else if (dns->mode == 1) {
+                    if (cui_input(ui, "dns-doh", dns->doh, sizeof dns->doh,
+                                  .label = text.dns_doh,
+                                  .placeholder = "https://") & CUI_CHANGED)
+                        dns->dirty = 1;
+                } else {
+                    if (cui_input(ui, "dns-dot", dns->dot, sizeof dns->dot,
+                                  .label = text.dns_dot,
+                                  .placeholder = "9.9.9.9:853") & CUI_CHANGED)
+                        dns->dirty = 1;
+                }
+                if (cui_switch(ui, text.dns_takeover, &take,
+                               .description = NULL)) {
+                    dns->takeover = take ? 1 : 0;
+                    dns->dirty = 1;
+                }
+                note(ui, dns->takeover ? text.dns_takeover_hint
+                                       : text.dns_takeover_off_hint,
+                     !dns->takeover);
+            }
+            if (apply_row(ui, text.dns_save, dns->dirty)) {
+                save_done(ui, write_dns_settings(socket_path, dns),
+                          text.dns_saved, text.dns_invalid,
+                          text.dns_unavailable, &dns->dirty, &dns->notice,
+                          &dns->notice_tone);
+                if (dns->dirty == 0)
+                    (void)read_dns_settings(socket_path, dns, 1);
+            }
+            if (dns->notice)
+                cui_alert(ui, dns->notice, .tone = dns->notice_tone);
+        }
+    }
+}
+
+/* Unchanged controls until R7b restyles this tab and adds Appearance. */
+static void network_tab(cui_ctx *ui, const char *socket_path,
+                        dashboard_state *dashboard)
 {
     settings_state *settings = &dashboard->settings;
-    kill_switch_settings_state *kill_switch = &dashboard->kill_switch;
-    dns_settings_state *dns = &dashboard->dns;
     geo_settings_state *geo = &dashboard->geo;
     char lines[MW_JSON_STR_MAX];
     char *line;
@@ -20,313 +265,176 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
     (void)snprintf(lines, sizeof lines, "%s", settings->interfaces);
     line = lines;
 
-    cui_scroll(ui, .id = "settings", .height = CUI_PX(480),
-               .width = CUI_FILL) {
-        cui_column(ui, .pad = 24, .gap = 12, .width = CUI_FILL) {
-            cui_heading(ui, text.settings, 2);
-            cui_secondary(ui, text.settings_description);
+    cui_card(ui, .id = "network-settings", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        cui_heading(ui, text.settings_ip_checks, 3);
+        if (!settings->ok) {
+            cui_alert(ui, text.settings_unavailable, .tone = CUI_TONE_DANGER);
+        } else {
+            cui_number(ui, "interval", &settings->interval, MW_POLL_MIN_S,
+                       MW_POLL_MAX_S, .label = text.settings_interval,
+                       .step = 1, .suffix = "s");
+            cui_secondary(ui, text.settings_interval_hint);
+            cui_label(ui, text.settings_endpoints);
+            for (i = 0; i < MW_ENDPOINT_MAX; i++) {
+                char label[32];
+                char id[16];
 
-            if (!settings->ok) {
-                cui_alert(ui, text.settings_unavailable,
-                          .tone = CUI_TONE_DANGER);
-            } else {
-                cui_number(ui, "interval", &settings->interval,
-                           MW_POLL_MIN_S, MW_POLL_MAX_S,
-                           .label = text.settings_interval, .step = 1,
-                           .suffix = "s");
-                cui_secondary(ui, text.settings_interval_hint);
-                cui_label(ui, text.settings_endpoints);
-                for (i = 0; i < MW_ENDPOINT_MAX; i++) {
-                    char label[32];
-                    char id[16];
-
-                    (void)snprintf(label, sizeof label,
-                                   text.settings_endpoint_format, i + 1);
-                    (void)snprintf(id, sizeof id, "endpoint%d", i);
-                    cui_input(ui, id, settings->endpoints[i],
-                              sizeof settings->endpoints[i], .label = label,
-                              .placeholder = i == 0 ? "https://" : NULL);
-                }
-                cui_secondary(ui, text.settings_endpoints_hint);
-                if (cui_button(ui, text.settings_endpoint_defaults,
-                               .variant = CUI_BUTTON_OUTLINE)) {
-                    static const char *const defaults[] = {
-                        "https://api.ipify.org", "https://ifconfig.me/ip",
-                        "https://icanhazip.com"};
-                    size_t j;
-
-                    for (j = 0; j < sizeof defaults / sizeof *defaults &&
-                                j < MW_ENDPOINT_MAX;
-                         j++)
-                        (void)snprintf(settings->endpoints[j],
-                                       sizeof settings->endpoints[j], "%s",
-                                       defaults[j]);
-                    settings->notice = text.settings_endpoint_filled;
-                    settings->notice_tone = CUI_TONE_INFO;
-                }
-                if (cui_button(ui, text.settings_save,
-                               .variant = CUI_BUTTON_PRIMARY)) {
-                    int rc = save_settings(socket_path, settings);
-
-                    settings->notice = rc == 1 ? text.settings_saved :
-                                       rc < 0 ? text.settings_invalid :
-                                                text.settings_unavailable;
-                    settings->notice_tone = rc == 1 ? CUI_TONE_INFO :
-                                                      CUI_TONE_DANGER;
-                    if (rc == 1)
-                        (void)read_settings(socket_path, settings, 1);
-                }
-                if (settings->notice)
-                    cui_alert(ui, settings->notice,
-                              .tone = settings->notice_tone);
+                (void)snprintf(label, sizeof label,
+                               text.settings_endpoint_format, i + 1);
+                (void)snprintf(id, sizeof id, "endpoint%d", i);
+                cui_input(ui, id, settings->endpoints[i],
+                          sizeof settings->endpoints[i], .label = label,
+                          .placeholder = i == 0 ? "https://" : NULL);
             }
+            cui_secondary(ui, text.settings_endpoints_hint);
+            if (cui_button(ui, text.settings_endpoint_defaults,
+                           .variant = CUI_BUTTON_OUTLINE)) {
+                static const char *const defaults[] = {
+                    "https://api.ipify.org", "https://ifconfig.me/ip",
+                    "https://icanhazip.com"};
+                size_t j;
 
-            cui_label(ui, text.settings_interfaces);
-            if (!line[0]) {
-                cui_secondary(ui, text.settings_no_interfaces);
-            } else {
-                while (line && *line) {
-                    char *nl = strchr(line, '\n');
-                    char *space;
-
-                    if (nl)
-                        *nl = '\0';
-                    space = strrchr(line, ' ');
-                    if (space) {
-                        int kind = space[1] - '0';
-
-                        *space = '\0';
-                        cui_row(ui, .gap = 8) {
-                            cui_label(ui, line);
-                            if (kind == MW_IFACE_TUNNEL)
-                                cui_badge(ui, text.iface_tunnel,
-                                          .tone = CUI_TONE_SUCCESS);
-                            else if (kind == MW_IFACE_PHYSICAL)
-                                cui_badge(ui, text.iface_physical,
-                                          .tone = CUI_TONE_INFO);
-                            else
-                                cui_badge(ui, text.iface_other,
-                                          .tone = CUI_TONE_NEUTRAL);
-                        }
-                    } else {
-                        cui_secondary(ui, line);
-                    }
-                    if (!nl)
-                        break;
-                    line = nl + 1;
-                }
+                for (j = 0; j < sizeof defaults / sizeof *defaults &&
+                            j < MW_ENDPOINT_MAX;
+                     j++)
+                    (void)snprintf(settings->endpoints[j],
+                                   sizeof settings->endpoints[j], "%s",
+                                   defaults[j]);
+                cui_toast(ui, text.settings_endpoint_filled,
+                          .tone = CUI_TONE_INFO);
             }
-            cui_secondary(ui, text.settings_interfaces_hint);
+            if (cui_button(ui, text.settings_save,
+                           .variant = CUI_BUTTON_PRIMARY)) {
+                int rc = save_settings(socket_path, settings);
 
-            cui_card(ui, .id = "kill-switch-settings", .pad = 12, .gap = 8,
-                     .width = CUI_FILL) {
-                cui_heading(ui, text.ks_settings, 3);
-                cui_secondary(ui, text.ks_settings_description);
-                if (!kill_switch->ok) {
-                    cui_alert(ui, text.ks_unavailable, .tone = CUI_TONE_DANGER);
-                } else {
-                    bool arm = kill_switch->enabled != 0;
-                    if (cui_switch(ui, text.ks_arm, &arm,
-                                   .description = text.ks_settings_description))
-                        kill_switch->enabled = arm ? 1 : 0;
-                    if (kill_switch->enabled) {
-                        cui_input(ui, "kill-switch-expected",
-                                  kill_switch->expected,
-                                  sizeof kill_switch->expected,
-                                  .label = text.ks_expected,
-                                  .placeholder = "203.0.113.7");
-                    }
-                    bool allow_lan = kill_switch->allow_lan != 0;
-                    (void)cui_switch(ui, text.ks_allow_lan, &allow_lan,
-                                     .description = NULL);
-                    kill_switch->allow_lan = allow_lan ? 1 : 0;
-                    bool allow_ipv6 = kill_switch->allow_ipv6_tunnel != 0;
-                    (void)cui_switch(ui, text.ks_allow_ipv6, &allow_ipv6,
-                                     .description = NULL);
-                    kill_switch->allow_ipv6_tunnel = allow_ipv6 ? 1 : 0;
-                    cui_label(ui, text.ks_ifaces);
-                    {
-                        char iflines[MW_JSON_STR_MAX];
-                        char *iface;
-
-                        (void)snprintf(iflines, sizeof iflines, "%s",
-                                       settings->interfaces);
-                        iface = iflines;
-                        if (!iface[0])
-                            cui_secondary(ui, text.settings_no_interfaces);
-                        while (iface && *iface) {
-                            char *nl = strchr(iface, '\n');
-                            char *space;
-
-                            if (nl)
-                                *nl = '\0';
-                            space = strrchr(iface, ' ');
-                            if (space) {
-                                char label[64];
-                                char name[MW_NFT_IFNAME_MAX];
-                                int len;
-                                bool protect;
-
-                                *space = '\0';
-                                len = snprintf(name, sizeof name, "%s", iface);
-                                if (len > 0 && (size_t)len < sizeof name) {
-                                    protect = !exempted(kill_switch, name);
-                                    (void)snprintf(label, sizeof label,
-                                                   text.ks_iface_format, name);
-                                    if (cui_switch(ui, label, &protect,
-                                                   .description = NULL))
-                                        set_exempt(kill_switch, name,
-                                                   !protect);
-                                }
-                            }
-                            if (!nl)
-                                break;
-                            iface = nl + 1;
-                        }
-                    }
-                    cui_secondary(ui, text.ks_ifaces_hint);
-                    cui_number(ui, "kill-switch-auto-resume",
-                               &kill_switch->auto_resume, 0,
-                               MW_KS_AUTO_RESUME_MAX, .label = text.ks_auto_resume,
-                               .step = 1, .suffix = "s");
-                    cui_label(ui, text.ks_pins);
-                    for (i = 0; i < MW_NFT_MAX_PINS; i++) {
-                        char label[32];
-                        char id[32];
-
-                        (void)snprintf(label, sizeof label,
-                                       text.ks_pin_format, i + 1);
-                        (void)snprintf(id, sizeof id, "kill-switch-pin%d", i);
-                        cui_input(ui, id, kill_switch->pins[i],
-                                  sizeof kill_switch->pins[i], .label = label,
-                                  .placeholder = "198.51.100.1:51820");
-                        if (kill_switch->pins[i][0] &&
-                            i >= (int)kill_switch->pin_count)
-                            kill_switch->pin_count = i + 1;
-                    }
-                    if (cui_button(ui, text.ks_save,
-                                   .variant = CUI_BUTTON_PRIMARY)) {
-                        size_t count;
-
-                        count = 0;
-                        for (i = MW_NFT_MAX_PINS - 1; i >= 0; i--) {
-                            if (kill_switch->pins[i][0]) {
-                                count = (size_t)i + 1;
-                                break;
-                            }
-                        }
-                        kill_switch->pin_count = count;
-                        int rc = write_kill_switch_settings(socket_path,
-                                                            kill_switch);
-                        kill_switch->notice = rc == 1 ? text.ks_saved :
-                                              rc < 0 ? text.ks_invalid :
-                                                       text.ks_unavailable;
-                        kill_switch->notice_tone = rc == 1 ? CUI_TONE_INFO :
-                                                             CUI_TONE_DANGER;
-                        if (rc == 1)
-                            (void)read_kill_switch_settings(socket_path,
-                                                            kill_switch, 1);
-                    }
-                    if (kill_switch->notice)
-                        cui_alert(ui, kill_switch->notice,
-                                  .tone = kill_switch->notice_tone);
-                }
+                settings->notice = rc == 1 ? text.settings_saved :
+                                   rc < 0 ? text.settings_invalid :
+                                            text.settings_unavailable;
+                settings->notice_tone = rc == 1 ? CUI_TONE_INFO :
+                                                  CUI_TONE_DANGER;
+                if (rc == 1)
+                    (void)read_settings(socket_path, settings, 1);
             }
+            if (settings->notice)
+                cui_alert(ui, settings->notice,
+                          .tone = settings->notice_tone);
+        }
+    }
 
-            cui_card(ui, .id = "dns-settings", .pad = 12, .gap = 8,
-                     .width = CUI_FILL) {
-                static const char *const modes[] = { "Plain", "DoH", "DoT" };
-                cui_heading(ui, text.dns_settings, 3);
-                cui_secondary(ui, text.dns_description);
-                if (!dns->ok) {
-                    cui_alert(ui, text.dns_unavailable, .tone = CUI_TONE_DANGER);
-                } else {
-                    bool on = dns->enabled != 0;
-                    bool take = dns->takeover != 0;
-                    int mode = dns->mode;
+    cui_card(ui, .id = "network-interfaces", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_2, .width = CUI_FILL) {
+        cui_label(ui, text.settings_interfaces);
+        if (!line[0]) {
+            cui_secondary(ui, text.settings_no_interfaces);
+        } else {
+            while (line && *line) {
+                char *nl = strchr(line, '\n');
+                char *space;
 
-                    if (cui_switch(ui, text.dns_enable, &on,
-                                   .description = NULL))
-                        dns->enabled = on ? 1 : 0;
-                    if (dns->enabled) {
-                        (void)cui_segmented(ui, "dns-mode", modes, 3, &mode,
-                                            .full_width = true);
-                        dns->mode = mode;
-                        cui_input(ui, "dns-listen", dns->listen,
-                                  sizeof dns->listen, .label = text.dns_listen,
-                                  .placeholder = "127.0.0.53:53");
-                        if (dns->mode == 0)
-                            cui_input(ui, "dns-upstream", dns->upstream,
-                                      sizeof dns->upstream,
-                                      .label = text.dns_upstream,
-                                      .placeholder = "9.9.9.9:53");
-                        else if (dns->mode == 1)
-                            cui_input(ui, "dns-doh", dns->doh, sizeof dns->doh,
-                                      .label = text.dns_doh,
-                                      .placeholder = "https://");
+                if (nl)
+                    *nl = '\0';
+                space = strrchr(line, ' ');
+                if (space) {
+                    int kind = space[1] - '0';
+
+                    *space = '\0';
+                    cui_row(ui, .gap = 8) {
+                        cui_label(ui, line);
+                        if (kind == MW_IFACE_TUNNEL)
+                            cui_badge(ui, text.iface_tunnel,
+                                      .tone = CUI_TONE_SUCCESS);
+                        else if (kind == MW_IFACE_PHYSICAL)
+                            cui_badge(ui, text.iface_physical,
+                                      .tone = CUI_TONE_INFO);
                         else
-                            cui_input(ui, "dns-dot", dns->dot, sizeof dns->dot,
-                                      .label = text.dns_dot,
-                                      .placeholder = "9.9.9.9:853");
-                        if (cui_switch(ui, text.dns_takeover, &take,
-                                       .description = NULL))
-                            dns->takeover = take ? 1 : 0;
+                            cui_badge(ui, text.iface_other,
+                                      .tone = CUI_TONE_NEUTRAL);
                     }
-                    if (cui_button(ui, text.dns_save,
-                                   .variant = CUI_BUTTON_PRIMARY)) {
-                        int rc = write_dns_settings(socket_path, dns);
-
-                        dns->notice = rc == 1 ? text.dns_saved :
-                                      rc < 0 ? text.dns_invalid :
-                                               text.dns_unavailable;
-                        dns->notice_tone = rc == 1 ? CUI_TONE_INFO :
-                                                     CUI_TONE_DANGER;
-                        if (rc == 1)
-                            (void)read_dns_settings(socket_path, dns, 1);
-                    }
-                    if (dns->notice)
-                        cui_alert(ui, dns->notice, .tone = dns->notice_tone);
-                }
-            }
-
-            cui_card(ui, .id = "geo-settings", .pad = 12, .gap = 8,
-                     .width = CUI_FILL) {
-                static const char *const modes[] = { "Off", "Online",
-                                                     "Offline" };
-                cui_heading(ui, text.geo_settings, 3);
-                cui_secondary(ui, text.geo_description);
-                if (!geo->ok) {
-                    cui_alert(ui, text.geo_unavailable, .tone = CUI_TONE_DANGER);
                 } else {
-                    int mode = geo->mode;
-
-                    (void)cui_segmented(ui, "geo-mode", modes, 3, &mode,
-                                        .full_width = true);
-                    geo->mode = mode;
-                    if (geo->mode == 1)
-                        cui_input(ui, "geo-url", geo->url, sizeof geo->url,
-                                  .label = text.geo_url,
-                                  .placeholder = "https://ipwho.is/{ip}");
-                    else if (geo->mode == 2)
-                        cui_input(ui, "geo-path", geo->path, sizeof geo->path,
-                                  .label = text.geo_path,
-                                  .placeholder = "/path/GeoLite2-City.mmdb");
-                    if (cui_button(ui, text.geo_save,
-                                   .variant = CUI_BUTTON_PRIMARY)) {
-                        int rc = write_geo_settings(socket_path, geo);
-
-                        geo->notice = rc == 1 ? text.geo_saved :
-                                      rc < 0 ? text.geo_invalid :
-                                               text.geo_unavailable;
-                        geo->notice_tone = rc == 1 ? CUI_TONE_INFO :
-                                                     CUI_TONE_DANGER;
-                        if (rc == 1)
-                            (void)read_geo_settings(socket_path, geo, 1);
-                    }
-                    if (geo->notice)
-                        cui_alert(ui, geo->notice, .tone = geo->notice_tone);
+                    cui_secondary(ui, line);
                 }
+                if (!nl)
+                    break;
+                line = nl + 1;
             }
         }
+        cui_secondary(ui, text.settings_interfaces_hint);
+    }
+
+    cui_card(ui, .id = "geo-settings", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        static const char *const modes[] = { "Off", "Online", "Offline" };
+        cui_heading(ui, text.geo_settings, 3);
+        cui_secondary(ui, text.geo_description);
+        if (!geo->ok) {
+            cui_alert(ui, text.geo_unavailable, .tone = CUI_TONE_DANGER);
+        } else {
+            int mode = geo->mode;
+
+            (void)cui_segmented(ui, "geo-mode", modes, 3, &mode,
+                                .full_width = true);
+            geo->mode = mode;
+            if (geo->mode == 1)
+                cui_input(ui, "geo-url", geo->url, sizeof geo->url,
+                          .label = text.geo_url,
+                          .placeholder = "https://ipwho.is/{ip}");
+            else if (geo->mode == 2)
+                cui_input(ui, "geo-path", geo->path, sizeof geo->path,
+                          .label = text.geo_path,
+                          .placeholder = "/path/GeoLite2-City.mmdb");
+            if (cui_button(ui, text.geo_save,
+                           .variant = CUI_BUTTON_PRIMARY)) {
+                int rc = write_geo_settings(socket_path, geo);
+
+                geo->notice = rc == 1 ? text.geo_saved :
+                              rc < 0 ? text.geo_invalid :
+                                       text.geo_unavailable;
+                geo->notice_tone = rc == 1 ? CUI_TONE_INFO : CUI_TONE_DANGER;
+                if (rc == 1)
+                    (void)read_geo_settings(socket_path, geo, 1);
+            }
+            if (geo->notice)
+                cui_alert(ui, geo->notice, .tone = geo->notice_tone);
+        }
+    }
+}
+
+void draw_settings(cui_ctx *ui, const char *socket_path,
+                   dashboard_state *dashboard)
+{
+    settings_state *settings = &dashboard->settings;
+    const char *tabs[] = { text.settings_tab_ks, text.settings_tab_dns,
+                           text.settings_tab_network };
+    char stored[160];
+
+    cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
+               .width = CUI_FILL) {
+        cui_heading(ui, text.settings, 2);
+        cui_secondary(ui, text.settings_description);
+        /* The tag sits by the tabs so it stays visible above a long tab. */
+        cui_row(ui, .gap = MW_UI_SPACE_3, .align = CUI_ALIGN_CENTER) {
+            (void)cui_tabs(ui, "settings-tabs", tabs, 3, &settings->section,
+                           .variant = CUI_TABS_UNDERLINE);
+            if ((settings->section == 0 && dashboard->kill_switch.dirty) ||
+                (settings->section == 1 && dashboard->dns.dirty))
+                cui_badge(ui, text.unsaved, .tone = CUI_TONE_WARNING);
+        }
+        switch (settings->section) {
+        case 0:
+            kill_switch_tab(ui, socket_path, dashboard);
+            break;
+        case 1:
+            dns_tab(ui, socket_path, dashboard);
+            break;
+        default:
+            network_tab(ui, socket_path, dashboard);
+            break;
+        }
+        /* The UI cannot read the daemon's --config, so this names the
+         * default path the daemon uses when started without one. */
+        (void)snprintf(stored, sizeof stored, text.settings_stored_format,
+                       "/var/lib/" MW_PRODUCT_SLUG "/settings.conf");
+        cui_secondary(ui, stored);
     }
 }

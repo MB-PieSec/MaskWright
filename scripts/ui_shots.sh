@@ -35,6 +35,9 @@ states=(
     eventlog
     eventlog-empty
     settings
+    settings-dns
+    settings-unsaved
+    settings-network
     settings-unreachable
     profiles
     profiles-empty

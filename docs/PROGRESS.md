@@ -97,7 +97,7 @@ Design authority is `DESIGN.md`. Same confirmation protocol as everything else: 
 | R5a   | Dashboard hero card (`page_dashboard.c`): five static states from the status reply only; strings added, two removed, `dashboard_ui` state-mapping test, six dashboard shots | confirmed |
 | R5b   | Dashboard animation/transitions and metric cards                                                                                                   | confirmed |
 | R6    | Event log restyle                                                                                                                                | confirmed |
-| R7a   | Settings structure: tabs, Kill switch and DNS tabs, unsaved-changes feedback, toasts and inline errors (behavior unchanged)                      | pending     |
+| R7a   | Settings structure: tabs, Kill switch and DNS tabs, unsaved-changes feedback, toasts and inline errors (behavior unchanged)                      | confirmed   |
 | R7b   | Settings, remaining tabs: Network restyle and the new Appearance tab (theme, accent, reduce motion)                                              | pending     |
 | R8    | Profiles restyle (including the stable per-profile id fix)                                                                                        | pending     |
 | R9    | Polish pass: loading/empty/error states, contrast in both themes, focus order, minimum size, reduced motion, software renderer; "as built" notes  | pending     |

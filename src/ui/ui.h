@@ -142,6 +142,20 @@ typedef struct ui_strings {
     const char *since_min;
     const char *since_hour;
     const char *since_day;
+    const char *settings_tab_ks;
+    const char *settings_tab_dns;
+    const char *settings_tab_network;
+    const char *settings_ip_checks;
+    const char *settings_stored_format;
+    const char *unsaved;
+    const char *ks_expected_hint;
+    const char *ks_allow_lan_hint;
+    const char *ks_allow_ipv6_hint;
+    const char *ks_auto_resume_hint;
+    const char *dns_enable_hint;
+    const char *dns_mode_hint;
+    const char *dns_takeover_hint;
+    const char *dns_takeover_off_hint;
 } ui_strings;
 
 extern const ui_strings text;

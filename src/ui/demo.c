@@ -164,6 +164,21 @@ int demo_apply(dashboard_state *d, const char *name)
         d->tab = 2;
         return 1;
     }
+    if (strcmp(name, "settings-dns") == 0) {
+        d->tab = 2;
+        d->settings.section = 1;
+        return 1;
+    }
+    if (strcmp(name, "settings-unsaved") == 0) {
+        d->tab = 2;
+        d->kill_switch.dirty = 1;
+        return 1;
+    }
+    if (strcmp(name, "settings-network") == 0) {
+        d->tab = 2;
+        d->settings.section = 2;
+        return 1;
+    }
     if (strcmp(name, "settings-unreachable") == 0) {
         d->tab = 2;
         d->connected = 0;

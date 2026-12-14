@@ -13,6 +13,7 @@
 typedef struct settings_state {
     char endpoints[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
     double interval;
+    int section; /* selected Settings tab: 0 kill switch, 1 DNS, 2 Network */
     char interfaces[MW_JSON_STR_MAX];
     int ok;
     int loaded; /* the form was filled from this daemon instance */
@@ -32,6 +33,7 @@ typedef struct kill_switch_settings_state {
     char exempt[MW_NFT_MAX_EXEMPT][MW_NFT_IFNAME_MAX];
     size_t exempt_count;
     double auto_resume;
+    int dirty; /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
 } kill_switch_settings_state;
@@ -46,6 +48,7 @@ typedef struct dns_settings_state {
     char upstream[256];
     char doh[MW_ENDPOINT_URL_MAX];
     char dot[256];
+    int dirty; /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
 } dns_settings_state;

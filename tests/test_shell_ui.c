@@ -92,11 +92,16 @@ int main(void)
         CHECK(d.tab == pages[i].id);
     }
 
-    /* Past the last item, Tab wraps to the first, and Space selects as well as
-     * Enter. */
-    press(ui, pages, count, &d, CUI_KEY_TAB);
+    /* Keyboard works both ways: Shift+Tab from the last item goes back to the
+     * one before it, and Space selects as well as Enter. (Tab from the last
+     * item goes on into the page's own controls, which is correct: the page
+     * content follows the sidebar in the focus order.) */
+    cui_input_key(ui, CUI_KEY_TAB, true, CUI_MOD_SHIFT);
+    frames(ui, pages, count, &d, 1);
+    cui_input_key(ui, CUI_KEY_TAB, false, CUI_MOD_SHIFT);
+    frames(ui, pages, count, &d, 2);
     press(ui, pages, count, &d, CUI_KEY_SPACE);
-    CHECK(d.tab == MW_PAGE_DASHBOARD);
+    CHECK(d.tab == pages[count - 2].id);
 
     cui_destroy(ui);
     cui_sw_destroy(sw);

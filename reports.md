@@ -3655,3 +3655,114 @@ unsaved-changes feedback, toasts and inline errors; behavior and validation
 unchanged. Do not start until you confirm R6.
 
 Confirmed by owner: 2026-12-14
+
+## Task R7a: Settings structure — awaiting your confirmation (2026-12-14 20:35 +0330)
+
+**What I did**
+Settings is now split into tabs at the top of the page: Kill switch, DNS and
+Network. The Kill switch and DNS tabs are restyled into one card each, with a
+plain-language line under every protection option and warning-toned hints (not
+alerts) under the options that weaken protection: allow LAN, allow IPv6 in the
+tunnel, unchecked interfaces, and DNS takeover off. Each of those two tabs has
+one primary Apply at the bottom-right, disabled until something changes, with an
+"Unsaved changes" tag next to the tabs; a successful save shows a toast and clears
+the tag, and a failure stays inline in the old wording. The Network tab holds the
+old controls (endpoints, interval, fill-endpoints button, interface list, geo
+source) unchanged for now; R7b restyles it and adds the Appearance tab. The page
+description no longer claims settings are lost on restart, and a muted line at
+the bottom names the settings file.
+
+**Files changed**
+- `src/ui/page_settings.c` (440 lines) — tabs via `cui_tabs`; `kill_switch_tab()`
+  and `dns_tab()` restyled with hints, dirty gating (`apply_row`) and toast /
+  inline-alert feedback (`save_done`); `network_tab()` is the old controls moved
+  under the Network tab with the interface list kept read-only; page shows the
+  settings file line.
+- `src/ui/state.h` — `settings_state.section` (selected tab) and `dirty` flags on
+  the kill-switch and DNS settings.
+- `src/ui/ui.h` / `src/ui/strings.c` — 14 new strings (tab names, hints, "Unsaved
+  changes", settings-file format, card heading); rewrote the page description
+  and the settings-saved line (no more "lost when it restarts" claim); shortened
+  "Auto-resume seconds (0 disables)" to "Auto-resume seconds" since the hint
+  says it.
+- `src/ui/demo.c`, `scripts/ui_shots.sh` — new demo states `settings-dns`,
+  `settings-network`, `settings-unsaved`; shot list extended to 16 states.
+- `tests/test_settings_ui.c` (new, 111 lines) + `tests/CMakeLists.txt` — drives
+  the real page with synthetic mouse/keyboard: clean form's Apply does nothing,
+  merely focusing a field is not an edit, typing is, and a failed save stays
+  inline and keeps the dirty mark. `tests/test_shell_ui.c` — the old "Tab past
+  the last sidebar item wraps to Dashboard" assertion assumed page controls were
+  not in the focus cycle; they now are (the tab strip is the first one), so the
+  check uses Shift+Tab to the previous nav item instead.
+- `docs/screenshots/settings*.png` — re-shot plus three new tab/state shots.
+- `docs/PROGRESS.md` — R7a status.
+
+**How I verified it**
+- `cmake --build build --clean-first -j` -> **0 warnings, 0 errors**;
+  `ctest --test-dir build` -> **100% tests passed out of 33** (new
+  `settings_ui` passes; `shell_ui` passes with the updated focus-order check).
+- `DISPLAY=:0 ./scripts/ui_shots.sh` -> 16 shots; I looked at
+  `settings.png` (Kill switch tab: hints, warning hints for LAN/IPv6, disabled
+  Apply), `settings-unsaved.png` (tag visible next to tabs),
+  `settings-dns.png` (segmented Plain/DoH/DoT, takeover hint switches with its
+  state), `settings-network.png` (old controls under Network), and
+  `settings-unreachable.png` (danger alert, tabs still usable).
+
+**How YOU can verify it**
+1. `cmake --build build -j && ctest --test-dir build --output-on-failure`
+2. `DISPLAY=:0 ./scripts/ui_shots.sh`; open `docs/screenshots/settings.png`,
+   `settings-dns.png`, `settings-unsaved.png`, `settings-network.png`.
+3. Live without a daemon: `MW_UI_DEMO_STATE=settings DISPLAY=:0 ./build/maskwright`
+   — click DNS and Network tabs: the selected tab changes and the cards swap.
+4. Against a real daemon: open Settings, change the expected IP or toggle a
+   switch — "Unsaved changes" appears next to the tabs and Apply turns enabled.
+   Click Apply: a toast ("Kill-switch settings applied.") shows and the tag
+   clears. Stop the daemon and click Apply on a dirty form: the red inline
+   alert appears and the tag stays.
+
+**UI delivered**
+Tabbed Settings page with the Kill switch and DNS tabs restyled: plain-language
+hint under each option, warning tone on weakening options, one primary Apply per
+tab disabled until dirty, "Unsaved changes" tag next to the tabs, toast on
+success, inline alert on failure, and the settings file line at the bottom.
+
+**Not tested / known gaps**
+- Tab click switching was not exercised by an automated test: CUI builds tab item
+  ids from an internal hash, so the headless test can't click a specific tab; the
+  three sections were rendered separately via demo states, and the click itself
+  is CUI's standard `cui_tabs` behavior. Step 3 is the manual check.
+- Network tab is still the old controls (two separate Apply buttons, no dirty
+  gating, alerts not toasts, read-only interface list kept as-is). That is R7b's
+  restyle; the "one primary per tab" rule is met only for Kill switch and DNS so
+  far.
+- The settings-file line shows the default `/var/lib/<slug>/settings.conf`; the
+  UI has no way to read a daemon started with `--config` (would need an IPC
+  field — arch change, not done). The line is worded "Settings file:" without
+  claiming to know a custom path.
+- No live daemon run; no interactive clicking. Dark theme, 900x600 minimum,
+  reduced motion (CUI handles it), Wayland: R9.
+- Screenshot bytes for dashboard-protected/eventlog/profiles drift between runs
+  as before (beam position, sidebar settling); no layout change there.
+
+**Risks or decisions I made**
+- The page now lets Tab move from the sidebar into page controls (the tab strip
+  is the first focusable outside a scroll region). That is normal desktop
+  behavior, and it changed one assertion in `test_shell_ui`, which I updated
+  rather than working around it — flagging it because R4's test has changed.
+- Removed the old top-level "Settings" scroll wrapper; tabs scroll with the
+  page's outer content scroll now. The tab strip is not sticky, so on a long
+  Kill-switch tab the tabs and the "Unsaved changes" tag scroll out of view.
+  Sticky tabs would need a fixed-height inner scroll; not done because the
+  content scroll made it fragile at small window sizes.
+- The "Unsaved changes" tag sits next to the tab strip rather than the Apply
+  button, so it is visible as soon as an edit happens without scrolling down.
+- DNS takeover hint has two wordings: an explanatory one when on, the
+  warning-toned "Weakening while off…" only when off.
+- `DESIGN.md` and `AGENTS(1).md` remain untracked; I did not add them.
+
+**Proposed next task**
+R7b: Settings, remaining tabs — Network tab restyled with dirty gating/toast and
+the new Appearance tab (theme, accent, reduce motion). Do not start until you
+confirm R7a.
+
+Confirmed by owner: 2026-12-14

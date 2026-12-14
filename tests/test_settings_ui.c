@@ -1,0 +1,111 @@
+/* The Settings page's Apply gating (task R7a): a clean form must not save,
+ * and a failed save must stay inline so the user can retry. Drives the real
+ * drawing code with synthetic mouse input. */
+#define main ui_main_unused
+#include "../src/ui/strings.c"
+#include "../src/ui/daemon_client.c"
+#include "../src/ui/page_settings.c"
+#undef main
+
+#include <cui/cui_render.h>
+#include <stdio.h>
+#include <string.h>
+
+static int failed;
+
+#define CHECK(cond) do { \
+    if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        failed++; } \
+} while (0)
+
+static void frames(cui_ctx *ui, dashboard_state *d, int n)
+{
+    int i;
+
+    for (i = 0; i < n; i++) {
+        cui_begin_frame(ui, 1.0f / 60.0f);
+        draw_settings(ui, "/tmp/no-such-socket", d);
+        cui_end_frame(ui);
+    }
+}
+
+static void click(cui_ctx *ui, dashboard_state *d, const char *id)
+{
+    cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
+
+    cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
+    frames(ui, d, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    frames(ui, d, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    frames(ui, d, 3);
+}
+
+int main(void)
+{
+    cui_sw_renderer *sw = cui_sw_create();
+    cui_ctx *ui = cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(sw) });
+    dashboard_state d;
+
+    memset(&d, 0, sizeof d);
+    d.settings.ok = 1;
+    d.settings.loaded = 1;
+    d.settings.interval = 30;
+    d.kill_switch.ok = 1;
+    d.kill_switch.loaded = 1;
+    d.kill_switch.enabled = 1;
+    /* A valid form value: with an empty expected IP the write is rejected
+     * locally before it ever reaches the daemon. */
+    (void)snprintf(d.kill_switch.expected, sizeof d.kill_switch.expected,
+                   "%s", "203.0.113.42");
+    d.dns.ok = 1;
+    d.dns.loaded = 1;
+    d.geo.ok = 1;
+    d.geo.loaded = 1;
+    /* Tall enough that every control is on screen, so clicks hit them. */
+    cui_set_viewport(ui, 900, 1600, 1);
+    cui_set_reduced_motion(ui, true);
+    frames(ui, &d, 3);
+
+    /* Clean form: Apply is disabled, so a click must not try to save. */
+    click(ui, &d, text.ks_save);
+    CHECK(d.kill_switch.notice == NULL);
+
+    /* Merely focusing a field is not an edit (focus/blur flags are not
+     * changes), so the form must still be clean and Apply disabled. */
+    click(ui, &d, "kill-switch-expected");
+    CHECK(d.kill_switch.dirty == 0);
+    cui_input_text(ui, "9"); /* typing, however, is an edit */
+    frames(ui, &d, 2);
+    CHECK(d.kill_switch.dirty == 1);
+    (void)snprintf(d.kill_switch.expected, sizeof d.kill_switch.expected,
+                   "%s", "203.0.113.42");
+    d.kill_switch.dirty = 0;
+    frames(ui, &d, 2);
+
+    /* Edited form: the same click reaches the daemon, which is not there;
+     * the failure stays inline and the edit stays marked for retry. */
+    d.kill_switch.dirty = 1;
+    frames(ui, &d, 2);
+    click(ui, &d, text.ks_save);
+    CHECK(d.kill_switch.notice == text.ks_unavailable);
+    CHECK(d.kill_switch.notice_tone == CUI_TONE_DANGER);
+    CHECK(d.kill_switch.dirty == 1);
+
+    /* Each tab renders (no crash, no state change of its own). */
+    d.settings.section = 1;
+    frames(ui, &d, 3);
+    click(ui, &d, text.dns_save);
+    CHECK(d.dns.notice == NULL); /* clean DNS form must not save either */
+    d.settings.section = 2;
+    frames(ui, &d, 3);
+
+    cui_destroy(ui);
+    cui_sw_destroy(sw);
+    if (failed) {
+        printf("settings UI: %d check(s) failed\n", failed);
+        return 1;
+    }
+    printf("settings UI: all checks passed\n");
+    return 0;
+}
