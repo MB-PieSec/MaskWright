@@ -3439,3 +3439,112 @@ the status reply already reports. I will read the CUI animation headers before w
 any of it. Do not start until you confirm R5a.
 
 Confirmed by owner: 2026-12-14
+
+## Task R5b: dashboard animation, transitions and metric cards — awaiting your confirmation (2026-12-14 17:48 +0330)
+
+**What I did**
+The dashboard now animates the way DESIGN §5.3 prescribes, using only CUI's built-in
+animation. In the Protected state a light travels around the hero card's edge and the
+headline gradient drifts; nothing else moves. When the state changes, the hero colors
+ease from the old state's colors to the new ones over about 400 ms. In the Blocked
+states only the status icon slowly pulses. Paused, Not armed and Daemon unreachable
+are completely still, and with reduced motion on, everything snaps instantly and
+nothing asks for extra frames. Below the hero, the old detail lines became a grid of
+metric cards that only appear for data the daemon actually reported: current public
+IP (with a copy button, and a plain "unknown" line instead of a truncated chip when
+there is no IP yet), approximate location, timezone, tunnel interface present (with
+the explainer that it does not mean traffic uses it), kill switch state with the
+expected IP, and how long ago the current IP was first seen. The panic warning still
+appears below the cards when panic is latched.
+
+**Files changed**
+- `src/ui/page_dashboard.c` (468 lines) — hero look/animation gates extracted to
+  `hero_look_of()`; `paint_hero()` now eases colors between roles with
+  `cui_animate`+`cui_mix` and draws the travelling beam (see Risks for why it is not
+  CUI's spotlight); Blocked icon pulse; metric-card grid replacing the detail lines.
+- `src/ui/ui.h` / `src/ui/strings.c` — nine new strings: "Tunnel interface present",
+  its explainer, "Timezone", "IP first seen", and four "ago" formats
+  (just now / min / h / d).
+- `src/ui/demo.c` — the protected demo status now reports timezone, expected IP and
+  a relative "since" (two days ago, computed at render time), so the new cards show
+  real values in screenshots.
+- `tests/test_dashboard_ui.c` (91 lines) — extended: pins the animation gates and
+  color roles per state (beam/drift only Protected, pulse only Blocked, still
+  otherwise), on top of the R5a state mapping.
+- `docs/screenshots/dashboard-*.png` — five connected-state shots re-rendered with
+  cards; `profiles.png`/`settings.png` re-encoded (see Risks).
+- `docs/PROGRESS.md` — R5b status.
+
+**How I verified it**
+- `cmake --build build --clean-first -j` -> **0 warnings, 0 errors**;
+  `ctest --test-dir build` -> **100% tests passed out of 31**, including the extended
+  `dashboard_ui`.
+- `DISPLAY=:0 ./scripts/ui_shots.sh` re-run; I looked at protected/paused/blocked/
+  inactive/unreachable: gradient hero is intact, cards line up in a 3-column grid,
+  Protected shows all six cards (timezone "Europe/Amsterdam", expected IP, "2 d ago"),
+  Inactive shows only IP-unknown/tunnel/kill switch with no location/timezone/since
+  cards, Unreachable shows no cards at all.
+- Animation is visible in stills only as a difference: rendering Protected at 60 and
+  300 frames differs only inside the hero border band (the beam moved); the beam
+  position cannot be judged from a single screenshot, so I verified the gates by test
+  instead (see Not tested).
+- The `dashboard_ui` test drives `hero_look_of` for all six states and checks
+  beam/drift/pulse plus fill/edge roles and the flat (non-gradient) still states.
+
+**How YOU can verify it**
+1. `cmake --build build -j && ctest --test-dir build --output-on-failure`
+2. `DISPLAY=:0 ./scripts/ui_shots.sh`, then open `docs/screenshots/dashboard-protected.png`
+   (six cards) vs `dashboard-inactive.png` (three cards, no truncation).
+3. Live, no daemon needed for the still states, with fakes for the rest:
+   `MW_UI_DEMO_STATE=dashboard-protected DISPLAY=:0 ./build/maskwright` — watch the
+   top edge of the hero for about 10 seconds: a light should travel around it, and
+   the headline gradient should slowly shift. Switch the demo state to
+   `dashboard-blocked-ip` in a new run: only the warning icon pulses; Paused/Inactive/
+   Unreachable should be perfectly still (CPU near zero in `top`).
+4. With a real daemon in Protected state, confirm the machine idles when the state
+   leaves Protected (no constant redraws).
+
+**UI delivered**
+The animated hero (beam + drift only when Protected, icon pulse only when Blocked,
+400 ms color cross-fade on state change, reduced-motion snap) and the metric-card
+grid below it: public IP with copy button, location, timezone, tunnel, kill switch
+with expected IP, and IP-first-seen age. That completes R5.
+
+**Not tested / known gaps**
+- I did not run the app interactively to watch the beam/drift/pulse move; I verified
+  the state gates by unit test and the beam's movement by frame-to-frame pixel diff.
+  You can judge the speed/look live with step 3 above.
+- Reduced motion: verified by reading CUI's source (its beam/drift/spring helpers
+  check the motion flag and snap) and by the gates, but not by toggling the OS
+  setting. The Settings > Appearance toggle that DESIGN asks for lands in R7b.
+- Dark theme not looked at (light system theme); 900x600 minimum not checked. R9.
+- No live daemon run; cards were exercised through `MW_UI_DEMO_STATE` and the demo
+  status gained timezone/expected/since to match what the daemon reports.
+- The "IP first seen" age uses the daemon's `since` unix time; if the daemon clock
+  and this machine's clock disagree, the age is wrong (bounded at "just now").
+- X11 only, no Wayland.
+
+**Risks or decisions I made**
+- CUI's `cui_spotlight` beam could not be used for the hero: its node paints an
+  opaque surface background that covers the palette gradient (verified in a
+  screenshot). The beam is therefore drawn directly in `paint_hero()` using the same
+  clipped-border technique CUI uses internally, gated on Protected + motion. This is
+  a deliberate deviation from "built-ins only" forced by that conflict; the headline
+  drift still uses CUI's `cui_gradient_text .animate`.
+- The cross-fade eases fill/glow/edge colors only; icon and headline word switch
+  instantly (a word cannot cross-fade). First frame after launch snaps (no previous
+  role to fade from), which matches CUI's own spring seeding.
+- Metric cards are capped by data, not by a fixed layout: at most six (IP, location,
+  timezone, tunnel, kill switch, since), each present only when its field is
+  reported. Unknown IP still gets a card with the unknown text, so the empty state
+  is visible rather than a hole.
+- `profiles.png` and `settings.png` changed bytes in this re-render (~3,300 pixels,
+  max delta 15/255): the sidebar highlight settles at a slightly different scroll
+  position between runs. No layout or content change; the six dashboard shots are
+  the real change. I did not chase bit-exact screenshots further.
+- `DESIGN.md` and `AGENTS(1).md` remain untracked; I did not add them.
+
+**Proposed next task**
+R6: event log restyle. Do not start until you confirm R5b.
+
+Confirmed by owner: 2026-12-14

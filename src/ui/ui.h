@@ -134,6 +134,14 @@ typedef struct ui_strings {
     const char *hero_blocked_net_description;
     const char *hero_inactive_description;
     const char *hero_start_format;
+    const char *tunnel_present;
+    const char *tunnel_explainer;
+    const char *timezone;
+    const char *metric_since;
+    const char *since_now;
+    const char *since_min;
+    const char *since_hour;
+    const char *since_day;
 } ui_strings;
 
 extern const ui_strings text;

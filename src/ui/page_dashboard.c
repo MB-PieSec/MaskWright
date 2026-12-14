@@ -1,6 +1,8 @@
 #include <mw/branding.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <cui/cui.h>
 
 #include "daemon_client.h"
@@ -22,6 +24,12 @@ typedef struct hero_look {
     mw_ui_role edge;   /* border */
     const char *icon;
     const char *word;
+    /* Animation is state-gated here, never by a timer we own: the beam and the
+     * headline drift run only in Protected, the icon pulse only in Blocked.
+     * CUI suppresses all of it under reduced motion. */
+    int beam;          /* travelling light around the edge (Protected) */
+    int drift;         /* headline gradient drifts (Protected) */
+    int pulse;         /* slow status-icon pulse (Blocked) */
     int gradient;      /* 0 keeps the two still states flat and desaturated */
 } hero_look;
 
@@ -42,23 +50,104 @@ static enum hero_state hero_state_of(int connected, const char *killswitch)
     return HERO_INACTIVE;
 }
 
+typedef struct hero_fade {
+    mw_ui_role from_fill;  /* role the fade started from */
+    mw_ui_role from_edge;
+    mw_ui_role role_fill;  /* role we are fading to (and have settled on) */
+    mw_ui_role role_edge;
+    float t; /* 0 = from, 1 = settled; cui_animate owns the timing */
+    int init;
+} hero_fade;
+
+static cui_color mixc(cui_color a, cui_color b, float t)
+{
+    return cui_mix(a, b, t);
+}
+
+static mw_ui_glow mix_glow(mw_ui_glow a, mw_ui_glow b, float t)
+{
+    mw_ui_glow g;
+
+    g.edge = mixc(a.edge, b.edge, t);
+    g.glow = mixc(a.glow, b.glow, t);
+    g.top = mixc(a.top, b.top, t);
+    g.bottom = mixc(a.bottom, b.bottom, t);
+    return g;
+}
+
 /* The hero's surface: fill, glow and border from the palette, drawn under the
- * box that holds the content (its rectangle comes from the previous frame). */
+ * box that holds the content (its rectangle comes from the previous frame).
+ * When the role changes, colors ease from the old role to the new one over
+ * about 400 ms (cui_animate's default spring) and then stop asking for frames;
+ * under reduced motion cui_animate snaps, so the fade is instant. */
 static void paint_hero(cui_ctx *ui, const char *id, const hero_look *look,
-                       int light)
+                       int light, hero_fade *fade)
 {
     cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
     mw_ui_glow fill = mw_ui_glow_of(look->fill, light);
     mw_ui_glow edge = mw_ui_glow_of(look->edge, light);
+    mw_ui_glow shown_fill = fill;
+    mw_ui_glow shown_edge = edge;
     float radius = cui_theme_get(ui)->radius_surface;
 
+    if (!fade->init) {
+        fade->from_fill = fade->role_fill = look->fill;
+        fade->from_edge = fade->role_edge = look->edge;
+        fade->t = 1.0f;
+        fade->init = 1;
+    }
+    if (look->fill != fade->role_fill || look->edge != fade->role_edge) {
+        fade->from_fill = fade->role_fill;
+        fade->from_edge = fade->role_edge;
+        fade->role_fill = look->fill;
+        fade->role_edge = look->edge;
+        fade->t = 0.0f;
+    }
+    fade->t = cui_animate(ui, cui_make_id(ui, "hero-fade"), 1.0f);
+    if (fade->t < 1.0f) {
+        shown_fill = mix_glow(mw_ui_glow_of(fade->from_fill, light), fill,
+                              fade->t);
+        shown_edge = mix_glow(mw_ui_glow_of(fade->from_edge, light), edge,
+                              fade->t);
+    }
     if (r.w <= 0 || r.h <= 0)
         return;
     cui_draw_shadow(ui, r, CUI_CORNERS(radius), 24, 1, (cui_vec2){ 0, 5 },
-                    fill.glow);
-    cui_draw_rect_gradient(ui, r, CUI_CORNERS(radius), fill.top, fill.bottom);
+                    shown_fill.glow);
+    cui_draw_rect_gradient(ui, r, CUI_CORNERS(radius), shown_fill.top,
+                           shown_fill.bottom);
     cui_draw_rect_border(ui, r, CUI_CORNERS(radius), (cui_color){ 0 },
-                         edge.edge, 1.0f);
+                         shown_edge.edge, 1.0f);
+    /* Travelling light (DESIGN 5.1, Protected only). CUI's spotlight beam
+     * cannot be used here: its node paints an opaque surface background
+     * over this gradient. So the beam is drawn the same way CUI draws it
+     * -- clipped border bands around a point moving along the perimeter --
+     * and stops asking for frames centre when the state leaves Protected
+     * or reduced motion is on. */
+    if (look->beam && cui_theme_get(ui)->motion > 0.0f) {
+        float per = 2.0f * (r.w + r.h);
+        float d = fmodf((float)cui_time(ui) * 140.0f, per);
+        float bx, by;
+        cui_color beam = mw_ui_solid(look->fill, light);
+        int i;
+
+        if (d < r.w) { bx = r.x + d; by = r.y; }
+        else if (d < r.w + r.h) { bx = r.x + r.w; by = r.y + d - r.w; }
+        else if (d < 2 * r.w + r.h) {
+            bx = r.x + r.w - (d - r.w - r.h); by = r.y + r.h;
+        } else { bx = r.x; by = r.y + r.h - (d - 2 * r.w - r.h); }
+        for (i = 0; i < 12; i++) {
+            float reach = 70.0f * (1.0f - (float)i / 12.0f);
+
+            cui_push_clip(ui, (cui_rect){ bx - reach, by - reach,
+                                          reach * 2, reach * 2 });
+            cui_draw_rect_border(ui, r, CUI_CORNERS(radius),
+                                 (cui_color){ 0 },
+                                 cui_alpha(beam, 1.0f / 12.0f), 1.5f);
+            cui_pop_clip(ui);
+        }
+        cui_request_redraw(ui);
+    }
 }
 
 static void explain(char *out, size_t size, enum hero_state state,
@@ -96,6 +185,59 @@ static void explain(char *out, size_t size, enum hero_state state,
     }
 }
 
+/* One metric card: label, value, optional secondary line. Only called for
+ * fields the status reply actually reported. */
+static void metric(cui_ctx *ui, const char *icon, const char *label,
+                   const char *value, const char *detail, cui_color color)
+{
+    cui_card(ui, .pad = MW_UI_SPACE_3, .gap = MW_UI_SPACE_1,
+             .width = CUI_FILL) {
+        cui_row(ui, .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+            cui_icon(ui, icon, 16, color);
+            cui_label(ui, label);
+        }
+        if (value && value[0])
+            cui_code(ui, value);
+        if (detail && detail[0])
+            cui_secondary(ui, detail);
+    }
+}
+
+static int has(const char *s)
+{
+    return s && s[0];
+}
+
+/* Maps a hero state to its colors, icon, word and animation gates. Kept
+ * separate from draw_dashboard so the gating rules (DESIGN 5.3: only
+ * Protected animates freely, only Blocked pulses) can be pinned by a test
+ * without rendering a frame. */
+static void hero_look_of(enum hero_state state, hero_look *look)
+{
+    look->fill = state == HERO_PROTECTED ? MW_UI_ACTIVE :
+                 state == HERO_PAUSED ? MW_UI_PAUSED :
+                 state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
+                     ? MW_UI_BLOCKED : MW_UI_INACTIVE;
+    look->edge = state == HERO_UNREACHABLE ? MW_UI_BLOCKED : look->fill;
+    look->icon = state == HERO_PROTECTED ? CUI_ICON_SHIELD :
+                 state == HERO_PAUSED ? CUI_ICON_PAUSE :
+                 state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
+                     ? CUI_ICON_TRIANGLE_ALERT :
+                 state == HERO_UNREACHABLE ? CUI_ICON_CIRCLE_ALERT
+                                           : CUI_ICON_CIRCLE_DOT;
+    look->word = state == HERO_PROTECTED ? text.hero_protected :
+                 state == HERO_PAUSED ? text.hero_paused :
+                 state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
+                     ? text.hero_blocked :
+                 state == HERO_UNREACHABLE ? text.daemon_unreachable
+                                           : text.kill_switch_not_armed;
+    look->gradient = state == HERO_PROTECTED || state == HERO_PAUSED ||
+                     state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET;
+    look->beam = state == HERO_PROTECTED;
+    look->drift = state == HERO_PROTECTED;
+    look->pulse = state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET;
+}
+
 void draw_dashboard(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard)
 {
@@ -104,52 +246,56 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
     static const char resume_request[] = "{\"id\":2,\"cmd\":\"resume\"}";
     static const char panic_request[] = "{\"id\":2,\"cmd\":\"panic\"}";
     const mw_json_obj *status = &dashboard->status;
-    const char *ip, *country, *region, *city, *killswitch;
-    uint64_t tunnel, pause_seconds = 0, panic;
+    const char *ip, *country, *region, *city, *timezone, *killswitch;
+    const char *expected;
+    uint64_t tunnel = 0, pause_seconds = 0, panic = 0, since = 0;
     int have_pause, can_resume;
     int light = cui_get_theme_mode(ui) == CUI_THEME_LIGHT;
+    int reduced = cui_theme_get(ui)->motion <= 0.0f;
     enum hero_state state;
     hero_look look;
+    /* cui_state persists per window: the fade remembers the last role it
+     * painted, so a state change can ease from it instead of snapping. */
+    hero_fade *fade = cui_state(ui, cui_make_id(ui, "hero-fade-state"),
+                                sizeof *fade);
     char why[256];
+    char loc_line[128];
+    char expected_line[96];
 
     killswitch = mw_json_str(status, "killswitch");
     state = hero_state_of(dashboard->connected, killswitch);
     have_pause = mw_json_uint(status, "pause_seconds", &pause_seconds) != 0;
     explain(why, sizeof why, state, pause_seconds, have_pause);
 
-    look.fill = state == HERO_PROTECTED ? MW_UI_ACTIVE :
-                state == HERO_PAUSED ? MW_UI_PAUSED :
-                state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
-                    ? MW_UI_BLOCKED : MW_UI_INACTIVE;
-    look.edge = state == HERO_UNREACHABLE ? MW_UI_BLOCKED : look.fill;
-    look.icon = state == HERO_PROTECTED ? CUI_ICON_SHIELD :
-                state == HERO_PAUSED ? CUI_ICON_PAUSE :
-                state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
-                    ? CUI_ICON_TRIANGLE_ALERT :
-                state == HERO_UNREACHABLE ? CUI_ICON_CIRCLE_ALERT
-                                          : CUI_ICON_CIRCLE_DOT;
-    look.word = state == HERO_PROTECTED ? text.hero_protected :
-                state == HERO_PAUSED ? text.hero_paused :
-                state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
-                    ? text.hero_blocked :
-                state == HERO_UNREACHABLE ? text.daemon_unreachable
-                                          : text.kill_switch_not_armed;
-    look.gradient = state == HERO_PROTECTED || state == HERO_PAUSED ||
-                    state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET;
+    hero_look_of(state, &look);
 
     cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
                .width = CUI_FILL) {
-        paint_hero(ui, "hero", &look, light);
+        paint_hero(ui, "hero", &look, light, fade);
         cui_box(ui, .id = "hero", .width = CUI_FILL, .pad = MW_UI_SPACE_5,
                 .gap = MW_UI_SPACE_3) {
             cui_row(ui, .gap = MW_UI_SPACE_3, .align = CUI_ALIGN_CENTER) {
-                cui_icon(ui, look.icon, 30, mw_ui_solid(look.fill, light));
+                cui_color icon_color = mw_ui_solid(look.fill, light);
+
+                if (look.pulse && !reduced) {
+                    /* Slow pulse on the icon only (DESIGN §5.1 Blocked):
+                     * alpha breathes between 55% and 100% over ~2.4 s. This
+                     * is the one place Blocked keeps the frame loop awake,
+                     * and it stops the moment the state leaves Blocked. */
+                    float ph = (float)cui_time(ui) * 2.618f;
+                    float a = 0.55f + 0.45f * (0.5f + 0.5f * sinf(ph));
+
+                    icon_color = cui_alpha(icon_color, a);
+                    cui_request_redraw(ui);
+                }
+                cui_icon(ui, look.icon, 30, icon_color);
                 if (look.gradient) {
                     mw_ui_gradient g = mw_ui_gradient_of(look.fill, light);
 
                     cui_gradient_text(ui, look.word,
                                       .font = CUI_FONT_DISPLAY, .size = 34,
-                                      .from = g.from, .to = g.to);
+                                      .from = g.from, .to = g.to,
+                                      .animate = look.drift);
                 } else {
                     cui_heading(ui, look.word, 1);
                 }
@@ -162,7 +308,8 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                 cui_row(ui, .gap = MW_UI_SPACE_2, .wrap = true) {
                     if (cui_button(ui, text.pause_button,
                                    .variant = CUI_BUTTON_DANGER,
-                                   .disabled = strcmp(killswitch, "init") == 0))
+                                   .disabled = strcmp(killswitch,
+                                                      "init") == 0))
                         dashboard->pause_dialog = 1;
                     if (cui_button(ui, text.panic_button,
                                    .variant = CUI_BUTTON_DANGER)) {
@@ -181,50 +328,101 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
         }
 
         if (dashboard->connected) {
+            (void)mw_json_uint(status, "tunnel", &tunnel);
+            (void)mw_json_uint(status, "since", &since);
+            (void)mw_json_uint(status, "panic", &panic);
             ip = mw_json_str(status, "ip");
-            cui_label(ui, text.current_ip);
-            if (ip && ip[0])
-                cui_heading(ui, ip, 2);
-            else
-                cui_secondary(ui, text.ip_unknown);
-
             country = mw_json_str(status, "country");
             region = mw_json_str(status, "region");
             city = mw_json_str(status, "city");
-            if ((country && country[0]) || (region && region[0]) ||
-                (city && city[0])) {
-                cui_label(ui, text.location);
-                if (city && city[0])
-                    cui_secondary(ui, city);
-                if (region && region[0])
-                    cui_secondary(ui, region);
-                if (country && country[0])
-                    cui_secondary(ui, country);
-            }
+            timezone = mw_json_str(status, "timezone");
+            expected = mw_json_str(status, "expected");
 
-            cui_row(ui, .gap = 8) {
-                cui_label(ui, text.tunnel);
-                if (mw_json_uint(status, "tunnel", &tunnel))
-                    cui_badge(ui, tunnel ? text.tunnel_yes : text.tunnel_no,
-                              .tone = tunnel ? CUI_TONE_SUCCESS :
-                                               CUI_TONE_NEUTRAL);
-            }
+            loc_line[0] = '\0';
+            if (has(city) && has(region))
+                (void)snprintf(loc_line, sizeof loc_line, "%s, %s", city,
+                               region);
+            else if (has(city))
+                (void)snprintf(loc_line, sizeof loc_line, "%s", city);
+            else if (has(region))
+                (void)snprintf(loc_line, sizeof loc_line, "%s", region);
+            expected_line[0] = '\0';
+            if (has(expected))
+                (void)snprintf(expected_line, sizeof expected_line, "%s %s",
+                               text.ks_expected, expected);
 
-            cui_label(ui, text.kill_switch);
-            if (killswitch && killswitch[0]) {
-                cui_badge(ui, killswitch,
-                          .tone = strcmp(killswitch, "armed-ok") == 0
-                                      ? CUI_TONE_SUCCESS
-                                      : CUI_TONE_DANGER,
-                          .dot = true);
-                if (mw_json_uint(status, "panic", &panic) && panic)
-                    cui_alert(ui, text.panic_alert,
-                              .description = text.panic_description,
-                              .tone = CUI_TONE_DANGER);
-            } else {
-                cui_badge(ui, text.kill_switch_not_armed,
-                          .tone = CUI_TONE_DANGER, .dot = true);
+            /* Cards only for data the daemon reported (DESIGN 5.2). The IP
+             * card is always present when connected so "unknown" is a card,
+             * not a missing page; its value falls back to the unknown text.
+             * It carries its own copy button instead of using metric(). */
+            cui_box(ui, .dir = CUI_GRID, .columns = 3,
+                    .min_column_width = 180, .gap = MW_UI_SPACE_3,
+                    .width = CUI_FILL) {
+                cui_card(ui, .pad = MW_UI_SPACE_3, .gap = MW_UI_SPACE_1,
+                         .width = CUI_FILL) {
+                    cui_row(ui, .gap = MW_UI_SPACE_2,
+                            .align = CUI_ALIGN_CENTER) {
+                        cui_icon(ui, CUI_ICON_GLOBE, 16,
+                                 cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                        cui_label(ui, text.current_ip);
+                        if (has(ip))
+                            cui_copy_button(ui, "copy-ip", ip);
+                    }
+                    if (has(ip))
+                        cui_code(ui, ip);
+                    else
+                        cui_secondary(ui, text.ip_unknown);
+                }
+                if (has(loc_line) || has(country))
+                    metric(ui, CUI_ICON_MAP_PIN, text.location,
+                           has(loc_line) ? loc_line : country,
+                           has(loc_line) && has(country) ? country : "",
+                           cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                if (has(timezone))
+                    metric(ui, CUI_ICON_CLOCK, text.timezone, timezone, "",
+                           cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                /* Tunnel card wording is exact per DESIGN 5.2: it does
+                 * not mean traffic is routed through the tunnel. */
+                metric(ui, CUI_ICON_LINK, text.tunnel,
+                       tunnel ? text.tunnel_present : text.tunnel_no,
+                       tunnel ? text.tunnel_explainer : "",
+                       tunnel ? cui_color_of(ui, CUI_COLOR_SUCCESS)
+                              : cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                /* Kill switch card: raw state as the value, expected IP as
+                 * detail when the daemon reported one. */
+                metric(ui, CUI_ICON_SHIELD, text.kill_switch,
+                       has(killswitch) ? killswitch
+                                       : text.kill_switch_not_armed,
+                       expected_line,
+                       cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                if (since) {
+                    char since_value[48];
+                    long long ago = (long long)time(NULL) - (long long)since;
+
+                    if (ago < 60)
+                        (void)snprintf(since_value, sizeof since_value, "%s",
+                                       text.since_now);
+                    else if (ago < 3600)
+                        (void)snprintf(since_value, sizeof since_value,
+                                       text.since_min,
+                                       (unsigned long long)(ago / 60));
+                    else if (ago < 86400)
+                        (void)snprintf(since_value, sizeof since_value,
+                                       text.since_hour,
+                                       (unsigned long long)(ago / 3600));
+                    else
+                        (void)snprintf(since_value, sizeof since_value,
+                                       text.since_day,
+                                       (unsigned long long)(ago / 86400));
+                    metric(ui, CUI_ICON_COMPASS, text.metric_since,
+                           since_value, "",
+                           cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY));
+                }
             }
+            if (panic)
+                cui_alert(ui, text.panic_alert,
+                          .description = text.panic_description,
+                          .tone = CUI_TONE_DANGER);
         }
         if (dashboard->notice)
             cui_alert(ui, dashboard->notice,

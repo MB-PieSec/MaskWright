@@ -4,6 +4,7 @@
  * docs/screenshots/. */
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include <mw/ipcheck.h>
 #include <mw/json.h>
@@ -15,10 +16,22 @@
     "\"pid\":4242,\"ok\":1,\"status\":\"running\",\"version\":\"0.1.0\""
 
 /* Documentation ranges only (RFC 5737 / RFC 3849): never a real address. */
-static const char status_protected[] =
-    "{" DEMO_HEAD ",\"ip\":\"203.0.113.42\",\"country\":\"Netherlands\","
-    "\"region\":\"North Holland\",\"city\":\"Amsterdam\",\"tunnel\":1,"
-    "\"killswitch\":\"armed-ok\"}";
+static char status_protected[384];
+
+static void fill_status_protected(void)
+{
+    long long since = (long long)time(NULL) - 2 * 86400;
+
+    (void)snprintf(status_protected, sizeof status_protected,
+                   "{" DEMO_HEAD ",\"ip\":\"203.0.113.42\","
+                   "\"country\":\"Netherlands\","
+                   "\"region\":\"North Holland\","
+                   "\"city\":\"Amsterdam\",\"tunnel\":1,"
+                   "\"timezone\":\"Europe/Amsterdam\","
+                   "\"since\":%lld,"
+                   "\"killswitch\":\"armed-ok\","
+                   "\"expected\":\"203.0.113.42\"}", since);
+}
 static const char status_paused[] =
     "{" DEMO_HEAD ",\"ip\":\"203.0.113.42\",\"country\":\"Netherlands\","
     "\"region\":\"North Holland\",\"city\":\"Amsterdam\",\"tunnel\":1,"
@@ -120,6 +133,7 @@ int demo_apply(dashboard_state *d, const char *name)
     fill_settings(d);
     fill_profiles(d, 2);
     (void)snprintf(d->events, sizeof d->events, "%s", events_text);
+    fill_status_protected();
     (void)parse_status(d, status_protected);
 
     if (strcmp(name, "dashboard-unreachable") == 0) {

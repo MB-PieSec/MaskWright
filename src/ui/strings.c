@@ -127,5 +127,13 @@ const ui_strings text = {
     "Your public IP changed. All traffic is blocked until you resume.",
     "The network connection dropped. All traffic stays blocked until you resume.",
     "Arm the kill switch in Settings, Kill switch to protect this device.",
-    "%s Start it with: systemctl start %s"
+    "%s Start it with: systemctl start %s",
+    "Tunnel interface present",
+    "A tunnel interface exists; it does not say traffic uses it.",
+    "Timezone",
+    "IP first seen",
+    "just now",
+    "%llu min ago",
+    "%llu h ago",
+    "%llu d ago"
 };
