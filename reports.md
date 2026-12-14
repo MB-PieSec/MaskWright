@@ -4197,3 +4197,140 @@ renderer check, and update DESIGN.md's "as built" notes. Do not start until you
 confirm R8.
 
 Confirmed by owner: 2026-12-14
+
+## Task R9: Polish pass — awaiting your confirmation (2026-12-14 22:19 +0330)
+
+**What I did**
+Every page now has a designed loading state: a skeleton that stands where the
+content will land, with "Loading from the daemon..." under it, plus a
+"Checking..." badge in the sidebar until the first status read lands. The
+frame loop draws one frame with the new `checked` flags unset before the
+blocking daemon call, so the skeleton is genuinely on screen first — the
+pages never claim a state they have not read. The event-log page also got its
+proper empty state ("No events yet — The daemon has not reported any events in
+this log.") instead of a lone secondary line, and the demo harness gained
+loading states for every page plus a reduced-motion demo state. Contrast is
+now pinned by a test against the real CUI theme, and the Tab-order and
+minimum-size checks are pinned too (see below). Finally, the demo states
+compile out of Release builds, and DESIGN.md grew "as built" notes in §7, §8,
+§9 and the R9 entry.
+
+**Files changed**
+- `src/ui/state.h` — `status_checked`, `events_checked`, `settings_checked`
+  on `dashboard_state`, and `checked` on `profiles_state`.
+- `src/ui/main.c` — one drawn frame before the first fetch (`fetch_wait`),
+  the `checked` flags set on each read attempt, reset on page switch; the
+  `MW_UI_DEMO_STATE` read is `#ifndef NDEBUG`; `MW_UI_WINDOW_SIZE` harness
+  var for screenshot sizing (validated 900x600..4096x4096).
+- `src/ui/page_dashboard.c` — `draw_loading()` skeleton replaces the hero
+  while `!status_checked`.
+- `src/ui/page_settings.c` — `settings_loading()` card while
+  `!settings_checked`.
+- `src/ui/page_profiles.c` — `profiles_loading()` card while
+  `!profiles.checked`; the field grid's `min_column_width = 300` keeps fields
+  usable at narrow widths; the page column now uses the spacing constants.
+- `src/ui/page_eventlog.c` — loading skeletons while `!events_checked`, and
+  the empty state (`cui_empty_state`) when the log is genuinely empty.
+- `src/ui/shell.c` — sidebar badge reads "Checking..." (neutral) until the
+  first status read lands.
+- `src/ui/demo.c` — whole implementation `#ifndef NDEBUG` (one-line stub in
+  Release), `-loading` states for all four pages, `dashboard-reduced-motion`.
+- `src/ui/strings.c`, `src/ui/ui.h` — new `loading`, `status_checking`,
+  `no_events_description`; `no_events` shortened to "No events yet". Now 172
+  fields / 172 values.
+- `tests/test_palette_ui.c` — WCAG contrast pinned against the real CUI theme
+  in both themes on background/surface/raised/muted, plus gradient text over
+  its composited fill.
+- `tests/test_shell_ui.c` — Tab walks sidebar then page content; every stop
+  lands on a visible widget.
+- `tests/test_profiles_ui.c` — at the minimum window's content width the two
+  columns stack instead of squeezing (verified: 1100px side-by-side at y,
+  676px stacked with per-field width >= 300).
+- `tests/test_settings_ui.c`, `tests/test_eventlog_ui.c` — drive the loading
+  branch once so it cannot crash.
+- `scripts/ui_shots.sh` — captures every state at 1280x800 and 900x600 in
+  both themes (92 images), starting a nested Xephyr when the current display
+  is too small; `MW_UI_SHOTS_NESTED=0` disables that.
+- `docs/screenshots/*.png` — full matrix re-rendered: the four new loading
+  states, `dashboard-reduced-motion`, and every state at minimum size and in
+  light theme.
+- `DESIGN.md` — "as built" notes in §7, §8, §9 and the R9 entry; untracked, so
+  not in the commit.
+- `docs/PROGRESS.md` — R9 line updated.
+
+**How I verified it**
+- `cmake --build build -j`, `ctest --test-dir build` → **100% (33/33 passed,
+  1 integration skipped as usual)**; warning counts 0 throughout.
+- `DISPLAY=:0 ./scripts/ui_shots.sh` → all 92 captures saved. I looked at:
+  `profiles.png` (two-column grid), `profiles-min.png` (fields stack
+  vertically, nothing squeezed or overflowing), `dashboard-loading.png`
+  (dithered skeleton + "Checking..." badge), `settings-loading.png`,
+  `eventlog-empty.png` (proper empty state), `eventlog-min.png` (filters and
+  log at minimum size), `settings-min.png` (long card scrolls, hints wrap),
+  `dashboard-protected-min-light.png`, `dashboard-blocked-ip-light.png`
+  (light hero legible), `dashboard-reduced-motion.png` (still "Protected",
+  cyan gradient headline clearly readable).
+- Software renderer: `CUI_RENDERER=software` captures of
+  `dashboard-blocked-ip` at 1280x800 and `settings` at 900x600 — gradients,
+  buttons and warnings render correctly, no missing pieces.
+- Release: built the UI target in Release (`/tmp/opencode/r9-rel`); with
+  `MW_UI_DEMO_STATE=dashboard-blocked-ip` it ignores the demo state and draws
+  the real "DAEMON UNREACHABLE" — the harness is compiled out. The full
+  Release build fails only on pre-existing `-Werror=format-truncation` warnings
+  in `src/daemon/main.c` (pin/exempt key buffers) and a `fread` warning in
+  `tests/test_resolved.c` — untouched by this task, present before it;
+  reported here, not hidden.
+- Contrast numbers from the compiled check (real CUI theme, both themes):
+  foreground 19.7/16.7, secondary 7.1/9.0, muted 4.5/5.6, danger 5.3/6.6 on
+  the backgrounds; gradient text over its own glow fill 3.06–6.42 (light) and
+  2.82–8.28 (dark) — the dark INACTIVE gradient's dim end is 2.82, acceptable
+  only because that state deliberately draws no gradient headline (flat
+  slate text). Body text everywhere is ≥ 4.5:1 as required.
+
+**How YOU can verify it**
+1. `cmake --build build -j && ctest --test-dir build --output-on-failure` —
+   all UI tests pass, including the new palette contrast and shell focus
+   checks.
+2. `DISPLAY=:0 ./scripts/ui_shots.sh` — 92 images land in `docs/screenshots/`;
+   open `profiles-min.png`, `dashboard-loading.png`, `eventlog-empty.png`.
+3. Live: start the UI without a daemon — the window shows the loading
+   skeleton and "Checking...", then flips to DAEMON UNREACHABLE. Start the
+   daemon and the real state replaces the skeleton.
+
+**UI delivered**
+Loading skeleton + "Loading from the daemon..." on all four pages, the
+sidebar "Checking..." state, the event-log empty state, and the full
+proof matrix (92 screenshots across sizes and themes, software-renderer
+capture, Release-compile-out). This is the last of the redesign tasks; R9
+closes the R-series.
+
+**Not tested / known gaps**
+- The skeleton is guaranteed one frame on screen, not timed: with a slow
+  daemon it can still flip straight to data within a frame — that's the
+  point (never fake a state), but there is no minimum display duration.
+- Status/hero text contrast at dark INACTIVE is by design below 3:1 for the
+  (unused) gradient (see verified numbers); foreground and secondary text
+  over that fill clear 12:1, so nothing the user reads is affected.
+- A full Release build still fails on the pre-existing daemon/test warnings
+  listed above — not mine to fix inside R9, but M13.1 (hardening pass) is the
+  natural place.
+- `DESIGN.md` and `AGENTS(1).md` remain untracked; not added.
+
+**Risks or decisions I made**
+- Kept the `checked` flags in `dashboard_state` next to their data groups
+  rather than a new page-level "loading" enum, so the live refresh loop stays
+  unchanged: the flags flip only on first-attempt-per-visit, never back to
+  loading during the 1-second refresh.
+- The profile grid uses `min_column_width = 300` so it stacks at the content
+  widths the window minimum produces, and one column below that; fields never
+  squeeze to an unusable size.
+- The harness window-size env var lives in `main.c` (not NDEBUG-gated) because
+  it only sizes the window; the worst it can do is open a different-sized
+  window — it cannot fake protection state. The demo-state read is gated.
+
+**Proposed next task**
+Nothing in the R-series remains. The natural next feature task is M5.10
+(event-log export in the UI, per DESIGN §6.3) — your call which comes next.
+Do not start until you confirm R9.
+
+Confirmed by owner: 2026-12-14

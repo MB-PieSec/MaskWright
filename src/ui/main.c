@@ -38,6 +38,22 @@ static void apply_appearance(cui_app *app, cui_ctx *ui,
     }
 }
 
+/* Harness-only window size, "1280x800". The screenshot script uses it for
+ * the wide and minimum-size captures; invalid values keep the default. */
+static int window_size(const char *value, int *width, int *height)
+{
+    int w = 0, h = 0;
+    char tail = 0;
+
+    if (!value || sscanf(value, "%dx%d%c", &w, &h, &tail) != 2)
+        return 0;
+    if (w < 900 || h < 600 || w > 4096 || h > 4096)
+        return 0;
+    *width = w;
+    *height = h;
+    return 1;
+}
+
 int main(void)
 {
     cui_app *app;
@@ -45,10 +61,19 @@ int main(void)
     char socket_path[128];
     double refresh_at = 0.0;
     int last_tab = 0;
-    const char *demo = getenv("MW_UI_DEMO_STATE");
+    /* One drawn frame before the first fetch: the loading skeleton is on
+     * screen while the blocking daemon call runs, not only in the source. */
+    int fetch_wait = 1;
+    const char *demo = NULL;
+    int width = 1100, height = 720;
     page pages[MW_PAGE_COUNT];
     int page_count = shell_pages(pages, MW_PAGE_COUNT);
     int applied_theme, applied_accent, applied_motion;
+
+#ifndef NDEBUG
+    demo = getenv("MW_UI_DEMO_STATE");
+#endif
+    (void)window_size(getenv("MW_UI_WINDOW_SIZE"), &width, &height);
 
     if (mw_ipc_default_path(socket_path, sizeof socket_path) != MW_OK)
         return 1;
@@ -65,7 +90,7 @@ int main(void)
         (void)read_appearance_settings(socket_path, &dashboard.appearance, 1);
     }
     app = cui_app_create(&(cui_app_desc){
-        .title = MW_PRODUCT_NAME, .width = 1100, .height = 720,
+        .title = MW_PRODUCT_NAME, .width = width, .height = height,
         .min_width = 900, .min_height = 600,
         .theme = dashboard.appearance.theme == 0 ? CUI_THEME_LIGHT
                                                  : CUI_THEME_DARK,
@@ -84,18 +109,27 @@ int main(void)
         double now = cui_time(ui);
         if (dashboard.tab != last_tab) {
             last_tab = dashboard.tab;
-            dashboard.refresh_now = 1; /* load the new tab immediately */
+            dashboard.refresh_now = 1;
+            /* A tab the user just opened has not been fetched for this visit:
+             * its page shows the loading state until the read below. */
+            fetch_wait = 1;
+            dashboard.settings_checked = 0;
+            dashboard.profiles.checked = 0;
         }
 
-        if (dashboard.refresh_now || now >= refresh_at) {
+        if (fetch_wait > 0) {
+            fetch_wait--;
+        } else if (dashboard.refresh_now || now >= refresh_at) {
             if (demo) {
                 (void)demo_apply(&dashboard, demo);
             } else {
                 dashboard.connected =
                     read_status(socket_path, &dashboard.status);
+                dashboard.status_checked = 1;
                 dashboard.events_ok =
                     read_events(socket_path, dashboard.events,
                                 sizeof dashboard.events);
+                dashboard.events_checked = 1;
                 /* Read on every tab: the look is not owned by the page. */
                 dashboard.appearance.ok = read_appearance_settings(
                     socket_path, &dashboard.appearance,
@@ -123,6 +157,7 @@ int main(void)
                         dashboard.dns.loaded = 1;
                     if (dashboard.geo.ok)
                         dashboard.geo.loaded = 1;
+                    dashboard.settings_checked = 1;
                 } else {
                     /* Reload the form next visit. */
                     dashboard.settings.loaded = 0;
@@ -130,13 +165,16 @@ int main(void)
                     dashboard.dns.loaded = 0;
                     dashboard.geo.loaded = 0;
                     dashboard.appearance.loaded = 0;
+                    dashboard.settings_checked = 0;
                 }
                 if (dashboard.tab == 3 && !dashboard.profiles.loaded) {
                     dashboard.profiles.ok =
                         read_profiles(socket_path, &dashboard.profiles);
                     dashboard.profiles.loaded = dashboard.profiles.ok;
+                    dashboard.profiles.checked = 1;
                 } else if (dashboard.tab != 3) {
                     dashboard.profiles.loaded = 0;
+                    dashboard.profiles.checked = 0;
                 }
             }
             dashboard.refresh_now = 0;

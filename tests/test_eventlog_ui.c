@@ -89,6 +89,8 @@ int main(void)
                    "one unmatched line\n");
     cui_set_viewport(ui, 900, 700, 1);
     cui_set_reduced_motion(ui, true);
+    frames(ui, &d, 3); /* first read: the loading placeholders */
+    d.events_checked = 1;
     frames(ui, &d, 3);
     d.events[0] = '\0';
     frames(ui, &d, 3);

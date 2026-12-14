@@ -484,6 +484,22 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
     }
 }
 
+/* First read of the settings groups (DESIGN 7). */
+static void settings_loading(cui_ctx *ui)
+{
+    cui_card(ui, .id = "settings-loading", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        cui_skeleton_group(ui, .dither = true) {
+            cui_skeleton(ui, CUI_PCT(35), 20);
+            cui_skeleton(ui, CUI_PCT(70), 12);
+            cui_skeleton(ui, CUI_FILL, 36);
+            cui_skeleton(ui, CUI_FILL, 36);
+            cui_skeleton(ui, CUI_FILL, 36);
+        }
+        cui_secondary(ui, text.loading);
+    }
+}
+
 void draw_settings(cui_ctx *ui, const char *socket_path,
                    dashboard_state *dashboard)
 {
@@ -508,19 +524,23 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
                 (settings->section == 3 && dashboard->appearance.dirty))
                 cui_badge(ui, text.unsaved, .tone = CUI_TONE_WARNING);
         }
-        switch (settings->section) {
-        case 0:
-            kill_switch_tab(ui, socket_path, dashboard);
-            break;
-        case 1:
-            dns_tab(ui, socket_path, dashboard);
-            break;
-        case 3:
-            appearance_tab(ui, socket_path, dashboard);
-            break;
-        default:
-            network_tab(ui, socket_path, dashboard);
-            break;
+        if (!dashboard->settings_checked) {
+            settings_loading(ui);
+        } else {
+            switch (settings->section) {
+            case 0:
+                kill_switch_tab(ui, socket_path, dashboard);
+                break;
+            case 1:
+                dns_tab(ui, socket_path, dashboard);
+                break;
+            case 3:
+                appearance_tab(ui, socket_path, dashboard);
+                break;
+            default:
+                network_tab(ui, socket_path, dashboard);
+                break;
+            }
         }
         /* The UI cannot read the daemon's --config, so this names the
          * default path the daemon uses when started without one. */

@@ -46,6 +46,21 @@ static void profiles_remove(profiles_state *profiles, size_t index)
     profiles->dirty = 1;
 }
 
+/* First read of the profile list (DESIGN 7). */
+static void profiles_loading(cui_ctx *ui)
+{
+    cui_card(ui, .id = "profiles-loading", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        cui_skeleton_group(ui, .dither = true) {
+            cui_skeleton(ui, CUI_PCT(30), 20);
+            cui_skeleton(ui, CUI_FILL, 12);
+            cui_skeleton(ui, CUI_FILL, 36);
+            cui_skeleton(ui, CUI_FILL, 36);
+        }
+        cui_secondary(ui, text.loading);
+    }
+}
+
 void draw_profiles(cui_ctx *ui, const char *socket_path,
                    dashboard_state *dashboard)
 {
@@ -55,7 +70,8 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
     size_t delete_at = SIZE_MAX; /* SIZE_MAX means "none" */
     size_t i;
 
-    cui_column(ui, .pad = 24, .gap = 12, .width = CUI_FILL) {
+    cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
+               .width = CUI_FILL) {
         cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_3,
                 .align = CUI_ALIGN_CENTER) {
             cui_heading(ui, text.profiles, 2);
@@ -73,7 +89,9 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
         }
         cui_secondary(ui, text.profiles_description);
 
-        if (!profiles->ok) {
+        if (!profiles->checked) {
+            profiles_loading(ui);
+        } else if (!profiles->ok) {
             cui_alert(ui, text.profiles_unavailable,
                       .tone = CUI_TONE_DANGER);
         } else {
@@ -105,8 +123,13 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
                                        .variant = CUI_BUTTON_OUTLINE))
                             delete_at = i;
                     }
+                    /* Two fields per row, but never squeezed: below the
+                     * desktop window minimum the grid simply drops to one
+                     * column (the min column width here is only a guard; the
+                     * real stacking breakpoint is the window minimum). */
                     cui_box(ui, .dir = CUI_GRID, .columns = 2,
-                            .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+                            .min_column_width = 300, .gap = MW_UI_SPACE_3,
+                            .width = CUI_FILL) {
                         (void)snprintf(id, sizeof id, "p%u_name", rid);
                         if (cui_input(ui, id, p->name, sizeof p->name,
                                       .label = text.profile_name) &

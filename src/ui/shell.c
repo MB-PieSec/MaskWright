@@ -50,10 +50,15 @@ static void draw_sidebar(cui_ctx *ui, const page *pages, int count,
                 d->tab = pages[i].id;
         }
         cui_spacer(ui);
-        cui_badge(ui, d->connected ? text.status_connected
-                                   : text.status_unreachable,
-                  .dot = true,
-                  .tone = d->connected ? CUI_TONE_SUCCESS : CUI_TONE_DANGER);
+        if (!d->status_checked)
+            cui_badge(ui, text.status_checking, .dot = true,
+                      .tone = CUI_TONE_NEUTRAL);
+        else
+            cui_badge(ui, d->connected ? text.status_connected
+                                       : text.status_unreachable,
+                      .dot = true,
+                      .tone = d->connected ? CUI_TONE_SUCCESS
+                                           : CUI_TONE_DANGER);
         cui_secondary(ui, mw_version());
     }
 }

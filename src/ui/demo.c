@@ -12,6 +12,8 @@
 
 #include "ui.h"
 
+#ifndef NDEBUG
+
 #define DEMO_HEAD \
     "\"pid\":4242,\"ok\":1,\"status\":\"running\",\"version\":\"0.1.0\""
 
@@ -138,6 +140,10 @@ int demo_apply(dashboard_state *d, const char *name)
     memset(d, 0, sizeof *d);
     d->connected = 1;
     d->events_ok = 1;
+    d->status_checked = 1;
+    d->events_checked = 1;
+    d->settings_checked = 1;
+    d->profiles.checked = 1;
     fill_settings(d);
     fill_profiles(d, 2);
     (void)snprintf(d->events, sizeof d->events, "%s", events_text);
@@ -151,8 +157,12 @@ int demo_apply(dashboard_state *d, const char *name)
     }
     if (strcmp(name, "dashboard-protected") == 0)
         return 1; /* the defaults above */
-    if (strcmp(name, "dashboard-protected-light") == 0) {
-        d->appearance.theme = 0; /* the light theme must look right too */
+    if (strcmp(name, "dashboard-loading") == 0) {
+        d->status_checked = 0;
+        return 1;
+    }
+    if (strcmp(name, "dashboard-reduced-motion") == 0) {
+        d->appearance.reduce_motion = 1;
         return 1;
     }
     if (strcmp(name, "dashboard-inactive") == 0)
@@ -172,8 +182,18 @@ int demo_apply(dashboard_state *d, const char *name)
         d->events[0] = '\0';
         return 1;
     }
+    if (strcmp(name, "eventlog-loading") == 0) {
+        d->tab = 1;
+        d->events_checked = 0;
+        return 1;
+    }
     if (strcmp(name, "settings") == 0) {
         d->tab = 2;
+        return 1;
+    }
+    if (strcmp(name, "settings-loading") == 0) {
+        d->tab = 2;
+        d->settings_checked = 0;
         return 1;
     }
     if (strcmp(name, "settings-dns") == 0) {
@@ -217,6 +237,11 @@ int demo_apply(dashboard_state *d, const char *name)
         d->tab = 3;
         return 1;
     }
+    if (strcmp(name, "profiles-loading") == 0) {
+        d->tab = 3;
+        d->profiles.checked = 0;
+        return 1;
+    }
     if (strcmp(name, "profiles-empty") == 0) {
         d->tab = 3;
         fill_profiles(d, 0);
@@ -229,3 +254,14 @@ int demo_apply(dashboard_state *d, const char *name)
     }
     return 0;
 }
+
+#else /* NDEBUG: demo states are a debug-build harness only (DESIGN 9.2). */
+
+int demo_apply(dashboard_state *d, const char *name)
+{
+    (void)d;
+    (void)name;
+    return 0;
+}
+
+#endif

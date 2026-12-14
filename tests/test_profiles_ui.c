@@ -51,6 +51,8 @@ int main(void)
     d.profiles.ok = 1; /* pretend the daemon answered with an empty set */
     cui_set_viewport(ui, 480, 1600, 1);
     cui_set_reduced_motion(ui, true);
+    frames(ui, &d, 3); /* first fetch: the loading card, no crash */
+    d.profiles.checked = 1;
     frames(ui, &d, 3);
 
     click(ui, &d, text.profiles_add, 0);
@@ -85,6 +87,33 @@ int main(void)
     CHECK(d.profiles.notice == text.profiles_unavailable);
     CHECK(d.profiles.notice_tone == CUI_TONE_DANGER);
     CHECK(d.profiles.dirty == 1);
+
+    /* Minimum-size columns (R9): at the 900x600 window minimum the two
+     * columns of a profile card never squeeze below a usable field width;
+     * they stack instead. Checked by comparing the field widths at a wide
+     * and at the narrow viewport. */
+    {
+        cui_rect wide1, wide2, narrow1, narrow2;
+
+        /* 1100 wide: both fields on one row. */
+        cui_set_viewport(ui, 1100, 720, 1);
+        frames(ui, &d, 3);
+        wide1 = cui_get_rect(ui, cui_make_id(ui, "p1_name"));
+        wide2 = cui_get_rect(ui, cui_make_id(ui, "p1_ip"));
+        CHECK(wide1.y == wide2.y);
+        CHECK(wide1.w >= 300.0f && wide2.w >= 300.0f);
+
+        /* 676 is the content width of the 900x600 window minimum (sidebar
+         * and page padding removed): two 292pt columns would be too narrow,
+         * so the grid stacks them and each field gets the full width. */
+        cui_set_viewport(ui, 676, 600, 1);
+        frames(ui, &d, 6);
+        narrow1 = cui_get_rect(ui, cui_make_id(ui, "p1_name"));
+        narrow2 = cui_get_rect(ui, cui_make_id(ui, "p1_ip"));
+        CHECK(narrow1.y != narrow2.y);
+        CHECK(narrow1.w >= 300.0f && narrow2.w >= 300.0f);
+        CHECK(narrow1.w > wide1.w);
+    }
 
     cui_destroy(ui);
     cui_sw_destroy(sw);

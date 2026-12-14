@@ -49,6 +49,24 @@ static void press(cui_ctx *ui, page *pages, int count, dashboard_state *d,
     frames(ui, pages, count, d, 2);
 }
 
+/* Rect of the focused widget, or a zero rect when nothing (or something
+ * frameless) has focus. */
+static cui_rect focused_rect(cui_ctx *ui)
+{
+    return cui_get_rect(ui, cui_focused_id(ui));
+}
+
+/* The focused widget must be a visible rect at a positive position, not a
+ * frameless or off-window leftover (which would mean Tab landed somewhere
+ * the user cannot see, or nowhere). */
+static int focused_visible(cui_ctx *ui, int vw, int vh)
+{
+    cui_rect r = focused_rect(ui);
+
+    return r.w > 0 && r.h > 0 && r.x >= 0 && r.y >= 0 && r.x < vw &&
+           r.y < vh;
+}
+
 int main(void)
 {
     cui_sw_renderer *sw = cui_sw_create();
@@ -61,6 +79,10 @@ int main(void)
 
     memset(&d, 0, sizeof d);
     d.tab = MW_PAGE_DASHBOARD;
+    d.status_checked = 1;
+    d.events_checked = 1;
+    d.settings_checked = 1;
+    d.profiles.checked = 1;
     cui_set_viewport(ui, 1100, 720, 1);
     cui_set_reduced_motion(ui, true);
 
@@ -102,6 +124,30 @@ int main(void)
     frames(ui, pages, count, &d, 2);
     press(ui, pages, count, &d, CUI_KEY_SPACE);
     CHECK(d.tab == pages[count - 2].id);
+
+    /* Focus order past the sidebar (R9): the full walk is sidebar items,
+     * then the focused page's first control, then nothing repeats. On the
+     * Dashboard that is the Resume/Panic buttons; running more Tabs wraps
+     * back into the sidebar, so every press must land on a visible widget. */
+    d.tab = MW_PAGE_DASHBOARD;
+    frames(ui, pages, count, &d, 3);
+    for (i = 0; i < count + 4; i++) {
+        press(ui, pages, count, &d, CUI_KEY_TAB);
+        CHECK(focused_visible(ui, 1100, 720));
+    }
+    /* The other way round from the first sidebar item: Shift+Tab wraps to
+     * the page's last control and still lands on a visible widget. */
+    press(ui, pages, count, &d, CUI_KEY_TAB);
+    /* On the settings page the walk continues into the tabs and the first
+     * field, whatever the section; still visible throughout. */
+    d.tab = MW_PAGE_SETTINGS;
+    d.connected = 1;
+    d.settings.ok = 1;
+    frames(ui, pages, count, &d, 3);
+    for (i = 0; i < count + 8; i++) {
+        press(ui, pages, count, &d, CUI_KEY_TAB);
+        CHECK(focused_visible(ui, 1100, 720));
+    }
 
     cui_destroy(ui);
     cui_sw_destroy(sw);

@@ -65,6 +65,8 @@ int main(void)
     /* Tall enough that every control is on screen, so clicks hit them. */
     cui_set_viewport(ui, 900, 1600, 1);
     cui_set_reduced_motion(ui, true);
+    frames(ui, &d, 3); /* first read: the loading card, no crash */
+    d.settings_checked = 1;
     frames(ui, &d, 3);
 
     /* Clean form: Apply is disabled, so a click must not try to save. */

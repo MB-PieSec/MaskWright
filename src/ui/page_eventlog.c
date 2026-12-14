@@ -154,10 +154,22 @@ void draw_event_log(cui_ctx *ui, const char *socket_path,
             dashboard->refresh_now = 1;
         }
 
-        if (!dashboard->events_ok) {
+        if (!dashboard->events_checked) {
+            cui_skeleton_group(ui, .dither = true, .gap = MW_UI_SPACE_2) {
+                cui_skeleton(ui, CUI_FILL, 18);
+                cui_skeleton(ui, CUI_FILL, 18);
+                cui_skeleton(ui, CUI_FILL, 18);
+                cui_skeleton(ui, CUI_FILL, 18);
+            }
+            cui_secondary(ui, text.loading);
+        } else if (!dashboard->events_ok) {
             /* DESIGN 6.3: never show "no events" when the problem is that
              * the daemon cannot be reached. */
             cui_alert(ui, text.events_unavailable, .tone = CUI_TONE_DANGER);
+        } else if (dashboard->events[0] == '\0') {
+            (void)cui_empty_state(ui, text.no_events,
+                                  .icon = CUI_ICON_LIST,
+                                  .description = text.no_events_description);
         } else {
             cui_log_buffer *log =
                 cui_state(ui, cui_make_id(ui, "events-log"),
@@ -167,15 +179,13 @@ void draw_event_log(cui_ctx *ui, const char *socket_path,
             cui_log_view(ui, "events", log, .height = 420, .timestamps = true);
             /* If the user just pressed Clear, the buffer is empty now;
              * remember this tail so fill_log does not resurrect it. */
-            if (log->count == 0 && dashboard->events[0] != '\0') {
+            if (log->count == 0) {
                 (void)snprintf(cleared_tail, sizeof cleared_tail, "%s",
                                dashboard->events);
                 cleared_set = 1;
-            } else if (log->count > 0) {
+            } else {
                 cleared_set = 0;
             }
-            if (dashboard->events[0] == '\0')
-                cui_secondary(ui, text.no_events);
         }
     }
 }

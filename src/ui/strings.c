@@ -34,7 +34,7 @@ const ui_strings text = {
     "Event log",
     "Newest daemon events from the local append-only log.",
     "Refresh",
-    "No event entries available.",
+    "No events yet",
     "Could not read the event log from the daemon.",
     "Settings",
     "Saving applies the change to the running daemon immediately, and it is kept across restarts.",
@@ -171,5 +171,8 @@ const ui_strings text = {
     "Coral",
     "Rose",
     "(unnamed profile)",
-    "Follow IP uses the current IP's region, System leaves the timezone as it is, Custom uses the IANA id you enter."
+    "Follow IP uses the current IP's region, System leaves the timezone as it is, Custom uses the IANA id you enter.",
+    "Loading from the daemon...",
+    "Checking...",
+    "The daemon has not reported any events in this log."
 };

@@ -238,6 +238,24 @@ static void hero_look_of(enum hero_state state, hero_look *look)
     look->pulse = state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET;
 }
 
+/* First fetch from the daemon (DESIGN 7): placeholders where the hero and the
+ * metric cards will land, so the window never claims a state it has not read. */
+static void draw_loading(cui_ctx *ui)
+{
+    cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
+               .width = CUI_FILL) {
+        cui_skeleton_group(ui, .dither = true, .gap = MW_UI_SPACE_3) {
+            cui_skeleton(ui, CUI_FILL, 150);
+            cui_row(ui, .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+                cui_skeleton(ui, CUI_FILL, 84);
+                cui_skeleton(ui, CUI_FILL, 84);
+                cui_skeleton(ui, CUI_FILL, 84);
+            }
+        }
+        cui_secondary(ui, text.loading);
+    }
+}
+
 void draw_dashboard(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard)
 {
@@ -261,6 +279,11 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
     char why[256];
     char loc_line[128];
     char expected_line[96];
+
+    if (!dashboard->status_checked) {
+        draw_loading(ui);
+        return;
+    }
 
     killswitch = mw_json_str(status, "killswitch");
     state = hero_state_of(dashboard->connected, killswitch);

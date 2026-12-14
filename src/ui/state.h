@@ -84,8 +84,9 @@ typedef struct profiles_state {
     unsigned row_id[MW_PROFILE_MAX];
     unsigned next_id;
     int ok;
-    int loaded; /* the form was filled from this daemon instance */
-    int dirty;  /* edited since the last load or successful save */
+    int loaded;  /* the form was filled from this daemon instance */
+    int checked; /* a read was attempted since the page was opened */
+    int dirty;   /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
 } profiles_state;
@@ -101,6 +102,9 @@ typedef struct dashboard_state {
     profiles_state profiles;
     int connected;
     int events_ok;
+    int status_checked;   /* a status read was attempted (loading is over) */
+    int events_checked;   /* an event read was attempted */
+    int settings_checked; /* a settings read was attempted for this visit */
     int tab;
     bool pause_dialog;
     bool resume_dialog;
