@@ -4,11 +4,14 @@
 #include "daemon_client.h"
 #include "ui.h"
 
-void draw_event_log(cui_ctx *ui, dashboard_state *dashboard)
+void draw_event_log(cui_ctx *ui, const char *socket_path,
+                    dashboard_state *dashboard)
 {
     char lines[MW_JSON_STR_MAX];
     char *line;
     size_t count = 0;
+
+    (void)socket_path;
 
     (void)snprintf(lines, sizeof lines, "%s", dashboard->events);
     line = lines;

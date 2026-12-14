@@ -93,7 +93,7 @@ Design authority is `DESIGN.md`. Same confirmation protocol as everything else: 
 | R1    | Refactor the UI into modules (no visual or behavioral change)                                                                                    | confirmed |
 | R2    | Screenshot and demo-state harness (`MW_UI_DEMO_STATE`, `scripts/ui_shots.sh`, `docs/screenshots/`)                                               | confirmed |
 | R3    | Palette module, spacing/radius constants, gradient capability spike (options A/B/C; owner picks)                                                 | confirmed |
-| R4    | App shell with sidebar and data-driven page registry                                                                                             | pending     |
+| R4    | App shell with sidebar and data-driven page registry                                                                                             | confirmed |
 | R5    | Dashboard redesign: hero card with all five states, animation rules, then the metric cards (may split into R5a/R5b)                               | pending     |
 | R6    | Event log restyle                                                                                                                                | pending     |
 | R7a   | Settings structure: tabs, Kill switch and DNS tabs, unsaved-changes feedback, toasts and inline errors (behavior unchanged)                      | pending     |

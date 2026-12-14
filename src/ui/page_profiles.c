@@ -41,8 +41,9 @@ static void profiles_remove(profiles_state *profiles, size_t index)
 }
 
 void draw_profiles(cui_ctx *ui, const char *socket_path,
-                   profiles_state *profiles)
+                   dashboard_state *dashboard)
 {
+    profiles_state *profiles = &dashboard->profiles;
     const char *tz_items[] = { text.tz_follow_ip, text.tz_system,
                                text.tz_custom };
     size_t delete_at = SIZE_MAX; /* SIZE_MAX means "none" */

@@ -7,10 +7,12 @@
 #include "ui.h"
 
 void draw_settings(cui_ctx *ui, const char *socket_path,
-                   settings_state *settings,
-                   kill_switch_settings_state *kill_switch,
-                   dns_settings_state *dns, geo_settings_state *geo)
+                   dashboard_state *dashboard)
 {
+    settings_state *settings = &dashboard->settings;
+    kill_switch_settings_state *kill_switch = &dashboard->kill_switch;
+    dns_settings_state *dns = &dashboard->dns;
+    geo_settings_state *geo = &dashboard->geo;
     char lines[MW_JSON_STR_MAX];
     char *line;
     int i;

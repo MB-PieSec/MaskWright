@@ -110,7 +110,8 @@ add_executable(${MW_PRODUCT_SLUG}
     src/ui/page_settings.c
     src/ui/page_profiles.c
     src/ui/demo.c
-    src/ui/palette.c)
+    src/ui/palette.c
+    src/ui/shell.c)
 cui_app_target(${MW_PRODUCT_SLUG})
 target_link_libraries(${MW_PRODUCT_SLUG} PRIVATE mw_common mw_hardening cui::cui)
 

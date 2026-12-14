@@ -123,21 +123,26 @@ typedef struct ui_strings {
     const char *geo_save;
     const char *geo_saved;
     const char *geo_invalid;
+    const char *section_protection;
+    const char *section_tools;
+    const char *section_system;
+    const char *status_connected;
+    const char *status_unreachable;
 } ui_strings;
 
 extern const ui_strings text;
 
 /* Page entry points. Each draws from the state it is given and asks
- * daemon_client for any action the user triggers; none owns a connection. */
+ * daemon_client for any action the user triggers; none owns a connection.
+ * The shell calls them through one registry, so the signatures are uniform. */
 void draw_dashboard(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard);
-void draw_event_log(cui_ctx *ui, dashboard_state *dashboard);
+void draw_event_log(cui_ctx *ui, const char *socket_path,
+                    dashboard_state *dashboard);
 void draw_settings(cui_ctx *ui, const char *socket_path,
-                   settings_state *settings,
-                   kill_switch_settings_state *kill_switch,
-                   dns_settings_state *dns, geo_settings_state *geo);
+                   dashboard_state *dashboard);
 void draw_profiles(cui_ctx *ui, const char *socket_path,
-                   profiles_state *profiles);
+                   dashboard_state *dashboard);
 
 /* Fills d with a fixed state from MW_UI_DEMO_STATE (demo.c). 1 when the name
  * was known. Only the screenshot harness sets that variable. */

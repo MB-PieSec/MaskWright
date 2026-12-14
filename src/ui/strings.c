@@ -116,5 +116,10 @@ const ui_strings text = {
     "Offline database path (GeoLite2-City .mmdb)",
     "Apply location source",
     "Location source applied.",
-    "Check the fields: the online URL must be https:// and contain {ip}, and the database path must exist."
+    "Check the fields: the online URL must be https:// and contain {ip}, and the database path must exist.",
+    "Protection",
+    "Tools",
+    "System",
+    "Connected",
+    "Unreachable"
 };

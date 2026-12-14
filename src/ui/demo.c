@@ -91,6 +91,8 @@ static void fill_profiles(dashboard_state *d, int count)
 
     d->profiles.ok = 1;
     d->profiles.loaded = 1;
+    /* Set before the early return: the caller already filled two cards. */
+    d->profiles.set.count = (size_t)count;
     if (count < 1)
         return;
     p = &d->profiles.set.items[0];
@@ -107,7 +109,6 @@ static void fill_profiles(dashboard_state *d, int count)
     (void)snprintf(p->country, sizeof p->country, "%s", "US");
     p->tz_mode = MW_TZ_FOLLOW_IP;
     (void)snprintf(p->locale, sizeof p->locale, "%s", "en-US");
-    d->profiles.set.count = 2;
 }
 
 /* Fills d from scratch for the named state; 1 when the name was known. */

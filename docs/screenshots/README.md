@@ -11,8 +11,9 @@ opens no daemon socket, so the pictures do not need a running daemon.
 The data is made up: every address comes from the documentation ranges
 (RFC 5737) and the event lines are invented.
 
-These are the "before" pictures for the redesign work in `DESIGN.md`. Re-run the
-script after any UI change and look at the diff before committing.
+The window is 1100 x 720, the shell default since R4. These are the "before"
+pictures for the redesign work in `DESIGN.md`. Re-run the script after any UI
+change and look at the diff before committing.
 
 `hero-c-dark.png` and `hero-c-light.png` are the only hand-made ones: the option C
 hero surface (R3, the chosen gradient approach), rendered by a throwaway program in

@@ -1,5 +1,5 @@
-/* App shell: the CUI window, the tab bar, the one-second refresh and the
- * dispatch to the page modules. */
+/* The frame loop: window, the one-second refresh, and the shell. Navigation
+ * and the page registry live in shell.c. */
 #include <cui/cui_app.h>
 #include <mw/branding.h>
 #include <mw/ipc.h>
@@ -7,6 +7,7 @@
 #include <stdlib.h>
 
 #include "daemon_client.h"
+#include "shell.h"
 #include "ui.h"
 
 int main(void)
@@ -17,6 +18,8 @@ int main(void)
     double refresh_at = 0.0;
     int last_tab = 0;
     const char *demo = getenv("MW_UI_DEMO_STATE");
+    page pages[MW_PAGE_COUNT];
+    int page_count = shell_pages(pages, MW_PAGE_COUNT);
 
     if (mw_ipc_default_path(socket_path, sizeof socket_path) != MW_OK)
         return 1;
@@ -27,14 +30,14 @@ int main(void)
     if (demo)
         last_tab = dashboard.tab;
     app = cui_app_create(&(cui_app_desc){
-        .title = MW_PRODUCT_NAME, .width = 480, .height = 560 });
+        .title = MW_PRODUCT_NAME, .width = 1100, .height = 720,
+        .min_width = 900, .min_height = 600 });
     if (!app)
         return 1;
 
     while (cui_app_frame(app)) {
         cui_ctx *ui = cui_app_ui(app);
         double now = cui_time(ui);
-
         if (dashboard.tab != last_tab) {
             last_tab = dashboard.tab;
             dashboard.refresh_now = 1; /* load the new tab immediately */
@@ -89,21 +92,7 @@ int main(void)
             refresh_at = now + 1.0;
         }
 
-        const char *tabs[] = { text.dashboard, text.event_log,
-                               text.settings, text.profiles };
-
-        cui_tabs(ui, "main", tabs, 4, &dashboard.tab,
-                 .variant = CUI_TABS_PILL);
-        if (dashboard.tab == 0)
-            draw_dashboard(ui, socket_path, &dashboard);
-        else if (dashboard.tab == 1)
-            draw_event_log(ui, &dashboard);
-        else if (dashboard.tab == 2)
-            draw_settings(ui, socket_path, &dashboard.settings,
-                          &dashboard.kill_switch, &dashboard.dns,
-                          &dashboard.geo);
-        else
-            draw_profiles(ui, socket_path, &dashboard.profiles);
+        draw_content(ui, pages, page_count, socket_path, &dashboard);
         cui_request_wakeup(ui, 1.0f);
     }
     cui_app_destroy(app);

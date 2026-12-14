@@ -3247,3 +3247,96 @@ R4: replace the top tabs with the sidebar and the data-driven page registry, all
 four pages reachable by mouse and keyboard.
 
 Confirmed by owner: 2026-12-14
+
+## Task R4: app shell with sidebar and page registry — awaiting your confirmation (2026-12-14 16:52 +0330)
+
+**What I did**
+Replaced the pill tab bar with the sidebar from DESIGN §3.2: the product wordmark
+as gradient text at the top, navigation grouped as Protection (Dashboard, Profiles),
+Tools (Event log) and System (Settings), and a compact bottom line with a connected /
+unreachable dot and the version. Only pages that exist are listed. Navigation is one
+registry array of `{label, icon, section, page id, draw function}`, and the four pages
+now share the same signature so the registry can call them. The window grew to
+1100x720 (minimum 900x600, as §3.1 requires) and the content area scrolls on its own.
+I split the sidebar out of `main.c` into `shell.c` so it could be tested without the
+daemon; `main.c` is now only the frame loop and the one-second refresh.
+
+**Files changed**
+- `src/ui/shell.h` / `shell.c` (new, 35 + 80 lines) — `page` struct, page ids,
+  `shell_pages()` (the registry), `draw_sidebar()` and `draw_content()`.
+- `src/ui/main.c` (153 -> 100 lines) — window size and minimum, refresh, and one
+  `draw_content()` call; no navigation logic left.
+- `src/ui/ui.h` / `strings.c` — three section titles ("Protection", "Tools",
+  "System"), "Connected"/"Unreachable", and uniform page prototypes.
+- `src/ui/page_settings.c`, `page_profiles.c`, `page_eventlog.c` — signature only:
+  they take the whole state and point their old locals at it, so the bodies are
+  untouched.
+- `tests/test_shell_ui.c` (new, 109 lines) — drives the real shell: registry has all
+  four pages, Tab walks them in order, clicking each one at its own rectangle selects
+  it, Space selects as well as Enter, and Tab wraps at the end.
+- `tests/test_profiles_ui.c` — follows the new signature.
+- `tests/CMakeLists.txt`, `CMakeLists.txt` — the new test and `shell.c`.
+- `docs/screenshots/*.png` — all 12 re-shot at 1100x720; `docs/screenshots/README.md`
+  notes the size.
+- `src/ui/demo.c` — fixed a bug in the R2 harness: `profiles-empty` never cleared the
+  list, because `fill_profiles()` returned before setting the count. That is why the
+  "empty" profiles picture was a copy of the filled one; it now really is empty.
+- `docs/PROGRESS.md` — R4 status.
+
+**How I verified it**
+- `cmake --build build --clean-first -j` -> **0 warnings, 0 errors**;
+  `ctest` -> **100% tests passed out of 30** (the new `shell_ui` test included).
+- `./scripts/ui_shots.sh` -> 12 states at 1100x720, all 14 PNGs distinct, and a second
+  run is byte-identical, so the pictures are deterministic.
+- I looked at `dashboard-protected`, `dashboard-unreachable`, `settings`, `eventlog`,
+  `profiles` and `profiles-empty`: wordmark, sections, icons, the selected highlight,
+  the green/red dot and the version are all where DESIGN puts them, and the pages
+  themselves are unchanged apart from being inside the scroll area.
+- The shell test proves mouse and keyboard selection without a daemon: it clicks each
+  item at the rectangle CUI reports for it and checks `d.tab` after every click.
+
+**How YOU can verify it**
+1. `cmake --build build -j && DISPLAY=:0 ./build/maskwright` (no daemon -> red
+   "Unreachable" at the bottom left, dashboard shows the danger alert).
+2. Click Profiles, Event log, Settings in the sidebar: each switches page and the
+   highlight glides. Press Tab four times and Enter/Space: the same four pages.
+3. `DISPLAY=:0 ./scripts/ui_shots.sh`, then open `docs/screenshots/dashboard-protected.png`
+   and `docs/screenshots/profiles-empty.png`.
+4. The "before" pair for comparison: `git show a370a07:docs/screenshots/dashboard-protected.png`
+   (480x560, top tabs) against the new file.
+
+**UI delivered**
+The sidebar is the user-facing result: every page is reachable by mouse and by
+Tab + Enter, and the shell shows daemon connectivity and the version at a glance.
+Pages keep their old content; restyling them is R5 to R8.
+
+**Not tested / known gaps**
+- Screenshots are the light theme (the system is light). The dark theme uses the same
+  tokens and the palette's dark brand pair, but I have not looked at it; R7b adds the
+  theme switch, R9 checks both.
+- I did not check the layout at the 900x600 minimum, only at 1100x720. R9's
+  minimum-size check is where that gets proven.
+- X11 only; no Wayland run.
+- No live daemon was used: the default socket needs root-owned `/run`, so the shell's
+  "Connected" state was only exercised through `MW_UI_DEMO_STATE`.
+- DESIGN §3.2 says to collapse the sidebar to an icon rail below ~960 px *if CUI
+  supports icon-only nav items*. I did not check that; the window minimum is 900 px
+  and the sidebar keeps its 224 px width.
+- Profiles still has its own inner 480 px scroll inside the page scroll (R8 restyles it).
+
+**Risks or decisions I made**
+- Window size went from 480x560 to 1100x720. Without it a 224 px sidebar leaves no
+  room for content; §3.1 asks for exactly this. All screenshots had to be re-shot.
+- Page ids stay 0..3 with the same numbers as the old tab index, so the refresh block
+  (`tab == 2` settings, `tab == 3` profiles) is untouched. Sidebar order is separate.
+- The four page functions now take the whole `dashboard_state`. This is a mechanical
+  change, not a behavior change; the one test that called a page directly was updated.
+- `DESIGN.md` is still untracked in git (as is `AGENTS(1).md`), while `docs/PROGRESS.md`
+  and the code now refer to it. Yours to commit; I did not add it.
+
+**Proposed next task**
+R5: the dashboard redesign. It is the biggest visual change and DESIGN allows splitting
+it, so I propose **R5a (hero card, all five states, static)** and then **R5b (animation,
+transitions, metric cards)**. Say if you prefer one task.
+
+Confirmed by owner: 2026-12-14
