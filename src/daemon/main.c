@@ -314,6 +314,45 @@ static void reply_events(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     (void)mw_ipc_conn_send(conn, buf, (size_t)n);
 }
 
+/* One page of the full log for export. The client drives the offset; the
+ * daemon caps the window so a reply always fits the JSON string limit.
+ * A log line is at most 512 bytes, and every byte can become two escaped
+ * bytes, so a 1024-byte page always escapes into the 4096-byte string
+ * buffer -- `next` can never claim bytes the chunk did not carry. */
+#define MW_EVENTLOG_EXPORT_CAP (MW_JSON_STR_MAX / 4)
+
+static void reply_events_export(struct daemon *d, mw_ipc_conn *conn,
+                                const mw_json_obj *req, uint64_t id)
+{
+    char page[MW_EVENTLOG_EXPORT_CAP];
+    char escaped[MW_JSON_STR_MAX];
+    char buf[MW_JSON_STR_MAX + 96];
+    uint64_t offset, next;
+    size_t used = 0;
+    int n;
+
+    if (!mw_json_uint(req, "offset", &offset)) {
+        reply_error(d, conn, id, "missing export offset");
+        return;
+    }
+    if (mw_eventlog_read(d->events, offset, page, sizeof page, &used,
+                         &next) != MW_OK) {
+        reply_error(d, conn, id, "cannot read event log");
+        return;
+    }
+    json_escape(escaped, sizeof escaped, page, used);
+
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"chunk\":\"%s\",\"next\":%llu}",
+                 (unsigned long long)id, escaped,
+                 (unsigned long long)next);
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "event log reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
 static void reply_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char ifaces[1024];
@@ -820,6 +859,10 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "events") == 0) {
         reply_events(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "events-export") == 0) {
+        reply_events_export(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "settings") == 0) {

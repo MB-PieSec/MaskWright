@@ -4334,3 +4334,51 @@ Nothing in the R-series remains. The natural next feature task is M5.10
 Do not start until you confirm R9.
 
 Confirmed by owner: 2026-12-14
+
+---
+
+## Task M5.10: UI: export the event log — awaiting your confirmation (2026-12-14 23:21 +0330)
+
+**What I did**
+The event-log page now has a secondary **Export** button next to Refresh, in the page header as DESIGN §6.3 asks. It opens CUI's save dialog with a suggested name `<slug>-events.log` and a `*.log` filter; when you confirm a path, the log is written there and a success toast appears, or a red alert if anything failed. Export is the **whole log, not the visible tail** (your 2026-12-14 decision): the daemon has a new IPC command `events-export` that returns one page of complete lines at a time, driven by a byte offset, and the client keeps asking until an empty page marks the end. The same helper powers the UI and a new `maskwrightctl events-export [FILE]` subcommand (default `./<slug>-events.log`). Writes are atomic (temp file 0600 + fsync + rename); any failure removes the temp file, so a partial or silently truncated export can never be left behind.
+
+**Files changed**
+- `include/mw/eventlog.h`, `src/common/eventlog.c` — `mw_eventlog_read`: one page of complete lines from a byte offset (`pread`, never splits a line, returns the next offset).
+- `src/daemon/main.c` — `events-export` command: validates the offset, caps a page at 1024 bytes so the escaped reply always fits the JSON string limit, returns `chunk` + `next`.
+- `src/ui/daemon_client.c`/`.h` — `export_events(socket, path)`: pages over IPC, writes each chunk, validates that the daemon's cursor matches what it sent, fsyncs and renames; used by both the UI and the CLI.
+- `src/ui/page_eventlog.c` — header row with Refresh + Export, the save picker, success toast, failure alert.
+- `src/ui/ui.h`, `src/ui/strings.c` — new strings (Export, dialog title, file name, saved, failed).
+- `src/cli/main.c`, `CMakeLists.txt` — `events-export` subcommand; the CLI target now compiles the shared UI client and strings (CUI headers only, no CUI code).
+- `tests/test_eventlog.c`, `tests/test_daemon_controls.c`, `tests/test_eventlog_ui.c` — paging unit test, daemon paging test, UI failure-path test.
+- `scripts/ui_shots.sh` — one-line fix of a pre-existing SIGPIPE race in the display-size probe (under `pipefail` it aborted the script before rendering anything).
+- `docs/screenshots/eventlog*.png` — refreshed (Export visible); other pages' shots were regenerated but reverted (animation variance, not this task).
+
+**How I verified it**
+- `cmake --build build -j`: clean, no warnings.
+- `ctest --test-dir build --output-on-failure`: 32/32 passed, `integration_killswitch` skipped by design.
+- `sh scripts/ci.sh`: same result on the Debug build with ASan + UBSan.
+- End-to-end with the real binaries: started a temp daemon, ran `./build/maskwrightctl --socket … events-export out.log`; `cmp` says the exported file is byte-identical to the daemon's log file, mode 0600; against a dead socket the command fails with exit 1 and leaves no file.
+- New tests: paging with mid-line window cuts rebuilds the file exactly, EOF and past-EOF return empty pages without error, invalid arguments rejected; the daemon test seeds 60 lines, walks `events-export` and asserts the pages equal the log file byte for byte (including lines the tail view hides) and that a missing/non-numeric offset is rejected; the UI test asserts export against an unreachable daemon fails cleanly and creates no file.
+
+**How YOU can verify it**
+- `cmake --build build -j && ctest --test-dir build --output-on-failure`
+- Run the daemon (`./build/maskwright-daemon --socket /tmp/d.sock --log /tmp/e.log --profiles /tmp/p.conf --config /tmp/s.conf --fw-backend mock`), then `./build/maskwrightctl --socket /tmp/d.sock events-export /tmp/out.log` and `cmp /tmp/e.log /tmp/out.log`.
+- Open the UI, Event log, press Export, save somewhere, check the toast and the file. Stop the daemon and repeat to see the alert.
+
+**UI delivered**
+Yes: the Export button on the event-log page header (DESIGN §6.3), with the save dialog, success toast and failure alert.
+
+**Not tested / known gaps**
+- The save dialog itself is not clicked in an automated test; the page renders in the test harness, and the export call is exercised for failure there. The success path is the exact same `export_events` code the CLI ran end to end.
+- Screenshots come from the existing harness on this machine's 1366×768 display (no Xephyr), same as the previous set.
+- Pre-existing, untouched: the tail reply (`events`) has the same escape math I fixed for export (a 2048-byte tail into a 4096-byte escaped buffer could in theory truncate); worth a look in M5.11 or a small later task.
+
+**Risks or decisions I made**
+- Page size is 1024 bytes (worst-case escaping is 2×, so a reply always fits); the client stops only on an empty page, never on a "short" one, because a short page can also mean the window ended mid-line.
+- The CLI reuses `src/ui/daemon_client.c` rather than a copy of the pager; it needs CUI's include path but links no CUI code.
+- About 500 changed lines (over the ~300 aim) because the task spans daemon, shared client, UI, CLI and three test files.
+
+**Proposed next task**
+M5.11: unsafe-moments timeline in the event log. (Not started; waiting for your confirmation of M5.10.)
+
+Confirmed by owner: 2026-12-14

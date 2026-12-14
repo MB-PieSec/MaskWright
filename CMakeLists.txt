@@ -118,8 +118,14 @@ target_link_libraries(${MW_PRODUCT_SLUG} PRIVATE mw_common mw_hardening cui::cui
 add_executable(${MW_PRODUCT_SLUG}-daemon src/daemon/main.c)
 target_link_libraries(${MW_PRODUCT_SLUG}-daemon PRIVATE mw_common mw_hardening)
 
-add_executable(${MW_PRODUCT_SLUG}ctl src/cli/main.c)
+add_executable(${MW_PRODUCT_SLUG}ctl
+    src/cli/main.c
+    src/ui/daemon_client.c
+    src/ui/strings.c)
 target_link_libraries(${MW_PRODUCT_SLUG}ctl PRIVATE mw_common mw_hardening)
+# The CLI reuses the UI's daemon client for the event-log export; it needs
+# CUI's headers (for the shared state/strings structs) but no CUI code.
+target_include_directories(${MW_PRODUCT_SLUG}ctl PRIVATE ${cui_SOURCE_DIR}/include)
 
 # Generated for reference; not installed or enabled yet (see M3.5 / M13.2).
 include(GNUInstallDirs)

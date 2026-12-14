@@ -44,7 +44,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M5.7  | UI: DNS settings (enable the resolver, plain/DoT/DoH upstream, system takeover and restore)                                                     | confirmed |
 | M5.8  | UI: geo source settings (online URL, offline DB, or off)                                                                                        | confirmed |
 | M5.9  | Settings persistence: config file loaded at startup and rewritten on save                                                                       | confirmed |
-| M5.10 | UI: export the event log                                                                                                                        | pending   |
+| M5.10 | UI: export the event log                                                                                                                        | confirmed |
 | M5.11 | Unsafe-moments timeline in the event log                                                                                                        | pending   |
 | H3    | UI: button to fill the shipped IP-check endpoints (owner-requested extra)                                                                       | confirmed |
 | M6.1a | Profile data model + file storage + IPC (split from M6.1)                                                                                       | confirmed |

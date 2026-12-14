@@ -166,6 +166,21 @@ int main(void)
     if (n < 0 || (size_t)n >= sizeof config_path)
         return 1;
 
+    /* Seed more log than one export page holds (page cap is 2048 bytes),
+     * so the paging path -- not the tail path -- is what gets exercised. */
+    {
+        FILE *fp = fopen(log_path, "w");
+        int k;
+
+        MW_CHECK(fp != NULL);
+        if (fp) {
+            for (k = 0; k < 60; k++)
+                (void)fprintf(fp, "2026-03-14T09:12:04Z INFO  seed line %d\n",
+                              k);
+            fclose(fp);
+        }
+    }
+
     /* The settings file starts absent, so the daemon keeps its defaults. */
     pid = start_daemon_with_config(socket_path, log_path, profiles_path,
                                    config_path);
@@ -178,6 +193,68 @@ int main(void)
     MW_CHECK(status(socket_path, &reply) == 1);
     MW_CHECK_STR(ks_state(&reply), "init");
     MW_CHECK(read_events_reply(socket_path, &reply) == 1);
+
+    /* Export paging (M5.10): walk events-export to EOF; the pages must
+     * concatenate to the whole log file (the daemon is idle here, so the
+     * file cannot grow mid-walk), including lines the tail view hides. */
+    {
+        static char joined[16384];
+        static char req[128];
+        size_t total = 0;
+        uint64_t off = 0;
+        int guard = 0;
+
+        while (guard++ < 100) {
+            const char *chunk;
+            uint64_t next;
+            size_t clen;
+            int n = snprintf(req, sizeof req,
+                             "{\"id\":10,\"cmd\":\"events-export\","
+                             "\"offset\":%llu}",
+                             (unsigned long long)off);
+
+            MW_CHECK(n > 0 && (size_t)n < sizeof req);
+            if (n < 0 || (size_t)n >= sizeof req)
+                break;
+            MW_CHECK(send_json(socket_path, req, 10, &reply) == 1);
+            chunk = mw_json_str(&reply, "chunk");
+            MW_CHECK(chunk != NULL);
+            MW_CHECK(mw_json_uint(&reply, "next", &next));
+            if (!chunk || !mw_json_uint(&reply, "next", &next))
+                break;
+            clen = strlen(chunk);
+            MW_CHECK(next == off + clen);
+            if (total + clen >= sizeof joined)
+                break;
+            memcpy(joined + total, chunk, clen);
+            total += clen;
+            joined[total] = '\0';
+            off = next;
+            if (clen == 0)
+                break; /* empty page: end of log */
+        }
+        MW_CHECK(guard <= 100);
+        MW_CHECK(total > 1024); /* more than one page was needed */
+        {
+            static char expected[16384];
+            long elen = read_file(log_path, expected, sizeof expected);
+
+            MW_CHECK(elen > 0 && (size_t)elen == total);
+            if (elen > 0 && (size_t)elen == total)
+                MW_CHECK(memcmp(joined, expected, total) == 0);
+            MW_CHECK(strstr(joined, "seed line 0") != NULL);
+            MW_CHECK(strstr(joined, "seed line 59") != NULL);
+        }
+
+        /* A missing or non-numeric offset is rejected, not treated as 0. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":10,\"cmd\":\"events-export\"}",
+                           10, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":10,\"cmd\":\"events-export\","
+                           "\"offset\":\"5\"}",
+                           10, &reply) == -1);
+    }
 
     {
         uint64_t value;

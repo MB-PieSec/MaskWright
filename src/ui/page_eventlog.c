@@ -1,3 +1,4 @@
+#include <mw/branding.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -139,19 +140,53 @@ static void fill_log(cui_ctx *ui, dashboard_state *dashboard)
     }
 }
 
+/* Export state: the save picker is open and the chosen path waits in
+ * export_dest. The failure notice stays until the next export attempt. */
+static bool export_open;
+static char export_dest[1024];
+static int export_failed;
+
 void draw_event_log(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard)
 {
-    (void)socket_path;
-
     cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
                .width = CUI_FILL) {
+        char default_name[128];
+
         cui_heading(ui, text.event_log, 2);
         cui_secondary(ui, text.event_log_description);
-        if (cui_button(ui, text.refresh, .variant = CUI_BUTTON_SECONDARY)) {
-            /* An explicit Refresh re-shows a cleared view of the same tail. */
-            cleared_set = 0;
-            dashboard->refresh_now = 1;
+        /* DESIGN 6.3: one secondary Export button in the header row, toast
+         * on success, alert on failure, no other controls. */
+        cui_row(ui, .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+            if (cui_button(ui, text.refresh,
+                           .variant = CUI_BUTTON_SECONDARY)) {
+                /* An explicit Refresh re-shows a cleared view of the same
+                 * tail. */
+                cleared_set = 0;
+                dashboard->refresh_now = 1;
+            }
+            if (cui_button(ui, text.export_button,
+                           .variant = CUI_BUTTON_SECONDARY,
+                           .icon = CUI_ICON_DOWNLOAD)) {
+                export_failed = 0;
+                export_open = 1;
+            }
+        }
+        if (export_failed)
+            cui_alert(ui, text.export_failed, .tone = CUI_TONE_DANGER);
+        (void)snprintf(default_name, sizeof default_name,
+                       text.export_name_format, MW_PRODUCT_SLUG);
+        if (cui_file_picker(ui, "eventlog-export", &export_open, export_dest,
+                            sizeof export_dest, .save = true,
+                            .title = text.export_title,
+                            .name = default_name, .filter = "*.log",
+                            .filter_label = text.event_log)) {
+            if (export_events(socket_path, export_dest)) {
+                cui_toast(ui, text.export_saved, .tone = CUI_TONE_SUCCESS);
+                export_failed = 0;
+            } else {
+                export_failed = 1;
+            }
         }
 
         if (!dashboard->events_checked) {

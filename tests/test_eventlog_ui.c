@@ -11,6 +11,7 @@
 #include <cui/cui_render.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 static int failed;
 
@@ -96,6 +97,12 @@ int main(void)
     frames(ui, &d, 3);
     d.events_ok = 0;
     frames(ui, &d, 3);
+
+    /* Export against an unreachable daemon fails cleanly: no file, no
+     * leftover temp (M5.10 must never leave a silent partial export). */
+    CHECK(export_events("/tmp/no-such-socket",
+                        "/tmp/mw-export-test-out.log") == 0);
+    CHECK(access("/tmp/mw-export-test-out.log", F_OK) != 0);
 
     cui_destroy(ui);
     cui_sw_destroy(sw);

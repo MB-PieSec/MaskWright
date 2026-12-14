@@ -4,6 +4,7 @@
 #include <mw/err.h>
 #include <mw/log.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* Append-only local event log, one timestamped line per entry. The file is
  * created 0600 and appended to. Callers must not pass newlines in messages. */
@@ -15,6 +16,16 @@ mw_err mw_eventlog_write(mw_eventlog *log, mw_log_level level,
 /* Copy the newest complete lines into a newline-separated buffer. */
 mw_err mw_eventlog_tail(mw_eventlog *log, char *buf, size_t buf_size,
                         size_t *used);
+/* Copy complete lines starting at byte offset `start` into buf. At most
+ * buf_size bytes are read from the file; the result is shortened to end at
+ * the last complete line inside the window, and *next is set to start plus
+ * the bytes returned (after the same bump as the last line, i.e. past its
+ * newline). When *next runs past the end of file, the partial tail line is
+ * left unread. A start past EOF yields an empty result with *next == start,
+ * never an error. buf must hold at least buf_size + 1 bytes; on entry
+ * buf_size is the window cap. Used by the paging export. */
+mw_err mw_eventlog_read(mw_eventlog *log, uint64_t start, char *buf,
+                        size_t buf_size, size_t *used, uint64_t *next);
 void mw_eventlog_close(mw_eventlog *log);
 
 #endif /* MW_EVENTLOG_H */

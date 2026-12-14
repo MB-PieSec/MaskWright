@@ -174,5 +174,10 @@ const ui_strings text = {
     "Follow IP uses the current IP's region, System leaves the timezone as it is, Custom uses the IANA id you enter.",
     "Loading from the daemon...",
     "Checking...",
-    "The daemon has not reported any events in this log."
+    "The daemon has not reported any events in this log.",
+    "Export",
+    "Export event log",
+    "%s-events.log",
+    "Event log exported.",
+    "Event log export failed. The daemon may be unreachable."
 };

@@ -2,8 +2,11 @@
  * opens one, sends one request and closes. */
 #include <mw/ipc.h>
 #include <mw/killswitch.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "daemon_client.h"
 #include "ui.h"
@@ -67,6 +70,108 @@ int read_events(const char *socket_path, char *events, size_t capacity)
     if (!value)
         return 0;
     return snprintf(events, capacity, "%s", value) >= 0;
+}
+
+/* Upper bound on pages, so a broken daemon can never loop forever. Each page
+ * carries at least one complete line, so this allows ~a million lines. */
+#define MW_EXPORT_MAX_PAGES 100000
+
+static int write_all_ui(int fd, const char *buf, size_t len)
+{
+    while (len > 0) {
+        ssize_t n = write(fd, buf, len);
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            return 0;
+        }
+        if (n == 0)
+            return 0;
+        buf += (size_t)n;
+        len -= (size_t)n;
+    }
+    return 1;
+}
+
+int export_events(const char *socket_path, const char *out_path)
+{
+    char tmp[1024];
+    char request[128];
+    uint64_t offset = 0;
+    int pages = 0;
+    int fd = -1;
+    int ok = 0;
+
+    if (!socket_path || !out_path || !out_path[0])
+        return 0;
+    if (snprintf(tmp, sizeof tmp, "%s.tmp.%ld", out_path,
+                 (long)getpid()) >= (int)sizeof tmp)
+        return 0;
+    /* Fresh O_EXCL file at mode 0600; no chmod needed. A stale temp from a
+     * crashed run (same pid) would block exports forever, so one retry
+     * after removing it. */
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0 && errno == EEXIST) {
+        (void)unlink(tmp);
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    }
+    if (fd < 0)
+        return 0;
+
+    for (;;) {
+        mw_json_obj parsed;
+        const char *chunk;
+        uint64_t next;
+        size_t clen;
+        int n;
+
+        if (pages++ >= MW_EXPORT_MAX_PAGES)
+            goto done;
+        n = snprintf(request, sizeof request,
+                     "{\"id\":10,\"cmd\":\"events-export\","
+                     "\"offset\":%llu}",
+                     (unsigned long long)offset);
+        if (n < 0 || (size_t)n >= sizeof request)
+            goto done;
+        if (call_daemon(socket_path, request, 10, &parsed) != 1)
+            goto done;
+        chunk = mw_json_str(&parsed, "chunk");
+        if (!chunk || !mw_json_uint(&parsed, "next", &next) ||
+            next < offset || next > offset + MW_JSON_STR_MAX)
+            goto done;
+        clen = strlen(chunk);
+        /* Only an empty page means EOF: a short page also happens when the
+         * daemon's window ends mid-line, so treating one as the tail would
+         * silently truncate the export. */
+        if (clen == 0) {
+            if (next != offset)
+                goto done;
+            break;
+        }
+        if (next != offset + clen)
+            goto done; /* daemon's cursor must match what it sent us */
+        if (!write_all_ui(fd, chunk, clen))
+            goto done;
+        offset = next;
+    }
+    if (fsync(fd) != 0)
+        goto done;
+    if (close(fd) != 0) {
+        fd = -1;
+        goto done;
+    }
+    fd = -1;
+    if (rename(tmp, out_path) != 0)
+        goto done;
+    ok = 1;
+
+ done:
+    if (fd >= 0)
+        close(fd);
+    if (!ok)
+        (void)unlink(tmp);
+    return ok;
 }
 
 /* Returns 1 when the daemon accepted the command, -1 when it rejected it, and

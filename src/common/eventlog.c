@@ -150,6 +150,50 @@ mw_err mw_eventlog_tail(mw_eventlog *log, char *buf, size_t buf_size,
     return MW_OK;
 }
 
+mw_err mw_eventlog_read(mw_eventlog *log, uint64_t start, char *buf,
+                        size_t buf_size, size_t *used, uint64_t *next)
+{
+    off_t end;
+    size_t take;
+    ssize_t got;
+    size_t left;
+    size_t i;
+
+    if (!log || !buf || !used || !next || buf_size == 0)
+        return MW_ERR_INVALID;
+    *used = 0;
+    buf[0] = '\0';
+    *next = start;
+
+    end = lseek(log->fd, 0, SEEK_END);
+    if (end < 0)
+        return MW_ERR_IO;
+    if ((uint64_t)end <= start)
+        return MW_OK; /* at or past EOF: empty page, never an error */
+
+    left = (size_t)end - (size_t)start;
+    take = left > buf_size ? buf_size : left;
+    got = pread(log->fd, buf, take, (off_t)start);
+    if (got < 0)
+        return MW_ERR_IO;
+    if (got == 0)
+        return MW_OK;
+    /* Shorten to the last complete line in the window. A partial final
+     * line (its writer is still appending) stays unread for the next page. */
+    if (buf[got - 1] != '\n') {
+        i = (size_t)got;
+        while (i > 0 && buf[i - 1] != '\n')
+            i--;
+        if (i == 0)
+            return MW_OK; /* no complete line in this window yet */
+        got = (ssize_t)i;
+    }
+    buf[got] = '\0';
+    *used = (size_t)got;
+    *next = start + (uint64_t)got;
+    return MW_OK;
+}
+
 void mw_eventlog_close(mw_eventlog *log)
 {
     if (!log)

@@ -108,6 +108,65 @@ int main(void)
         MW_CHECK(strstr(tail, "hello world") == NULL);
         MW_CHECK(strstr(tail, "bad 7") != NULL);
         MW_CHECK(strstr(tail, "third") != NULL);
+
+        /* Paged read (export): complete lines only, cursor advances
+         * honestly. */
+        static char page[256];
+        uint64_t next = 0;
+
+        MW_CHECK(mw_eventlog_read(NULL, 0, page, sizeof page, &used,
+                                  &next) == MW_ERR_INVALID);
+        MW_CHECK(mw_eventlog_read(log, 0, NULL, sizeof page, &used,
+                                  &next) == MW_ERR_INVALID);
+        MW_CHECK(mw_eventlog_read(log, 0, page, 0, &used, &next) ==
+                 MW_ERR_INVALID);
+        MW_CHECK(mw_eventlog_read(log, 0, page, sizeof page, NULL,
+                                  &next) == MW_ERR_INVALID);
+        MW_CHECK(mw_eventlog_read(log, 0, page, sizeof page, &used,
+                                  NULL) == MW_ERR_INVALID);
+
+        /* Whole file in one page. */
+        MW_CHECK(mw_eventlog_read(log, 0, page, sizeof page, &used,
+                                  &next) == MW_OK);
+        MW_CHECK(used == full_len && next == full_len);
+        MW_CHECK(strstr(page, "hello world") != NULL);
+        MW_CHECK(strstr(page, "bad 7") != NULL);
+        MW_CHECK(strstr(page, "third") != NULL);
+
+        /* A window cut mid-line returns only complete lines, and the
+         * cursor stops at the last newline so nothing is lost: walking
+         * 64-byte pages (a line is ~40 bytes) must rebuild the file
+         * exactly. */
+        {
+            static char joined[256];
+            uint64_t cur = 0;
+            size_t total = 0;
+            int guard = 0;
+
+            while (cur < full_len && guard++ < 100) {
+                MW_CHECK(mw_eventlog_read(log, cur, joined + total, 64,
+                                          &used, &next) == MW_OK);
+                MW_CHECK(next > cur); /* always makes progress here */
+                total += used;
+                cur = next;
+            }
+            MW_CHECK(cur == full_len);
+            MW_CHECK(total == full_len);
+            MW_CHECK(memcmp(joined, full, full_len) == 0);
+        }
+
+        /* At and past EOF: empty page, cursor unchanged, no error. */
+        MW_CHECK(mw_eventlog_read(log, full_len, page, sizeof page,
+                                  &used, &next) == MW_OK);
+        MW_CHECK(used == 0 && next == full_len);
+        MW_CHECK(mw_eventlog_read(log, full_len + 5000, page, sizeof page,
+                                  &used, &next) == MW_OK);
+        MW_CHECK(used == 0 && next == full_len + 5000);
+
+        /* A window with no complete line returns empty, cursor unmoved. */
+        MW_CHECK(mw_eventlog_read(log, 1, page, 5, &used, &next) ==
+                 MW_OK);
+        MW_CHECK(used == 0 && next == 1);
     }
     mw_eventlog_close(log);
 

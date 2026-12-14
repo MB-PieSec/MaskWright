@@ -46,7 +46,9 @@ trap cleanup EXIT
 # One screen for every requested size: use the current display when it fits,
 # otherwise a nested one (Xephyr draws it inside the current display).
 if command -v xdpyinfo >/dev/null 2>&1; then
-    dims=$(xdpyinfo 2>/dev/null | awk '/dimensions:/ {print $2; exit}')
+    # awk exits after the first match, which can SIGPIPE xdpyinfo; with
+    # pipefail that would abort the script, so the failure is swallowed.
+    dims=$(xdpyinfo 2>/dev/null | awk '/dimensions:/ {print $2; exit}' || true)
     have_w=${dims%x*}
     have_h=${dims#*x}
     if [ -n "${dims:-}" ] && [ "${MW_UI_SHOTS_NESTED:-1}" != 0 ] &&

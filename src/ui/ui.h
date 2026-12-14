@@ -181,6 +181,11 @@ typedef struct ui_strings {
     const char *loading;
     const char *status_checking;
     const char *no_events_description;
+    const char *export_button;
+    const char *export_title;
+    const char *export_name_format;
+    const char *export_saved;
+    const char *export_failed;
 } ui_strings;
 
 extern const ui_strings text;

@@ -16,6 +16,9 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../ui/daemon_client.h"
+#include "../ui/ui.h"
+
 #define MW_CTL_ID 1u
 
 static void usage(void)
@@ -29,9 +32,11 @@ static void usage(void)
             " [--allow-ipv6-tunnel]\n"
             "       %sctl fw status\n"
             "       %sctl disarm\n"
-            "       %sctl dns-restore [PATH]\n",
+            "       %sctl dns-restore [PATH]\n"
+            "       %sctl events-export [FILE]\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
-            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
+            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
+            MW_PRODUCT_SLUG);
 }
 
 static int require_root(void)
@@ -324,6 +329,48 @@ static int dns_restore_cmd(int argc, char **argv)
     return 0;
 }
 
+/* Writes the daemon's whole event log to FILE (default ./<slug>-events.log
+ * in the current directory), paging over IPC. Atomic and 0600; a failure
+ * leaves no partial file behind. The socket comes from the global --socket
+ * option before the subcommand, like `status`. */
+static int events_export_cmd(int argc, char **argv, const char *sock_opt)
+{
+    char default_sock[128];
+    char default_file[128];
+    const char *path;
+    const char *sock;
+
+    if (argc > 1) {
+        usage();
+        return 2;
+    }
+    if (argc == 1) {
+        path = argv[0];
+    } else {
+        (void)snprintf(default_file, sizeof default_file, "%s-events.log",
+                       MW_PRODUCT_SLUG);
+        path = default_file;
+    }
+    if (sock_opt) {
+        sock = sock_opt;
+    } else {
+        if (mw_ipc_default_path(default_sock, sizeof default_sock) != MW_OK) {
+            fprintf(stderr, "%sctl: socket path too long\n",
+                    MW_PRODUCT_SLUG);
+            return 1;
+        }
+        sock = default_sock;
+    }
+    if (!export_events(sock, path)) {
+        fprintf(stderr,
+                "%sctl: cannot export event log to %s (is the daemon"
+                " running?)\n", MW_PRODUCT_SLUG, path);
+        return 1;
+    }
+    printf("event log exported to %s\n", path);
+    return 0;
+}
+
 static int disarm_cmd(int argc, char **argv)
 {
     mw_fw_backend *fw = NULL;
@@ -390,31 +437,50 @@ int main(int argc, char **argv)
     if (argc >= 2 && strcmp(argv[1], "dns-restore") == 0)
         return dns_restore_cmd(argc - 2, argv + 2);
 
-    for (i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--socket") == 0) {
-            if (i + 1 >= argc) {
+    {
+        const char *extra = NULL;
+        int extra_count = 0;
+
+        for (i = 1; i < argc; i++) {
+            if (strcmp(argv[i], "--socket") == 0) {
+                if (i + 1 >= argc) {
+                    usage();
+                    return 2;
+                }
+                sock_opt = argv[++i];
+            } else if (strcmp(argv[i], "-h") == 0 ||
+                       strcmp(argv[i], "--help") == 0) {
                 usage();
-                return 2;
+                return 0;
+            } else if (!cmd) {
+                cmd = argv[i];
+            } else {
+                extra = argv[i];
+                extra_count++;
             }
-            sock_opt = argv[++i];
-        } else if (strcmp(argv[i], "-h") == 0 ||
-                   strcmp(argv[i], "--help") == 0) {
-            usage();
-            return 0;
-        } else if (!cmd) {
-            cmd = argv[i];
-        } else {
+        }
+        if (!cmd) {
             usage();
             return 2;
         }
-    }
-    if (!cmd) {
-        usage();
-        return 2;
-    }
-    if (strcmp(cmd, "status") != 0) {
-        fprintf(stderr, "%sctl: unknown command '%s'\n", MW_PRODUCT_SLUG, cmd);
-        return 2;
+        if (strcmp(cmd, "events-export") == 0) {
+            char *sub_argv[1] = { (char *)extra };
+
+            if (extra_count > 1) {
+                usage();
+                return 2;
+            }
+            return events_export_cmd(extra_count, sub_argv, sock_opt);
+        }
+        if (strcmp(cmd, "status") != 0) {
+            fprintf(stderr, "%sctl: unknown command '%s'\n",
+                    MW_PRODUCT_SLUG, cmd);
+            return 2;
+        }
+        if (extra_count) {
+            usage();
+            return 2;
+        }
     }
 
     if (sock_opt) {

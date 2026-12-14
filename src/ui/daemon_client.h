@@ -8,6 +8,12 @@
 
 int read_status(const char *socket_path, mw_json_obj *status);
 int read_events(const char *socket_path, char *events, size_t capacity);
+/* Exports the daemon's whole event log (not just the visible tail) to
+ * out_path: pages through "events-export" replies and writes each chunk,
+ * atomically (temp + rename, mode 0600). Returns 1 on success, 0 on any
+ * failure (the partial temp file is removed; nothing is left half-written
+ * and there is never a silent truncation). */
+int export_events(const char *socket_path, const char *out_path);
 int send_control(const char *socket_path, const char *request,
                   uint64_t expected_id);
 int read_settings(const char *socket_path, settings_state *settings, int load_form);
