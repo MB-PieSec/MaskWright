@@ -4528,3 +4528,5 @@ Yes: the Rules screen (`MW_PAGE_RULES`). It shows loading skeleton, unavailable 
 
 **Proposed next task**
 M6.4: Apply rules to firewall/resolver. (Not started; waiting for your confirmation of M6.3.)
+
+Confirmed by owner: 2026-12-15
