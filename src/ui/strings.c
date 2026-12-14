@@ -73,7 +73,7 @@ const ui_strings text = {
     "Could not read or change kill-switch settings.",
     "Profiles",
     "What you want to look like per set of sites: an expected IP and region, a timezone and a locale. Stored now, enforced once the timezone and browser tasks land.",
-    "No profiles yet. Add one to get started.",
+    "No profiles yet",
     "Add profile",
     "Delete",
     "Apply",
@@ -86,9 +86,9 @@ const ui_strings text = {
     "Timezone",
     "IANA timezone id",
     "Locale",
-    "Follow the current IP",
-    "Keep the system timezone",
-    "Custom timezone",
+    "Follow IP",
+    "System",
+    "Custom",
     "DNS settings",
     "Run the local resolver that DNS leak rules and the block ruleset expect, and optionally point the system at it. The takeover needs root and a listener on port 53.",
     "Could not read or change DNS settings.",
@@ -169,5 +169,7 @@ const ui_strings text = {
     "Amber",
     "Orange",
     "Coral",
-    "Rose"
+    "Rose",
+    "(unnamed profile)",
+    "Follow IP uses the current IP's region, System leaves the timezone as it is, Custom uses the IANA id you enter."
 };

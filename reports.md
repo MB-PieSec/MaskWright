@@ -4079,3 +4079,121 @@ treatment (dirty gating, hints, one primary action). Do not start until you
 confirm R7b2.
 
 Confirmed by owner: 2026-12-14
+
+## Task R8: Profiles restyle — awaiting your confirmation (2026-12-14 21:45 +0330)
+
+**What I did**
+The Profiles page now follows the design: each profile is a card whose title is
+the profile name (with a "(unnamed profile)" fallback if you clear it), the
+Name / Expected IP / Country / Locale fields sit in a two-column grid, the
+timezone mode is a segmented Follow IP / System / Custom control with a one-line
+hint, and the IANA field appears only for Custom. Add is an outline-friendly
+button in the header (or the action on the empty state "No profiles yet"), each
+card has its own outline Delete, and the single primary Apply sits bottom-right,
+disabled until something changes, with the "Unsaved changes" badge next to the
+page title; a successful save shows a toast and validation errors stay as the
+existing inline alert. Each card's widget ids now come from a stable per-row id
+kept beside the data (never the list index), so deleting a card cannot hand its
+input state to the next one; the ids are never reused within a session either.
+The page keeps its previous behaviour otherwise: local validation through
+`mw_profiles_format`, the daemon stays the store, an unreachable daemon shows
+the error alert instead of the list.
+
+**Files changed**
+- `src/ui/page_profiles.c` — rebuilt the page: header row with title, unsaved
+  badge, Add; empty state with an Add action; restyled cards (title, Delete,
+  two-column grid, timezone segmented control, hint, conditional IANA field);
+  dirty tracking on every edit/add/delete; one gated Apply with toast on
+  success and the existing inline error on failure; `profiles_add` /
+  `profiles_remove` maintain `row_id` and mark dirty.
+- `src/ui/state.h` — `row_id[MW_PROFILE_MAX]`, `next_id` and `dirty` on
+  `profiles_state`.
+- `src/ui/daemon_client.c` — `read_profiles()` assigns fresh row ids for the
+  loaded set, advances `next_id` and clears `dirty` (the load replaces the
+  form).
+- `src/ui/ui.h` / `src/ui/strings.c` — two new strings appended (`profiles_unnamed`,
+  `profile_tz_hint`), tz segmented labels shortened to "Follow IP / System /
+  Custom", empty-state title shortened to "No profiles yet". Now 169 fields /
+  169 values.
+- `tests/test_profiles_ui.c` — still covers Add/Delete; now also checks the
+  dirty mark, the stable row ids after deleting card 0 (survivor keeps its id),
+  and the Apply gating (clean saves nothing, dirty reports the missing daemon
+  inline and stays marked).
+- `src/ui/demo.c`, `scripts/ui_shots.sh` — demo profiles get row ids; new
+  `profiles-unsaved` state (badge + enabled Apply); shot list now 20 states.
+- `docs/screenshots/*.png` — all re-shot, including the restyled
+  `profiles.png`, `profiles-empty.png` and new `profiles-unsaved.png`.
+- `docs/PROGRESS.md` — R8 line updated.
+
+**How I verified it**
+- `cmake --build build --clean-first -j` / `-j` -> **0 warnings, 0 errors**;
+  `ctest --test-dir build` -> **100% tests passed out of 33**; `test_profiles_ui`
+  and `test_settings_ui` pass.
+- `DISPLAY=:0 ./scripts/ui_shots.sh` -> 20 states. I looked at `profiles.png`
+  (two cards, title + Delete, two-column grid, segmented timezone, IANA only
+  on the Custom card, Add top-right), `profiles-empty.png` (icon, "No profiles
+  yet", Add action, no stray Apply) and `profiles-unsaved.png` (badge by title,
+  Apply enabled).
+- Live against a real daemon: started the daemon (mock firewall) with a
+  two-profile `--profiles` file and the UI in a private mount namespace, the
+  window opened on Profiles through a temporary two-line diagnostic in `main.c`
+  (removed afterwards, `grep` confirms no diagnostic left). It showed both
+  profiles with their saved values and the Custom card's IANA field; a first
+  attempt with a malformed test file was correctly rejected by the daemon and
+  the page showed the empty state, which also confirmed the unreachable/invalid
+  data path does not crash.
+- The unit test drives the real drawing code with synthetic clicks for Add,
+  Delete (stable ids) and Apply gating; a live Apply click is not possible
+  headlessly.
+
+**How YOU can verify it**
+1. `cmake --build build -j && ctest --test-dir build --output-on-failure`
+2. Open `docs/screenshots/profiles.png`, `profiles-empty.png`,
+   `profiles-unsaved.png`.
+3. Live (daemon + UI as before), open Profiles: edit Country — the "Unsaved
+   changes" tag appears and Apply enables; press Apply and see the toast.
+   Add a profile, type a name, delete the first card: the second card keeps its
+   own typed values (no text jumps between cards). Delete every card and press
+   Apply to save the empty list (Apply stays until you do).
+
+**UI delivered**
+The Profiles page restyle: card title, two-column grid, timezone segmented
+control with hint, outline Add/Delete, bottom-right dirty-gated Apply with toast
+and inline errors, empty state, stable per-profile ids.
+
+**Not tested / known gaps**
+- Widget-id stability is asserted on `row_id` and the surviving card's presence
+  in the test; it is not a synthetic "type into card, delete other card, read
+  back" keystroke test. CUI has no per-widget state read-back in the test
+  renderer for that, so the live click-through step 3 is the manual proof.
+- The hint says System "leaves the timezone as it is"; that describes the
+  intended meaning, enforcement is still later tasks.
+- Selecting a segmented option marks the form dirty even if you click the mode
+  it is already in? CUI's segmented returns true only on change (same pattern
+  as DNS/Appearance), so no.
+- Deleting the last profile leaves the Apply button visible with the empty
+  state above it (needed to save the deletion); the screenshot is of the clean
+  empty state, not that transient case.
+- Min-size (900x600) and software-renderer checks remain R9 items.
+- `DESIGN.md` and `AGENTS(1).md` remain untracked; not added.
+
+**Risks or decisions I made**
+- Kept the stable ids in UI state (`row_id` / `next_id`) rather than adding a
+  column to the profiles file or daemon profile struct: the file format is a
+  confirmed contract (M6.1a) and user-editable, and ids only matter to the UI.
+  Ids reset to 0..n-1 on load from the daemon; they are never reused while the
+  page holds the same form.
+- Shortened the timezone mode labels to fit the segmented control and because
+  the hint now explains each mode.
+- Removed the old top-left Save/Add row in favour of header Add + bottom-right
+  Apply per the design. The old "actions at top so a long list does not push
+  them out of view" reason no longer applies: the page scrolls with the shell,
+  like Settings.
+
+**Proposed next task**
+R9: Polish pass — loading, empty and error states on every page, contrast check
+in both themes, focus order, minimum-size check, reduced-motion check, software
+renderer check, and update DESIGN.md's "as built" notes. Do not start until you
+confirm R8.
+
+Confirmed by owner: 2026-12-14

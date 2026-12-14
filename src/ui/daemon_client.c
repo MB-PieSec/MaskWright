@@ -490,7 +490,17 @@ int read_profiles(const char *socket_path, profiles_state *profiles)
     value = mw_json_str(&parsed, "profiles");
     if (!value)
         return 0;
-    return mw_profiles_parse(&profiles->set, value, strlen(value)) == MW_OK;
+    if (mw_profiles_parse(&profiles->set, value, strlen(value)) != MW_OK)
+        return 0;
+    {
+        size_t i;
+
+        for (i = 0; i < profiles->set.count; i++)
+            profiles->row_id[i] = (unsigned)i;
+        profiles->next_id = (unsigned)profiles->set.count;
+        profiles->dirty = 0;
+    }
+    return 1;
 }
 
 /* Sends the whole set. Returns -1 when a field is invalid locally, 0 when the

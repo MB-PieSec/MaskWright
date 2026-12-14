@@ -105,11 +105,15 @@ static void fill_settings(dashboard_state *d)
 static void fill_profiles(dashboard_state *d, int count)
 {
     mw_profile *p;
+    unsigned i;
 
     d->profiles.ok = 1;
     d->profiles.loaded = 1;
     /* Set before the early return: the caller already filled two cards. */
     d->profiles.set.count = (size_t)count;
+    d->profiles.next_id = (unsigned)count;
+    for (i = 0; i < (unsigned)count; i++)
+        d->profiles.row_id[i] = i;
     if (count < 1)
         return;
     p = &d->profiles.set.items[0];
@@ -216,6 +220,11 @@ int demo_apply(dashboard_state *d, const char *name)
     if (strcmp(name, "profiles-empty") == 0) {
         d->tab = 3;
         fill_profiles(d, 0);
+        return 1;
+    }
+    if (strcmp(name, "profiles-unsaved") == 0) {
+        d->tab = 3;
+        d->profiles.dirty = 1;
         return 1;
     }
     return 0;

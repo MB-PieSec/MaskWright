@@ -176,6 +176,8 @@ typedef struct ui_strings {
     const char *appearance_accent_orange;
     const char *appearance_accent_coral;
     const char *appearance_accent_rose;
+    const char *profiles_unnamed;
+    const char *profile_tz_hint;
 } ui_strings;
 
 extern const ui_strings text;

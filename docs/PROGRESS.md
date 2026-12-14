@@ -100,7 +100,7 @@ Design authority is `DESIGN.md`. Same confirmation protocol as everything else: 
 | R7a   | Settings structure: tabs, Kill switch and DNS tabs, unsaved-changes feedback, toasts and inline errors (behavior unchanged)                      | confirmed   |
 | R7b1  | Appearance end to end: daemon stores theme (light/dark/system), accent and reduce motion over IPC; UI applies them and adds the Appearance tab        | confirmed   |
 | R7b2  | Settings, Network tab restyle: hints, one dirty-gated Apply for IP checks and geo, toast/inline feedback, read-only interface cards                  | confirmed   |
-| R8    | Profiles restyle (including the stable per-profile id fix)                                                                                        | pending     |
+| R8    | Profiles restyle: name as card title, two-column field grid, timezone segmented control, stable per-profile widget ids, dirty-gated Apply, empty state | confirmed   |
 | R9    | Polish pass: loading/empty/error states, contrast in both themes, focus order, minimum size, reduced motion, software renderer; "as built" notes  | pending     |
 
 New UI pages from later feature tasks (M5.10, M5.11, M6.3, M7, M8.4, M9.4, M11.2) are built after R1–R4 so they land in the new module structure and shell. The owner decides that ordering.

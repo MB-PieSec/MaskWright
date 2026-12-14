@@ -79,8 +79,13 @@ typedef struct appearance_settings_state {
 
 typedef struct profiles_state {
     mw_profile_set set;
+    /* Stable widget ids, one per row: never the list index, so deleting a
+     * card does not hand its widget state to the next one. */
+    unsigned row_id[MW_PROFILE_MAX];
+    unsigned next_id;
     int ok;
     int loaded; /* the form was filled from this daemon instance */
+    int dirty;  /* edited since the last load or successful save */
     cui_tone notice_tone;
     const char *notice;
 } profiles_state;

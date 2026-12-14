@@ -59,11 +59,32 @@ int main(void)
     CHECK(d.profiles.set.count == 2);
     CHECK(d.profiles.set.count == 2 && strcmp(d.profiles.set.items[1].name, "profile2") == 0);
 
-    (void)snprintf(del, sizeof del, "%s###p0", text.profiles_remove);
+    /* Adding marks the form dirty and gives each card its own stable id. */
+    CHECK(d.profiles.dirty == 1);
+    CHECK(d.profiles.row_id[0] == 0 && d.profiles.row_id[1] == 1);
+
+    (void)snprintf(del, sizeof del, "%s###profile-0", text.profiles_remove);
     frames(ui, &d, 3);
     click(ui, &d, del, 0);
     CHECK(d.profiles.set.count == 1);
     CHECK(d.profiles.set.count == 1 && strcmp(d.profiles.set.items[0].name, "profile2") == 0);
+    /* The surviving card keeps its own id; the deleted one is not reused. */
+    CHECK(d.profiles.row_id[0] == 1);
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "p1_name")).w > 0);
+
+    /* One gated Apply: clean saves nothing, dirty reports the missing daemon
+     * inline and keeps the edit marked for retry. */
+    d.profiles.notice = NULL;
+    d.profiles.dirty = 0;
+    frames(ui, &d, 3);
+    click(ui, &d, text.profiles_save, 0);
+    CHECK(d.profiles.notice == NULL);
+    d.profiles.dirty = 1;
+    frames(ui, &d, 2);
+    click(ui, &d, text.profiles_save, 0);
+    CHECK(d.profiles.notice == text.profiles_unavailable);
+    CHECK(d.profiles.notice_tone == CUI_TONE_DANGER);
+    CHECK(d.profiles.dirty == 1);
 
     cui_destroy(ui);
     cui_sw_destroy(sw);

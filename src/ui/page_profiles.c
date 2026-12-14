@@ -2,6 +2,7 @@
 #include <string.h>
 
 #include "daemon_client.h"
+#include "palette.h"
 #include "ui.h"
 
 static void profiles_add(profiles_state *profiles)
@@ -26,7 +27,9 @@ static void profiles_add(profiles_state *profiles)
         n++;
     }
     p->tz_mode = MW_TZ_FOLLOW_IP;
+    profiles->row_id[profiles->set.count] = profiles->next_id++;
     profiles->set.count++;
+    profiles->dirty = 1;
 }
 
 static void profiles_remove(profiles_state *profiles, size_t index)
@@ -35,9 +38,12 @@ static void profiles_remove(profiles_state *profiles, size_t index)
 
     if (index >= profiles->set.count)
         return;
-    for (i = index; i + 1 < profiles->set.count; i++)
+    for (i = index; i + 1 < profiles->set.count; i++) {
         profiles->set.items[i] = profiles->set.items[i + 1];
+        profiles->row_id[i] = profiles->row_id[i + 1];
+    }
     profiles->set.count--;
+    profiles->dirty = 1;
 }
 
 void draw_profiles(cui_ctx *ui, const char *socket_path,
@@ -49,92 +55,133 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
     size_t delete_at = SIZE_MAX; /* SIZE_MAX means "none" */
     size_t i;
 
-    /* The shell already scrolls the content area; a second scroll box here
-     * clipped the page at 480px and cut the last card in half. */
     cui_column(ui, .pad = 24, .gap = 12, .width = CUI_FILL) {
-        cui_heading(ui, text.profiles, 2);
+        cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_3,
+                .align = CUI_ALIGN_CENTER) {
+            cui_heading(ui, text.profiles, 2);
+            if (profiles->dirty)
+                cui_badge(ui, text.unsaved, .tone = CUI_TONE_WARNING);
+            cui_spacer(ui);
+            if (profiles->ok && profiles->set.count > 0) {
+                bool can_add = profiles->set.count < MW_PROFILE_MAX;
+
+                if (cui_button(ui, text.profiles_add,
+                               .variant = CUI_BUTTON_SECONDARY,
+                               .disabled = !can_add))
+                    profiles_add(profiles);
+            }
+        }
         cui_secondary(ui, text.profiles_description);
 
         if (!profiles->ok) {
             cui_alert(ui, text.profiles_unavailable,
                       .tone = CUI_TONE_DANGER);
         } else {
-            /* The actions sit at the top: a long list pushes a trailing
-             * button out of the scroll view. */
-            bool can_add = profiles->set.count < MW_PROFILE_MAX;
-
-            cui_row(ui, .gap = 8, .width = CUI_FILL) {
-                if (cui_button(ui, text.profiles_save,
-                               .variant = CUI_BUTTON_PRIMARY)) {
-                    int rc = write_profiles(socket_path, &profiles->set);
-
-                    profiles->notice = rc == 1 ? text.profiles_saved :
-                                       rc < 0 ? text.profiles_invalid :
-                                                text.profiles_unavailable;
-                    profiles->notice_tone = rc == 1 ? CUI_TONE_INFO :
-                                                      CUI_TONE_DANGER;
-                    if (rc == 1)
-                        (void)read_profiles(socket_path, profiles);
-                }
-                if (can_add &&
-                    cui_button(ui, text.profiles_add,
-                               .variant = CUI_BUTTON_SECONDARY))
-                    profiles_add(profiles);
-            }
-            if (profiles->notice)
-                cui_alert(ui, profiles->notice,
-                          .tone = profiles->notice_tone);
-
-            if (profiles->set.count == 0)
-                cui_secondary(ui, text.profiles_empty);
+            if (profiles->set.count == 0 &&
+                cui_empty_state(ui, text.profiles_empty,
+                                .icon = CUI_ICON_USERS,
+                                .action = text.profiles_add))
+                profiles_add(profiles);
 
             for (i = 0; i < profiles->set.count; i++) {
                 mw_profile *p = &profiles->set.items[i];
-                char card[16];
-                char id[32];
+                unsigned rid = profiles->row_id[i];
+                char card[24];
+                char id[48];
                 int mode = (int)p->tz_mode;
 
-                (void)snprintf(card, sizeof card, "p%u", (unsigned)i);
-                cui_card(ui, .id = card, .pad = 12, .gap = 8,
-                         .width = CUI_FILL) {
-                    (void)snprintf(id, sizeof id, "p%u_name", (unsigned)i);
-                    cui_input(ui, id, p->name, sizeof p->name,
-                              .label = text.profile_name);
-                    (void)snprintf(id, sizeof id, "p%u_ip", (unsigned)i);
-                    cui_input(ui, id, p->expect_ip, sizeof p->expect_ip,
-                              .label = text.profile_expect_ip,
-                              .placeholder = "203.0.113.7");
-                    (void)snprintf(id, sizeof id, "p%u_cc", (unsigned)i);
-                    cui_input(ui, id, p->country, sizeof p->country,
-                              .label = text.profile_country,
-                              .placeholder = "DE");
-                    (void)snprintf(id, sizeof id, "p%u_mode", (unsigned)i);
-                    if (cui_select(ui, id, tz_items, 3, &mode,
-                                   .label = text.profile_tz_mode))
-                        p->tz_mode = (mw_tz_mode)mode;
-                    if (p->tz_mode == MW_TZ_CUSTOM) {
-                        (void)snprintf(id, sizeof id, "p%u_tz",
-                                       (unsigned)i);
-                        cui_input(ui, id, p->tz, sizeof p->tz,
-                                  .label = text.profile_tz,
-                                  .placeholder = "Europe/Berlin");
+                (void)snprintf(card, sizeof card, "profile-%u", rid);
+                cui_card(ui, .id = card, .pad = MW_UI_SPACE_4,
+                         .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+                    cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_3,
+                            .align = CUI_ALIGN_CENTER) {
+                        cui_heading(ui, p->name[0] ? p->name
+                                                   : text.profiles_unnamed,
+                                    3);
+                        cui_spacer(ui);
+                        (void)snprintf(id, sizeof id, "%s###profile-%u",
+                                       text.profiles_remove, rid);
+                        if (cui_button(ui, id,
+                                       .variant = CUI_BUTTON_OUTLINE))
+                            delete_at = i;
                     }
-                    (void)snprintf(id, sizeof id, "p%u_locale",
-                                   (unsigned)i);
-                    cui_input(ui, id, p->locale, sizeof p->locale,
-                              .label = text.profile_locale,
-                              .placeholder = "en_US.UTF-8");
-                    (void)snprintf(id, sizeof id, "%s###p%u",
-                                   text.profiles_remove, (unsigned)i);
-                    if (cui_button(ui, id,
-                                   .variant = CUI_BUTTON_SECONDARY))
-                        delete_at = i;
+                    cui_box(ui, .dir = CUI_GRID, .columns = 2,
+                            .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+                        (void)snprintf(id, sizeof id, "p%u_name", rid);
+                        if (cui_input(ui, id, p->name, sizeof p->name,
+                                      .label = text.profile_name) &
+                            CUI_CHANGED)
+                            profiles->dirty = 1;
+                        (void)snprintf(id, sizeof id, "p%u_ip", rid);
+                        if (cui_input(ui, id, p->expect_ip,
+                                      sizeof p->expect_ip,
+                                      .label = text.profile_expect_ip,
+                                      .placeholder = "203.0.113.7") &
+                            CUI_CHANGED)
+                            profiles->dirty = 1;
+                        (void)snprintf(id, sizeof id, "p%u_cc", rid);
+                        if (cui_input(ui, id, p->country,
+                                      sizeof p->country,
+                                      .label = text.profile_country,
+                                      .placeholder = "DE") & CUI_CHANGED)
+                            profiles->dirty = 1;
+                        (void)snprintf(id, sizeof id, "p%u_locale", rid);
+                        if (cui_input(ui, id, p->locale, sizeof p->locale,
+                                      .label = text.profile_locale,
+                                      .placeholder = "en_US.UTF-8") &
+                            CUI_CHANGED)
+                            profiles->dirty = 1;
+                    }
+                    cui_label(ui, text.profile_tz_mode);
+                    (void)snprintf(id, sizeof id, "p%u_mode", rid);
+                    if (cui_segmented(ui, id, tz_items, 3, &mode,
+                                      .full_width = true)) {
+                        p->tz_mode = (mw_tz_mode)mode;
+                        profiles->dirty = 1;
+                    }
+                    cui_secondary(ui, text.profile_tz_hint);
+                    if (p->tz_mode == MW_TZ_CUSTOM) {
+                        (void)snprintf(id, sizeof id, "p%u_tz", rid);
+                        if (cui_input(ui, id, p->tz, sizeof p->tz,
+                                      .label = text.profile_tz,
+                                      .placeholder = "Europe/Berlin") &
+                            CUI_CHANGED)
+                            profiles->dirty = 1;
+                    }
+                }
+            }
+
+            if (profiles->notice)
+                cui_alert(ui, profiles->notice,
+                          .tone = profiles->notice_tone);
+            /* No Apply on an empty page, but keep it after deleting the last
+             * profile: that change still needs saving. */
+            if (profiles->set.count > 0 || profiles->dirty) {
+                cui_row(ui, .justify = CUI_JUSTIFY_END) {
+                    if (cui_button(ui, text.profiles_save,
+                                   .variant = CUI_BUTTON_PRIMARY,
+                                   .disabled = !profiles->dirty)) {
+                        int rc = write_profiles(socket_path, &profiles->set);
+
+                        if (rc == 1) {
+                            cui_toast(ui, text.profiles_saved,
+                                      .tone = CUI_TONE_SUCCESS);
+                            profiles->dirty = 0;
+                            profiles->notice = NULL;
+                            (void)read_profiles(socket_path, profiles);
+                        } else {
+                            profiles->notice =
+                                rc < 0 ? text.profiles_invalid
+                                       : text.profiles_unavailable;
+                            profiles->notice_tone = CUI_TONE_DANGER;
+                        }
+                    }
                 }
             }
         }
     }
 
-    /* Outside the CUI blocks: removing mid-frame would shift the widget ids. */
+    /* Outside the CUI blocks: removing mid-frame shifts the widget ids. */
     if (delete_at != SIZE_MAX)
         profiles_remove(profiles, delete_at);
 }

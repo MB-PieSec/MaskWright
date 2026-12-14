@@ -44,6 +44,7 @@ states=(
     settings-unreachable
     profiles
     profiles-empty
+    profiles-unsaved
 )
 
 for state in "${states[@]}"; do
