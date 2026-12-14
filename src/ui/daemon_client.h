@@ -40,5 +40,7 @@ int write_appearance_settings(const char *socket_path,
                               const appearance_settings_state *s);
 int read_profiles(const char *socket_path, profiles_state *profiles);
 int write_profiles(const char *socket_path, const mw_profile_set *set);
+int read_rules(const char *socket_path, rules_state *rules);
+int write_rules(const char *socket_path, const mw_rule_set *set);
 
 #endif /* MW_UI_DAEMON_CLIENT_H */

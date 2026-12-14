@@ -21,6 +21,7 @@
 #include <mw/netmon.h>
 #include <mw/nft_rules.h>
 #include <mw/profile.h>
+#include <mw/rules.h>
 #include <mw/resolvconf.h>
 #include <mw/resolved.h>
 #include <mw/nm.h>
@@ -130,6 +131,8 @@ struct daemon {
     mw_nm nm;
     mw_profile_set profiles;
     const char *profiles_path;
+    mw_rule_set rules;
+    const char *rules_path;
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -155,6 +158,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: %s-daemon [--socket PATH] [--log PATH] [--profiles PATH] "
+            "[--rules PATH] "
             "[--endpoint URL]... [--interval SECONDS] [--geo-url URL] "
             "[--geo-db PATH]\n"
             "       %s-daemon --kill-switch --expect-ip IP "
@@ -187,13 +191,15 @@ static void usage(void)
             "traffic until the observed IP matches --expect-ip.\n"
             "  --profiles is the profile file (default /var/lib/%s/profiles"
             ".conf);\n  the UI writes it over IPC.\n"
+            "  --rules is the rule file (default /var/lib/%s/rules.conf);\n"
+            "  the UI writes it over IPC.\n"
             "  --config is the settings file (default /var/lib/%s/settings"
             ".conf); it is loaded at startup and rewritten on every settings"
             " save.\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_ENDPOINT_MAX, MW_POLL_MIN_S, MW_POLL_MAX_S,
             MW_CHECK_INTERVAL_MS / 1000, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
-            MW_PRODUCT_SLUG);
+            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
 }
 
 static int64_t mono_ms(void)
@@ -917,6 +923,81 @@ static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(conn, id);
 }
 
+static int profile_exists(const mw_profile_set *set, const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < set->count; i++) {
+        if (strcmp(set->items[i].name, name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+/* Same shape as the profile reply: the rule text with only its newlines
+ * escaped, because the format forbids JSON metacharacters in fields. */
+static void reply_rules(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    char text[MW_RULE_TEXT_MAX];
+    char escaped[MW_RULE_TEXT_MAX * 2];
+    char buf[MW_RULE_TEXT_MAX * 2 + 64];
+    size_t used = 0;
+    int n;
+
+    if (mw_rules_format(&d->rules, text, sizeof text, &used) != MW_OK) {
+        reply_error(d, conn, id, "cannot format rules");
+        return;
+    }
+    json_escape(escaped, sizeof escaped, text, used);
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"count\":%zu,\"rules\":\"%s\"}",
+                 (unsigned long long)id, d->rules.count, escaped);
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "rules reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+/* Replaces the whole set like profiles do. A rule that names a profile must
+ * name one that exists, or the UI would store a rule nothing can resolve. */
+static void handle_rules(struct daemon *d, mw_ipc_conn *conn,
+                         const mw_json_obj *req, uint64_t id)
+{
+    const char *text = mw_json_str(req, "rules");
+    mw_rule_set set;
+    size_t i;
+    mw_err rc;
+
+    if (!text) {
+        reply_error(d, conn, id, "missing rules");
+        return;
+    }
+    rc = mw_rules_parse(&set, text, strlen(text));
+    if (rc != MW_OK) {
+        reply_error(d, conn, id, "bad rule list");
+        return;
+    }
+    for (i = 0; i < set.count; i++) {
+        if (set.items[i].action == MW_RULE_REQUIRE_PROFILE &&
+            !profile_exists(&d->profiles, set.items[i].target)) {
+            reply_error(d, conn, id, "rule names an unknown profile");
+            return;
+        }
+    }
+    rc = mw_rules_save(d->rules_path, &set);
+    if (rc != MW_OK) {
+        log_line(d, MW_LOG_ERROR, "cannot save rules to %s: %s",
+                 d->rules_path, mw_strerror(rc));
+        reply_error(d, conn, id, "cannot save rules");
+        return;
+    }
+    d->rules = set;
+    log_line(d, MW_LOG_INFO, "rules changed over ipc: %zu rule(s)",
+             set.count);
+    reply_ok(conn, id);
+}
+
 /* Returns 1 when the connection must stay open (a subscriber). */
 static void reply_dns_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id);
 static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -998,6 +1079,14 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "set-profiles") == 0) {
         handle_profiles(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "rules") == 0) {
+        reply_rules(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "set-rules") == 0) {
+        handle_rules(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "dns-settings") == 0) {
@@ -1924,10 +2013,12 @@ int main(int argc, char **argv)
     char default_socket[128];
     char default_log[128];
     char default_profiles[128];
+    char default_rules[128];
     char default_config[128];
     const char *socket_path = NULL;
     const char *log_path = NULL;
     const char *profiles_path = NULL;
+    const char *rules_path = NULL;
     const char *config_path = NULL;
     int flags_interval = 0;
     sigset_t stop_set;
@@ -1949,6 +2040,8 @@ int main(int argc, char **argv)
             log_path = argv[++i];
         } else if (strcmp(argv[i], "--profiles") == 0 && i + 1 < argc) {
             profiles_path = argv[++i];
+        } else if (strcmp(argv[i], "--rules") == 0 && i + 1 < argc) {
+            rules_path = argv[++i];
         } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
             config_path = argv[++i];
         } else if (strcmp(argv[i], "--endpoint") == 0 && i + 1 < argc) {
@@ -2263,6 +2356,27 @@ int main(int argc, char **argv)
         log_line(&d, MW_LOG_ERROR,
                  "cannot load profiles from %s: %s; starting with none",
                  profiles_path, mw_strerror(rc));
+    }
+
+    if (!rules_path) {
+        if (snprintf(default_rules, sizeof default_rules,
+                     "/var/lib/%s/rules.conf", MW_PRODUCT_SLUG) < 0) {
+            fprintf(stderr, "%s-daemon: rule path too long\n",
+                    MW_PRODUCT_SLUG);
+            mw_eventlog_close(d.events);
+            return EXIT_FAILURE;
+        }
+        rules_path = default_rules;
+    }
+    d.rules_path = rules_path;
+    /* Same policy as profiles: a broken rule file is logged, not fatal, so
+     * the kill switch can still start. */
+    rc = mw_rules_load(rules_path, &d.rules);
+    if (rc != MW_OK) {
+        d.rules.count = 0;
+        log_line(&d, MW_LOG_ERROR,
+                 "cannot load rules from %s: %s; starting with none",
+                 rules_path, mw_strerror(rc));
     }
 
     sigemptyset(&stop_set);

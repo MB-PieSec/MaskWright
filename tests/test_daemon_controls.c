@@ -32,6 +32,7 @@ static void wait_ms(long ms)
 static pid_t start_daemon_with_config(const char *socket_path,
                                       const char *log_path,
                                       const char *profiles_path,
+                                      const char *rules_path,
                                       const char *config_path)
 {
     pid_t pid = fork();
@@ -40,12 +41,14 @@ static pid_t start_daemon_with_config(const char *socket_path,
         return pid;
     if (config_path)
         execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
-              log_path, "--profiles", profiles_path, "--config", config_path,
+              log_path, "--profiles", profiles_path, "--rules", rules_path,
+              "--config", config_path,
               "--kill-switch", "--expect-ip", "198.51.100.7",
               "--auto-resume", "30", "--fw-backend", "mock", (char *)NULL);
     else
         execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
-              log_path, "--profiles", profiles_path, "--kill-switch",
+              log_path, "--profiles", profiles_path, "--rules", rules_path,
+              "--kill-switch",
               "--expect-ip", "198.51.100.7", "--auto-resume", "30",
               "--fw-backend", "mock", (char *)NULL);
     _exit(127);
@@ -125,6 +128,12 @@ static int profiles(const char *socket_path, mw_json_obj *reply)
                      reply);
 }
 
+static int rules(const char *socket_path, mw_json_obj *reply)
+{
+    return send_json(socket_path, "{\"id\":12,\"cmd\":\"rules\"}", 12,
+                     reply);
+}
+
 /* Reads a whole small file; returns its length or -1. */
 static long read_file(const char *path, char *buf, size_t cap)
 {
@@ -143,6 +152,7 @@ int main(void)
 {
     char dir[] = MW_TEST_TMP_DIR "/daemon-controls-XXXXXX";
     char socket_path[256], log_path[256], profiles_path[256];
+    char rules_path[256];
     char config_path[256];
     char saved[1024];
     mw_json_obj reply;
@@ -161,6 +171,9 @@ int main(void)
         return 1;
     n = snprintf(profiles_path, sizeof profiles_path, "%s/profiles.conf", dir);
     if (n < 0 || (size_t)n >= sizeof profiles_path)
+        return 1;
+    n = snprintf(rules_path, sizeof rules_path, "%s/rules.conf", dir);
+    if (n < 0 || (size_t)n >= sizeof rules_path)
         return 1;
     n = snprintf(config_path, sizeof config_path, "%s/settings.conf", dir);
     if (n < 0 || (size_t)n >= sizeof config_path)
@@ -183,7 +196,7 @@ int main(void)
 
     /* The settings file starts absent, so the daemon keeps its defaults. */
     pid = start_daemon_with_config(socket_path, log_path, profiles_path,
-                                   config_path);
+                                   rules_path, config_path);
     MW_CHECK(pid > 0);
     if (pid <= 0)
         return 1;
@@ -333,6 +346,52 @@ int main(void)
                            "\"profiles\":\"broken\\n\"}",
                            5, &reply) == -1);
         MW_CHECK(profiles(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+    }
+
+    {
+        uint64_t value;
+        const char *stored;
+        long len;
+
+        MW_CHECK(rules(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 0);
+        MW_CHECK_STR(mw_json_str(&reply, "rules"), "");
+
+        /* A rule that names a profile needs that profile to exist (home was
+         * created by the block above). */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":12,\"cmd\":\"set-rules\",\"rules\":"
+                           "\"site|example.com|profile|missing\\n\"}",
+                           12, &reply) == -1);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":12,\"cmd\":\"set-rules\",\"rules\":"
+                           "\"site|example.com|profile|home\\n"
+                           "cgroup|user.slice/app.scope|block|\\n\"}",
+                           12, &reply) == 1);
+        MW_CHECK(rules(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+        stored = mw_json_str(&reply, "rules");
+        MW_CHECK(stored != NULL);
+        if (stored)
+            MW_CHECK_STR(stored,
+                         "site|example.com|profile|home\n"
+                         "cgroup|user.slice/app.scope|block|\n");
+
+        /* The set is written to the file the daemon was given. */
+        len = read_file(rules_path, saved, sizeof saved);
+        MW_CHECK(len > 0);
+        if (len > 0)
+            MW_CHECK(strstr(saved, "cgroup|user.slice/app.scope|block|") !=
+                     NULL);
+
+        /* A rejected list changes nothing. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":12,\"cmd\":\"set-rules\","
+                           "\"rules\":\"broken\\n\"}",
+                           12, &reply) == -1);
+        MW_CHECK(rules(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
     }
 
@@ -648,7 +707,7 @@ int main(void)
         MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
 
         pid = start_daemon_with_config(socket_path, log_path, profiles_path,
-                                       config_path);
+                                       rules_path, config_path);
         MW_CHECK(pid > 0);
         if (pid <= 0)
             return 1;

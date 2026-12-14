@@ -661,3 +661,61 @@ int write_profiles(const char *socket_path, const mw_profile_set *set)
         return 0;
     return send_control(socket_path, request, 5);
 }
+
+int read_rules(const char *socket_path, rules_state *rules)
+{
+    static const char request[] = "{\"id\":12,\"cmd\":\"rules\"}";
+    mw_json_obj parsed;
+    const char *value;
+    size_t i;
+
+    if (!rules)
+        return 0;
+    if (call_daemon(socket_path, request, 12, &parsed) != 1)
+        return 0;
+    value = mw_json_str(&parsed, "rules");
+    if (!value)
+        return 0;
+    if (mw_rules_parse(&rules->set, value, strlen(value)) != MW_OK)
+        return 0;
+    /* row ids only need to be stable within one visit; the daemon order is
+     * the rule order, so index ids are enough and keep reorder simple. */
+    for (i = 0; i < rules->set.count; i++)
+        rules->row_id[i] = (unsigned)i;
+    rules->next_id = (unsigned)rules->set.count;
+    rules->dirty = 0;
+    return 1;
+}
+
+/* Sends the whole set. Returns -1 when a field is invalid locally, 0 when the
+ * daemon could not be reached or refused the set, and 1 when it accepted. */
+int write_rules(const char *socket_path, const mw_rule_set *set)
+{
+    char blob[MW_RULE_TEXT_MAX];
+    char escaped[MW_RULE_TEXT_MAX * 2];
+    char request[MW_RULE_TEXT_MAX * 2 + 64];
+    size_t used = 0;
+    size_t i, j = 0;
+    int n;
+
+    if (mw_rules_format(set, blob, sizeof blob, &used) != MW_OK)
+        return -1;
+    /* Fields cannot contain JSON metacharacters (the format rejects them), so
+     * only the line breaks of the text itself need escaping. */
+    for (i = 0; i < used; i++) {
+        if (blob[i] == '\n') {
+            escaped[j++] = '\\';
+            escaped[j++] = 'n';
+        } else {
+            escaped[j++] = blob[i];
+        }
+    }
+    escaped[j] = '\0';
+
+    n = snprintf(request, sizeof request,
+                 "{\"id\":12,\"cmd\":\"set-rules\",\"rules\":\"%s\"}",
+                 escaped);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    return send_control(socket_path, request, 12);
+}

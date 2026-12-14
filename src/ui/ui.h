@@ -178,6 +178,34 @@ typedef struct ui_strings {
     const char *appearance_accent_rose;
     const char *profiles_unnamed;
     const char *profile_tz_hint;
+    const char *rules;
+    const char *rules_description;
+    const char *rules_empty;
+    const char *rules_add;
+    const char *rules_remove;
+    const char *rules_move_up;
+    const char *rules_move_down;
+    const char *rules_save;
+    const char *rules_saved;
+    const char *rules_invalid;
+    const char *rules_unavailable;
+    const char *rule_title_format;
+    const char *rule_match;
+    const char *rule_match_site;
+    const char *rule_match_domain;
+    const char *rule_match_app;
+    const char *rule_match_cgroup;
+    const char *rule_action;
+    const char *rule_action_profile;
+    const char *rule_action_ip;
+    const char *rule_action_block;
+    const char *rule_action_direct;
+    const char *rule_pattern;
+    const char *rule_pattern_hint;
+    const char *rule_target;
+    const char *rule_target_profile_hint;
+    const char *rule_target_ip_hint;
+    const char *rules_enforced_hint;
     const char *loading;
     const char *status_checking;
     const char *no_events_description;
@@ -211,6 +239,8 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
                    dashboard_state *dashboard);
 void draw_profiles(cui_ctx *ui, const char *socket_path,
                    dashboard_state *dashboard);
+void draw_rules(cui_ctx *ui, const char *socket_path,
+                dashboard_state *dashboard);
 
 /* Fills d with a fixed state from MW_UI_DEMO_STATE (demo.c). 1 when the name
  * was known. Only the screenshot harness sets that variable. */

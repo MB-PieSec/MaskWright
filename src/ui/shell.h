@@ -22,7 +22,8 @@ enum {
     MW_PAGE_EVENT_LOG = 1,
     MW_PAGE_SETTINGS = 2,
     MW_PAGE_PROFILES = 3,
-    MW_PAGE_COUNT = 4
+    MW_PAGE_RULES = 4,
+    MW_PAGE_COUNT = 5
 };
 
 /* Fills out with the pages in navigation order; returns how many. */

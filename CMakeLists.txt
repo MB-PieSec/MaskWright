@@ -110,6 +110,7 @@ add_executable(${MW_PRODUCT_SLUG}
     src/ui/page_eventlog.c
     src/ui/page_settings.c
     src/ui/page_profiles.c
+    src/ui/page_rules.c
     src/ui/demo.c
     src/ui/palette.c
     src/ui/shell.c)

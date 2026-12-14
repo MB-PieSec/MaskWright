@@ -115,6 +115,7 @@ int main(void)
             fetch_wait = 1;
             dashboard.settings_checked = 0;
             dashboard.profiles.checked = 0;
+            dashboard.rules.checked = 0;
         }
 
         if (fetch_wait > 0) {
@@ -179,6 +180,15 @@ int main(void)
                 } else if (dashboard.tab != 3) {
                     dashboard.profiles.loaded = 0;
                     dashboard.profiles.checked = 0;
+                }
+                if (dashboard.tab == 4 && !dashboard.rules.loaded) {
+                    dashboard.rules.ok =
+                        read_rules(socket_path, &dashboard.rules);
+                    dashboard.rules.loaded = dashboard.rules.ok;
+                    dashboard.rules.checked = 1;
+                } else if (dashboard.tab != 4) {
+                    dashboard.rules.loaded = 0;
+                    dashboard.rules.checked = 0;
                 }
             }
             dashboard.refresh_now = 0;

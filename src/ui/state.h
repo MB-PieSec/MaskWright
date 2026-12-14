@@ -9,6 +9,7 @@
 #include <mw/json.h>
 #include <mw/nft_rules.h>
 #include <mw/profile.h>
+#include <mw/rules.h>
 
 typedef struct settings_state {
     char endpoints[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
@@ -91,6 +92,20 @@ typedef struct profiles_state {
     const char *notice;
 } profiles_state;
 
+typedef struct rules_state {
+    mw_rule_set set;
+    /* Stable widget ids, one per row: never the list index, so deleting or
+     * reordering a card does not hand its widget state to another one. */
+    unsigned row_id[MW_RULE_MAX];
+    unsigned next_id;
+    int ok;
+    int loaded;  /* the form was filled from this daemon instance */
+    int checked; /* a read was attempted since the page was opened */
+    int dirty;   /* edited since the last load or successful save */
+    cui_tone notice_tone;
+    const char *notice;
+} rules_state;
+
 typedef struct dashboard_state {
     mw_json_obj status;
     char events[MW_JSON_STR_MAX];
@@ -102,6 +117,7 @@ typedef struct dashboard_state {
     geo_settings_state geo;
     appearance_settings_state appearance;
     profiles_state profiles;
+    rules_state rules;
     int connected;
     int events_ok;
     int unsafe_ok;

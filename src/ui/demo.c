@@ -134,6 +134,34 @@ static void fill_profiles(dashboard_state *d, int count)
     (void)snprintf(p->locale, sizeof p->locale, "%s", "en-US");
 }
 
+static void fill_rules(dashboard_state *d, int count)
+{
+    mw_rule *r;
+    unsigned i;
+
+    d->rules.ok = 1;
+    d->rules.loaded = 1;
+    d->rules.set.count = (size_t)count;
+    d->rules.next_id = (unsigned)count;
+    for (i = 0; i < (unsigned)count; i++)
+        d->rules.row_id[i] = i;
+    if (count < 1)
+        return;
+    r = &d->rules.set.items[0];
+    r->match = MW_RULE_SITE;
+    (void)snprintf(r->pattern, sizeof r->pattern, "%s", "bank.example");
+    r->action = MW_RULE_REQUIRE_PROFILE;
+    (void)snprintf(r->target, sizeof r->target, "%s", "netherlands");
+
+    if (count < 2)
+        return;
+    r = &d->rules.set.items[1];
+    r->match = MW_RULE_CGROUP;
+    (void)snprintf(r->pattern, sizeof r->pattern, "%s",
+                   "user.slice/app-firefox.scope");
+    r->action = MW_RULE_BLOCK;
+}
+
 /* Fills d from scratch for the named state; 1 when the name was known. */
 int demo_apply(dashboard_state *d, const char *name)
 {
@@ -146,6 +174,8 @@ int demo_apply(dashboard_state *d, const char *name)
     d->profiles.checked = 1;
     fill_settings(d);
     fill_profiles(d, 2);
+    d->rules.checked = 1;
+    fill_rules(d, 2);
     (void)snprintf(d->events, sizeof d->events, "%s", events_text);
     fill_status_protected();
     (void)parse_status(d, status_protected);
@@ -271,6 +301,25 @@ int demo_apply(dashboard_state *d, const char *name)
     if (strcmp(name, "profiles-unsaved") == 0) {
         d->tab = 3;
         d->profiles.dirty = 1;
+        return 1;
+    }
+    if (strcmp(name, "rules") == 0) {
+        d->tab = 4;
+        return 1;
+    }
+    if (strcmp(name, "rules-loading") == 0) {
+        d->tab = 4;
+        d->rules.checked = 0;
+        return 1;
+    }
+    if (strcmp(name, "rules-empty") == 0) {
+        d->tab = 4;
+        fill_rules(d, 0);
+        return 1;
+    }
+    if (strcmp(name, "rules-unsaved") == 0) {
+        d->tab = 4;
+        d->rules.dirty = 1;
         return 1;
     }
     return 0;

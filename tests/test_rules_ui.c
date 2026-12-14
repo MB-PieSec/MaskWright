@@ -1,0 +1,126 @@
+/* Drives the Rules screen's real drawing code with synthetic mouse input:
+ * Add appends a card, Move up/down reorder the list (order is the rule's
+ * meaning) and Delete removes the card that was clicked. */
+#define main ui_main_unused
+#include "../src/ui/strings.c"
+#include "../src/ui/daemon_client.c"
+#include "../src/ui/page_rules.c"
+#undef main
+
+#include <cui/cui_render.h>
+#include <stdio.h>
+#include <string.h>
+
+static int failed;
+
+#define CHECK(cond) do { \
+    if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failed++; } \
+} while (0)
+
+static void frames(cui_ctx *ui, dashboard_state *d, int n)
+{
+    int i;
+
+    for (i = 0; i < n; i++) {
+        cui_begin_frame(ui, 1.0f / 60.0f);
+        draw_rules(ui, "/tmp/no-such-socket", d);
+        cui_end_frame(ui);
+    }
+}
+
+static void click(cui_ctx *ui, dashboard_state *d, const char *id, float dy)
+{
+    cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
+
+    cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2 + dy);
+    frames(ui, d, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    frames(ui, d, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    frames(ui, d, 3);
+}
+
+int main(void)
+{
+    cui_sw_renderer *sw = cui_sw_create();
+    cui_ctx *ui = cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(sw) });
+    dashboard_state d;
+    char up[64];
+    char down[64];
+    char del[64];
+
+    memset(&d, 0, sizeof d);
+    d.rules.ok = 1; /* pretend the daemon answered with an empty set */
+    cui_set_viewport(ui, 480, 2400, 1);
+    cui_set_reduced_motion(ui, true);
+    frames(ui, &d, 3); /* first fetch: the loading card, no crash */
+    d.rules.checked = 1;
+    frames(ui, &d, 3);
+
+    click(ui, &d, text.rules_add, 0);
+    CHECK(d.rules.set.count == 1);
+    click(ui, &d, text.rules_add, 0);
+    CHECK(d.rules.set.count == 2);
+    CHECK(d.rules.dirty == 1);
+    CHECK(d.rules.row_id[0] == 0 && d.rules.row_id[1] == 1);
+
+    /* Give the two rules a distinguishable order. */
+    (void)snprintf(d.rules.set.items[0].pattern,
+                   sizeof d.rules.set.items[0].pattern, "%s", "a.example");
+    (void)snprintf(d.rules.set.items[1].pattern,
+                   sizeof d.rules.set.items[1].pattern, "%s", "b.example");
+    frames(ui, &d, 3);
+
+    /* Move up on the first card is disabled: nothing changes. */
+    (void)snprintf(up, sizeof up, "%s###up-%u", text.rules_move_up,
+                   d.rules.row_id[0]);
+    click(ui, &d, up, 0);
+    CHECK(strcmp(d.rules.set.items[0].pattern, "a.example") == 0);
+
+    /* Move down on the first card swaps it with the second, ids included. */
+    (void)snprintf(down, sizeof down, "%s###down-%u", text.rules_move_down,
+                   d.rules.row_id[0]);
+    click(ui, &d, down, 0);
+    CHECK(strcmp(d.rules.set.items[0].pattern, "b.example") == 0);
+    CHECK(strcmp(d.rules.set.items[1].pattern, "a.example") == 0);
+    CHECK(d.rules.row_id[0] == 1 && d.rules.row_id[1] == 0);
+
+    /* Move up on the second card puts it back. */
+    (void)snprintf(up, sizeof up, "%s###up-%u", text.rules_move_up,
+                   d.rules.row_id[1]);
+    click(ui, &d, up, 0);
+    CHECK(strcmp(d.rules.set.items[0].pattern, "a.example") == 0);
+    CHECK(strcmp(d.rules.set.items[1].pattern, "b.example") == 0);
+
+    /* Delete removes the clicked card, not the last one. */
+    (void)snprintf(del, sizeof del, "%s###rule-%u", text.rules_remove,
+                   d.rules.row_id[1]);
+    frames(ui, &d, 3);
+    click(ui, &d, del, 0);
+    CHECK(d.rules.set.count == 1);
+    CHECK(strcmp(d.rules.set.items[0].pattern, "a.example") == 0);
+    CHECK(d.rules.row_id[0] == 0);
+
+    /* One gated Apply: clean saves nothing, dirty reports the missing daemon
+     * inline and keeps the edit marked for retry. */
+    d.rules.notice = NULL;
+    d.rules.dirty = 0;
+    frames(ui, &d, 3);
+    click(ui, &d, text.rules_save, 0);
+    CHECK(d.rules.notice == NULL);
+    d.rules.dirty = 1;
+    frames(ui, &d, 2);
+    click(ui, &d, text.rules_save, 0);
+    CHECK(d.rules.notice == text.rules_unavailable);
+    CHECK(d.rules.notice_tone == CUI_TONE_DANGER);
+    CHECK(d.rules.dirty == 1);
+
+    cui_destroy(ui);
+    cui_sw_destroy(sw);
+    if (failed) {
+        printf("rules UI: %d check(s) failed\n", failed);
+        return 1;
+    }
+    printf("rules UI: all checks passed\n");
+    return 0;
+}

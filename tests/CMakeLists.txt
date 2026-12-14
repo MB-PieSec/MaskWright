@@ -120,11 +120,17 @@ add_test(NAME profile COMMAND test_profile)
 
 add_executable(test_rules test_rules.c)
 target_link_libraries(test_rules PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_rules PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME rules COMMAND test_rules)
 
 add_executable(test_profiles_ui test_profiles_ui.c)
 target_link_libraries(test_profiles_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME profiles_ui COMMAND test_profiles_ui)
+
+add_executable(test_rules_ui test_rules_ui.c)
+target_link_libraries(test_rules_ui PRIVATE mw_common mw_hardening cui::cui)
+add_test(NAME rules_ui COMMAND test_rules_ui)
 
 add_executable(test_dashboard_ui test_dashboard_ui.c
     ${CMAKE_SOURCE_DIR}/src/ui/palette.c)

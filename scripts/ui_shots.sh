@@ -98,6 +98,10 @@ states=(
     profiles-empty
     profiles-loading
     profiles-unsaved
+    rules
+    rules-empty
+    rules-loading
+    rules-unsaved
 )
 
 sizes=("1280x800" "900x600")

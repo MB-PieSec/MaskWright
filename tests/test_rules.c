@@ -3,6 +3,10 @@
 #include "mw_test.h"
 #include <mw/rules.h>
 #include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define TEST_FILE MW_TEST_TMP_DIR "/rules_test.conf"
 
 static const char good_text[] =
     "# rules\n"
@@ -156,6 +160,24 @@ int main(void)
                             sizeof("cgroup|a|block|\n") - 1) == MW_OK);
     MW_CHECK(mw_rules_compile_nft(&set, small, sizeof small, &used) ==
              MW_ERR_RANGE);
+
+    /* Missing file: an empty set, not an error. */
+    unlink(TEST_FILE);
+    MW_CHECK(mw_rules_load(TEST_FILE, &set) == MW_OK);
+    MW_CHECK(set.count == 0);
+
+    /* Save, mode, and round-trip through the file. */
+    MW_CHECK(mw_rules_parse(&set, good_text, sizeof good_text - 1) == MW_OK);
+    MW_CHECK(mw_rules_save(TEST_FILE, &set) == MW_OK);
+    {
+        struct stat st;
+
+        MW_CHECK(stat(TEST_FILE, &st) == 0);
+        MW_CHECK((st.st_mode & 0777) == 0600);
+    }
+    MW_CHECK(mw_rules_load(TEST_FILE, &guard) == MW_OK);
+    MW_CHECK(guard.count == 5);
+    MW_CHECK_STR(guard.items[1].pattern, "*.bank.example");
 
     return mw_test_failures != 0;
 }

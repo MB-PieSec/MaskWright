@@ -2,8 +2,13 @@
 
 #include <mw/ipcheck.h>
 #include <mw/rules.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define MW_RULE_FIELDS   4
 #define MW_RULE_LINE_MAX 256
@@ -322,6 +327,85 @@ mw_err mw_rules_format(const mw_rule_set *set, char *out, size_t cap,
     out[off] = '\0'; /* off < cap: every append checked the room */
     if (used)
         *used = off;
+    return MW_OK;
+}
+
+mw_err mw_rules_load(const char *path, mw_rule_set *out)
+{
+    char text[MW_RULE_TEXT_MAX + 1];
+    size_t len = 0;
+    int fd;
+
+    if (!path || !out)
+        return MW_ERR_INVALID;
+    out->count = 0;
+
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return errno == ENOENT ? MW_OK : MW_ERR_IO;
+    while (len < sizeof text) {
+        ssize_t n = read(fd, text + len, sizeof text - len);
+
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            (void)close(fd);
+            return MW_ERR_IO;
+        }
+        if (n == 0)
+            break;
+        len += (size_t)n;
+    }
+    (void)close(fd);
+    if (len > MW_RULE_TEXT_MAX)
+        return MW_ERR_RANGE;
+    return mw_rules_parse(out, text, len);
+}
+
+mw_err mw_rules_save(const char *path, const mw_rule_set *set)
+{
+    char text[MW_RULE_TEXT_MAX];
+    char tmp[PATH_MAX];
+    size_t len = 0;
+    size_t off = 0;
+    int fd;
+    int n;
+    mw_err rc;
+
+    if (!path || !set)
+        return MW_ERR_INVALID;
+    rc = mw_rules_format(set, text, sizeof text, &len);
+    if (rc != MW_OK)
+        return rc;
+
+    n = snprintf(tmp, sizeof tmp, "%s.tmp.%ld", path, (long)getpid());
+    if (n < 0 || (size_t)n >= sizeof tmp)
+        return MW_ERR_RANGE;
+    (void)unlink(tmp);
+
+    /* Same directory as the target, so rename() stays atomic; O_EXCL stops a
+     * pre-existing temp file (or symlink) from being followed. */
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0)
+        return MW_ERR_IO;
+    while (off < len) {
+        ssize_t w = write(fd, text + off, len - off);
+
+        if (w < 0 && errno == EINTR)
+            continue;
+        if (w <= 0)
+            break;
+        off += (size_t)w;
+    }
+    if (off != len || fchmod(fd, 0600) != 0 || fsync(fd) != 0 ||
+        close(fd) != 0) {
+        (void)unlink(tmp);
+        return MW_ERR_IO;
+    }
+    if (rename(tmp, path) != 0) {
+        (void)unlink(tmp);
+        return MW_ERR_IO;
+    }
     return MW_OK;
 }
 
