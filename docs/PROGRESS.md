@@ -49,7 +49,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | H3    | UI: button to fill the shipped IP-check endpoints (owner-requested extra)                                                                       | confirmed |
 | M6.1a | Profile data model + file storage + IPC (split from M6.1)                                                                                       | confirmed |
 | M6.1b | Profiles UI screen                                                                                                                              | confirmed |
-| M6.2  | Rule model + compiler + golden tests                                                                                                            | pending   |
+| M6.2  | Rule model + compiler + golden tests                                                                                                            | confirmed |
 | M6.3  | Rules UI                                                                                                                                        | pending   |
 | M6.4  | Apply rules to firewall/resolver                                                                                                                | pending   |
 | M7.1  | Encrypted history file (libsodium) + unlock flow                                                                                                | pending   |

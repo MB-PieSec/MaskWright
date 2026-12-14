@@ -1,0 +1,161 @@
+#define _POSIX_C_SOURCE 200809L
+
+#include "mw_test.h"
+#include <mw/rules.h>
+#include <stdio.h>
+
+static const char good_text[] =
+    "# rules\n"
+    "\n"
+    "site|Example.COM|profile|home\n"
+    "domain|*.bank.example|ip|de\r\n"
+    "cgroup|maskwright.slice/mw-home.scope|block|\n"
+    "app|firefox|direct|\n"
+    "site|example.net|ip|2001:0db8::1\n";
+
+/* Mixed rules for the compiler: site/app and profile actions are skipped. */
+static const char compile_text[] =
+    "site|example.com|profile|home\n"
+    "cgroup|maskwright.slice/mw-home.scope|block|\n"
+    "app|firefox|block|\n"
+    "cgroup|maskwright.slice/mw-work.scope|direct|\n"
+    "cgroup|maskwright.slice/mw-shop.scope|profile|home\n"
+    "cgroup|user.slice/user-1000.slice/mw-x.scope|block|\n";
+
+/* A rejected text must leave the set untouched, so the test keeps one
+ * populated set around and checks that a bad line changes nothing. */
+static int rejects(const char *text, mw_rule_set *set)
+{
+    char before[MW_RULE_TEXT_MAX];
+    char after[MW_RULE_TEXT_MAX];
+    size_t b = 0;
+    size_t a = 0;
+
+    if (mw_rules_format(set, before, sizeof before, &b) != MW_OK)
+        return 0;
+    if (mw_rules_parse(set, text, strlen(text)) == MW_OK)
+        return 0;
+    if (mw_rules_format(set, after, sizeof after, &a) != MW_OK)
+        return 0;
+    return b == a && memcmp(before, after, b) == 0;
+}
+
+int main(void)
+{
+    mw_rule_set set;
+    mw_rule_set guard;
+    char text[MW_RULE_TEXT_MAX];
+    char small[16];
+    size_t used = 0;
+    int i;
+
+    /* Good input: comments, a blank line, a CRLF line, mixed matches. Fields
+     * are canonicalized (hostname lower case, country upper case, IP). */
+    MW_CHECK(mw_rules_parse(&set, good_text, sizeof good_text - 1) == MW_OK);
+    MW_CHECK(set.count == 5);
+    MW_CHECK(mw_rules_format(&set, text, sizeof text, &used) == MW_OK);
+    MW_CHECK_STR(text,
+                 "site|example.com|profile|home\n"
+                 "domain|*.bank.example|ip|DE\n"
+                 "cgroup|maskwright.slice/mw-home.scope|block|\n"
+                 "app|firefox|direct|\n"
+                 "site|example.net|ip|2001:db8::1\n");
+    MW_CHECK(used == strlen(text));
+
+    /* Format -> parse round-trips, and order is preserved. */
+    MW_CHECK(mw_rules_parse(&guard, text, used) == MW_OK);
+    MW_CHECK(guard.count == set.count);
+    MW_CHECK_STR(guard.items[2].pattern, "maskwright.slice/mw-home.scope");
+    MW_CHECK(guard.items[3].action == MW_RULE_DIRECT);
+
+    /* Invalid text is refused and changes nothing. */
+#define CHECK_BAD(t)                                                        \
+    do {                                                                    \
+        if (!rejects(t, &guard)) {                                          \
+            fprintf(stderr, "%s:%d: accepted \"%s\"\n", __FILE__, __LINE__, \
+                    t);                                                     \
+            mw_test_failures++;                                             \
+        }                                                                   \
+    } while (0)
+
+    CHECK_BAD("site|example.com|allow|\n");   /* no such action */
+    CHECK_BAD("host|example.com|block|\n");    /* no such match */
+    CHECK_BAD("site|example.com|block\n");     /* 3 fields */
+    CHECK_BAD("site|example.com|block||\n");   /* 5 fields */
+    CHECK_BAD("site||block|\n");               /* empty pattern */
+    CHECK_BAD("site|*.example.com|block|\n");  /* wildcard needs domain */
+    CHECK_BAD("domain|*example.com|block|\n"); /* wildcard is "*." */
+    CHECK_BAD("domain|example..com|block|\n");
+    CHECK_BAD("domain|example.com.|block|\n");
+    CHECK_BAD("domain|-example.com|block|\n");
+    CHECK_BAD("domain|exa mple.com|block|\n");
+    CHECK_BAD("site|example.com|block|x\n");   /* block has no target */
+    CHECK_BAD("site|example.com|profile|\n");  /* profile needs a name */
+    CHECK_BAD("site|example.com|ip|999.0.113.7\n");
+    CHECK_BAD("site|example.com|ip|deu\n");
+    CHECK_BAD("cgroup|/maskwright.slice|block|\n");
+    CHECK_BAD("cgroup|maskwright.slice/|block|\n");
+    CHECK_BAD("cgroup|a//b|block|\n");
+    CHECK_BAD("cgroup|a/../b|block|\n");
+    CHECK_BAD("cgroup|a b|block|\n");
+    CHECK_BAD("site|exa\"mple.com|block|\n");
+#undef CHECK_BAD
+
+    /* A rejected line leaves the five stored rules alone. */
+    MW_CHECK(guard.count == 5);
+    MW_CHECK_STR(guard.items[0].pattern, "example.com");
+
+    /* Too many rules. */
+    {
+        char many[MW_RULE_TEXT_MAX];
+        size_t off = 0;
+
+        for (i = 0; i <= MW_RULE_MAX; i++) {
+            int n = snprintf(many + off, sizeof many - off,
+                             "site|h%d.example|block|\n", i);
+
+            MW_CHECK(n > 0 && (size_t)n < sizeof many - off);
+            off += (size_t)n;
+        }
+        MW_CHECK(mw_rules_parse(&set, many, off) == MW_ERR_RANGE);
+    }
+
+    /* A buffer that cannot hold the formatted set is refused. */
+    MW_CHECK(mw_rules_parse(&set, good_text, sizeof good_text - 1) == MW_OK);
+    MW_CHECK(mw_rules_format(&set, small, sizeof small, &used) ==
+             MW_ERR_RANGE);
+
+    /* Empty input is an empty set, and formats to empty text. */
+    MW_CHECK(mw_rules_parse(&set, "", 0) == MW_OK);
+    MW_CHECK(set.count == 0);
+    MW_CHECK(mw_rules_format(&set, text, sizeof text, &used) == MW_OK);
+    MW_CHECK(used == 0 && text[0] == '\0');
+
+    /* Golden compile: only cgroup block/direct rules reach nftables, in
+     * order, with the level counted from the path's components. */
+    MW_CHECK(mw_rules_parse(&set, compile_text, sizeof compile_text - 1) ==
+             MW_OK);
+    MW_CHECK(mw_rules_compile_nft(&set, text, sizeof text, &used) == MW_OK);
+    MW_CHECK_STR(text,
+                 "        socket cgroupv2 level 2"
+                 " \"maskwright.slice/mw-home.scope\" drop\n"
+                 "        socket cgroupv2 level 2"
+                 " \"maskwright.slice/mw-work.scope\" accept\n"
+                 "        socket cgroupv2 level 3"
+                 " \"user.slice/user-1000.slice/mw-x.scope\" drop\n");
+    MW_CHECK(used == strlen(text));
+
+    /* Nothing enforceable is a valid, empty result. */
+    MW_CHECK(mw_rules_parse(&set, "site|example.com|block|\n",
+                            sizeof("site|example.com|block|\n") - 1) == MW_OK);
+    MW_CHECK(mw_rules_compile_nft(&set, text, sizeof text, &used) == MW_OK);
+    MW_CHECK(used == 0 && text[0] == '\0');
+
+    /* A small output buffer is refused instead of truncated. */
+    MW_CHECK(mw_rules_parse(&set, "cgroup|a|block|\n",
+                            sizeof("cgroup|a|block|\n") - 1) == MW_OK);
+    MW_CHECK(mw_rules_compile_nft(&set, small, sizeof small, &used) ==
+             MW_ERR_RANGE);
+
+    return mw_test_failures != 0;
+}

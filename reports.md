@@ -4430,3 +4430,49 @@ Yes: the "Unsafe moments" tab on the event-log page (DESIGN §6.3, segmented con
 **Proposed next task**
 M6.1: Profile data model + storage + UI. (Not started; waiting for your confirmation of M5.11.)
 Confirmed by owner: 2026-12-15
+
+---
+
+## Task M6.2: Rule model + compiler + golden tests — awaiting your confirmation (2026-12-15 01:51 +0330)
+
+**What I did**
+Added the ordered rule model from F7 as a plain-text format (`match|pattern|action|target`, one rule per line, `#` comments) with strict parsing and canonical formatting, so a rule list can be imported and exported as text. Rules match `site`, `domain` (hostname with an optional leading `*.`), `app` or `cgroup`, and carry an action `profile`, `ip`, `block` or `direct` with a target. The nftables compiler renders only what the firewall can actually enforce, in rule order: cgroup matches with `block` (`drop`) or `direct` (`accept`), as `socket cgroupv2 level N "path" verdict` statements indented for the product table's output chain. Site/domain rules (resolver/extension), app rules (the launcher maps them to cgroups) and the profile/ip actions are skipped by the firewall compiler instead of being faked. Golden tests pin the exact nft text and cover parsing, normalization, rejection and limits.
+
+**Files changed**
+- `include/mw/rules.h` — rule model, limits, text-format contract, parse/format/compile API.
+- `src/core/rules.c` — strict line parser (all-or-nothing), canonicalization (hostname lower case, country upper case, IP canonical), cgroup path validation and level counting, bounded nft renderer.
+- `tests/test_rules.c` — golden nft text, format round-trip, 20 rejected inputs that leave the previous set untouched, rule-count and buffer limits.
+- `CMakeLists.txt` / `tests/CMakeLists.txt` — `src/core/rules.c` in `mw_common`, new `rules` test.
+- `docs/PROGRESS.md` — M6.2 status.
+
+**How I verified it**
+- `cmake --build build -j`: clean, no warnings.
+- `ctest --test-dir build -R "^rules$" --output-on-failure`: passed.
+- Full `ctest --test-dir build --output-on-failure`: 100% of 34 tests passed, `integration_killswitch` skipped by design.
+- Real nft syntax check inside a private namespace: `unshare -rmn nft -c -f` accepted `socket cgroupv2 level 1 "user.slice" drop` (exit 0). The golden paths themselves are rejected at check time only because those cgroups do not exist yet ("cgroupv2 path fails: No such file or directory"), which is expected: the path must exist when the launcher creates it.
+
+**How YOU can verify it**
+- `cmake --build build -j && ctest --test-dir build -R "^rules$" --output-on-failure`
+- Read `tests/test_rules.c`: the expected nft text is the golden block in `main`.
+- Optional nft check: `unshare -rmn nft -c -f /tmp/opencode/rules_real.nft` (a file with a chain and one cgroup line for an existing path such as `user.slice`, level 1).
+
+**UI delivered**
+None: this task is the model and compiler, not a user-facing feature. The Rules UI is the exact later task **M6.3** (Rules UI), which will also add storage, IPC and the daemon wiring the UI needs.
+
+**Not tested / known gaps**
+- No resolver-policy compiler yet: site/domain rules are parsed and stored but nothing enforces them until M6.4 (apply) / M7.3 (resolver halt) / M10 (extension).
+- App rules are not compiled: the Linux firewall matches cgroups, so the launcher (M9) must map an app to its cgroup first.
+- No file storage or IPC in this task; both land with M6.3 so the rules survive a restart.
+- The nft text is syntax-checked but not applied to a live chain by this task (M6.4 owns apply).
+
+**Risks or decisions I made**
+- Format: `match|pattern|action|target` with the same no-escaping field rules as profiles; wildcards only for `domain`; block/direct must have an empty target.
+- `direct` compiles to `accept`; in the kill-switch output chain that deliberately punches a hole for that cgroup, which is what split tunneling means. M6.4 must place the statements consciously.
+- `profile`/`ip` app rules are skipped by the firewall compiler rather than approximated; the UI must say what is enforceable per match type.
+- Rule order is preserved and no rules are deduplicated: the first match wins.
+- Profile existence is not checked by the parser (the rule module has no profile set); the daemon will check it when saving.
+
+**Proposed next task**
+M6.3: Rules UI. (Not started; waiting for your confirmation of M6.2.)
+
+Confirmed by owner: 2026-12-15
