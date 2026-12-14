@@ -4429,3 +4429,4 @@ Yes: the "Unsafe moments" tab on the event-log page (DESIGN §6.3, segmented con
 
 **Proposed next task**
 M6.1: Profile data model + storage + UI. (Not started; waiting for your confirmation of M5.11.)
+Confirmed by owner: 2026-12-15
