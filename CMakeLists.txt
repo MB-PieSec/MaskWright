@@ -101,7 +101,14 @@ FetchContent_Declare(cui
 FetchContent_MakeAvailable(cui)
 set_target_properties(cui PROPERTIES C_EXTENSIONS ON)
 
-add_executable(${MW_PRODUCT_SLUG} src/ui/main.c)
+add_executable(${MW_PRODUCT_SLUG}
+    src/ui/main.c
+    src/ui/strings.c
+    src/ui/daemon_client.c
+    src/ui/page_dashboard.c
+    src/ui/page_eventlog.c
+    src/ui/page_settings.c
+    src/ui/page_profiles.c)
 cui_app_target(${MW_PRODUCT_SLUG})
 target_link_libraries(${MW_PRODUCT_SLUG} PRIVATE mw_common mw_hardening cui::cui)
 

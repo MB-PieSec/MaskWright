@@ -2910,3 +2910,95 @@ UI for this task. The config file path itself is a daemon flag (like
 M5.10: UI — export the event log.
 
 Confirmed by owner: 2026-12-14
+
+## Task R1: UI refactor into modules — awaiting your confirmation (2026-12-14 15:36 +0330)
+
+**What I did**
+Moved the whole 1532-line `src/ui/main.c` into modules without changing a single
+string, IPC call, validation rule or drawing call. `main.c` is now only the app
+shell (window, tab bar, the one-second refresh, dispatch). The daemon calls live in
+one client module, the strings table in its own file, and each page drew from its
+own module exactly as before. The two UI tests used to `#include main.c`; they now
+include the modules they actually exercise, so the same assertions still run.
+
+**Files changed**
+- `src/ui/main.c` — 1532 → 96 lines: shell only (`cui_app` setup, refresh, four `draw_*` calls).
+- `src/ui/ui.h` (new) — `ui_strings` type, `MW_UI_*` limits, page prototypes.
+- `src/ui/strings.c` (new) — the single `text` table, moved verbatim.
+- `src/ui/state.h` (new) — the six page state structs, moved verbatim (no field changed).
+- `src/ui/daemon_client.h` / `.c` (new) — `call_daemon`, `read_status`, `read_events`,
+  `send_control` and the read/write helpers for settings, kill switch, DNS, geo, profiles.
+- `src/ui/page_dashboard.c`, `page_eventlog.c`, `page_settings.c`, `page_profiles.c` (new) —
+  `draw_dashboard`, `draw_event_log`, `draw_settings`, `profiles_add`/`profiles_remove`/`draw_profiles`.
+- `CMakeLists.txt` — the UI target lists the new sources.
+- `tests/test_profiles_ui.c`, `tests/test_killswitch_ui.c` — include the page/client
+  modules instead of `main.c`; test bodies unchanged.
+- `docs/PROGRESS.md` — new "UI redesign" section (R1–R9) added.
+
+**How I verified it**
+- `cmake --build build -j` → builds, **0 warnings, 0 errors** (`-Wall -Wextra -Wpedantic -Werror`).
+- `ctest --test-dir build` → **100% tests passed out of 28** (the one integration test is
+  skipped by design without `MW_ALLOW_INTEGRATION=1`).
+- Appearance: built one throwaway shot binary from the old sources and one from the new
+  sources (identical build flags, a `/tmp`-only patch to pick the tab and socket by env),
+  pointed both at the same scratch daemon, captured all four pages at
+  `CUI_SCREENSHOT_FRAMES=60`, and compared with PIL `ImageChops.difference`:
+  **page 0/1/2/3 → 0 differing pixels** (480×560 each).
+- Content: sorted every non-blank line of the old `main.c` and of all new files and
+  diffed them. The only differences are the removed `static` keywords, the new include
+  lines/header guards/declarations and the four module comments. No code line, string,
+  comment body or constant was changed.
+- Caveat, stated for honesty: my very first before/after pair differed on pages 1 and 2
+  by a few hundred pixels, confined to the first focusable control (Refresh button, the
+  interval stepper). Re-shooting both binaries back to back gave 0 differences, so it was
+  the window's focus ring at capture time, not the refactor.
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j`
+   (see the libssl note under gaps).
+2. `ctest --test-dir build --output-on-failure` → 28/28.
+3. `./build/maskwright-daemon --socket /tmp/ui.sock --log /tmp/ui.log --profiles /tmp/ui.profiles --config /tmp/ui.settings`
+   then run `./build/maskwright` (it uses `/run/<slug>/daemon.sock`, so for this scratch
+   daemon use the shot procedure below instead).
+4. Screenshots, all four pages, old vs new, exactly as I did:
+   `git stash` → copy `src/ui/main.c` to `/tmp`, add `getenv("MW_SHOT_TAB")` /
+   `MW_SHOT_SOCKET` overrides, build, capture with
+   `CUI_SCREENSHOT=/tmp/before0.png CUI_SCREENSHOT_FRAMES=60`, unstash, repeat with the
+   new sources, compare the four pairs.
+
+**UI delivered**
+n/a, refactor only. Nothing user-visible changed, so no new screen or control is due.
+
+**Not tested / known gaps**
+- The pause/resume/panic dialogs and the scrolled lower half of Settings are not in the
+  screenshots: the capture is non-interactive and cannot click or scroll. Their code was
+  moved verbatim and the two UI tests that drive drawing with synthetic clicks pass, but
+  I did not visually confirm those states.
+- No new test was added; R1 is a move. The screenshot/demo-state harness that makes these
+  states capturable is R2 (DESIGN.md §10).
+- This machine currently has no `libssl-dev` headers (`/usr/include/openssl` is missing), so
+  I reconfigured the local `build/` cache to use headers extracted into
+  `/tmp/opencode/deps` and left the project files untouched. On a machine with
+  `libssl-dev` installed nothing about the build changed.
+- The before/after PNGs live in `/tmp/opencode/r1/{before,after}/` and are not committed.
+  The repo gets a real screenshot harness and `docs/screenshots/` in R2.
+
+**Risks or decisions I made**
+- Header split: `ui.h` (strings + limits + page prototypes), `state.h` (state structs),
+  `daemon_client.h`. This is what you approved in chat; one extra header appeared because
+  the page prototypes needed a home and putting them in `ui.h` avoided a ninth file.
+- Pages call `daemon_client` directly for the action the user triggers instead of returning
+  an action value; agreed in chat. No page opens or holds a connection of its own.
+- Exported the client functions and the four page functions (drop `static`); `call_daemon`,
+  `profiles_add`, `profiles_remove`, `exempted` and `set_exempt` keep the visibility they need.
+- Two existing bugs found and **not** fixed (reported, per the task):
+  (1) settings are only re-read when the Settings tab is open and profiles only when the
+  Profiles tab is open, so both depend on the one-second retry to fill in;
+  (2) `settings_state.interval` (a `double`) is printed with a `(int)` cast in the set-settings
+  request, so a fractional interval would be truncated. Both are outside a no-change refactor.
+
+**Proposed next task**
+R2: screenshot and demo-state harness (`MW_UI_DEMO_STATE`, `scripts/ui_shots.sh`,
+`docs/screenshots/`) so every page and state is capturable without a live daemon.
+
+Confirmed by owner: 2026-12-14

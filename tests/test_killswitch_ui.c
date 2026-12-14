@@ -1,7 +1,7 @@
 /* Kill switch interface exemptions (M5.6): the list is a set with a hard cap,
  * kept in sync when a Protect switch is toggled. */
 #define main ui_main_unused
-#include "../src/ui/main.c"
+#include "../src/ui/daemon_client.c"
 #undef main
 
 #include <stdio.h>

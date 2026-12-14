@@ -1,0 +1,30 @@
+#ifndef MW_UI_DAEMON_CLIENT_H
+#define MW_UI_DAEMON_CLIENT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "state.h"
+
+int read_status(const char *socket_path, mw_json_obj *status);
+int read_events(const char *socket_path, char *events, size_t capacity);
+int send_control(const char *socket_path, const char *request,
+                  uint64_t expected_id);
+int read_settings(const char *socket_path, settings_state *settings, int load_form);
+int save_settings(const char *socket_path, const settings_state *settings);
+int exempted(const kill_switch_settings_state *settings, const char *name);
+void set_exempt(kill_switch_settings_state *settings, const char *name,
+                int exempt);
+int read_kill_switch_settings(const char *socket_path,
+                              kill_switch_settings_state *settings,
+                              int load_form);
+int write_kill_switch_settings(const char *socket_path,
+                               const kill_switch_settings_state *settings);
+int read_dns_settings(const char *socket_path, dns_settings_state *s, int load_form);
+int write_dns_settings(const char *socket_path, const dns_settings_state *s);
+int read_geo_settings(const char *socket_path, geo_settings_state *s, int load_form);
+int write_geo_settings(const char *socket_path, const geo_settings_state *s);
+int read_profiles(const char *socket_path, profiles_state *profiles);
+int write_profiles(const char *socket_path, const mw_profile_set *set);
+
+#endif /* MW_UI_DAEMON_CLIENT_H */

@@ -1,0 +1,89 @@
+#ifndef MW_UI_STATE_H
+#define MW_UI_STATE_H
+
+#include <cui/cui.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <mw/geo.h>
+#include <mw/ipcheck.h>
+#include <mw/json.h>
+#include <mw/nft_rules.h>
+#include <mw/profile.h>
+
+typedef struct settings_state {
+    char endpoints[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
+    double interval;
+    char interfaces[MW_JSON_STR_MAX];
+    int ok;
+    int loaded; /* the form was filled from this daemon instance */
+    cui_tone notice_tone;
+    const char *notice;
+} settings_state;
+
+typedef struct kill_switch_settings_state {
+    int ok;
+    int loaded;
+    int enabled;
+    char expected[64];
+    char pins[MW_NFT_MAX_PINS][64];
+    size_t pin_count;
+    int allow_lan;
+    int allow_ipv6_tunnel;
+    char exempt[MW_NFT_MAX_EXEMPT][MW_NFT_IFNAME_MAX];
+    size_t exempt_count;
+    double auto_resume;
+    cui_tone notice_tone;
+    const char *notice;
+} kill_switch_settings_state;
+
+typedef struct dns_settings_state {
+    int ok;
+    int loaded;
+    int enabled;
+    int mode;     /* 0 plain, 1 DoH, 2 DoT */
+    int takeover;
+    char listen[64];
+    char upstream[256];
+    char doh[MW_ENDPOINT_URL_MAX];
+    char dot[256];
+    cui_tone notice_tone;
+    const char *notice;
+} dns_settings_state;
+
+typedef struct geo_settings_state {
+    int ok;
+    int loaded;
+    int mode; /* 0 off, 1 online, 2 offline */
+    char url[MW_GEO_URL_MAX];
+    char path[MW_GEO_PATH_MAX];
+    cui_tone notice_tone;
+    const char *notice;
+} geo_settings_state;
+
+typedef struct profiles_state {
+    mw_profile_set set;
+    int ok;
+    int loaded; /* the form was filled from this daemon instance */
+    cui_tone notice_tone;
+    const char *notice;
+} profiles_state;
+
+typedef struct dashboard_state {
+    mw_json_obj status;
+    char events[MW_JSON_STR_MAX];
+    settings_state settings;
+    kill_switch_settings_state kill_switch;
+    dns_settings_state dns;
+    geo_settings_state geo;
+    profiles_state profiles;
+    int connected;
+    int events_ok;
+    int tab;
+    bool pause_dialog;
+    bool resume_dialog;
+    int refresh_now;
+    cui_tone notice_tone;
+    const char *notice;
+} dashboard_state;
+
+#endif /* MW_UI_STATE_H */

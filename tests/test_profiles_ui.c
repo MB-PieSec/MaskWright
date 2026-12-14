@@ -2,7 +2,9 @@
  * Add must add a card every time, and Delete must remove the card that was
  * clicked, not the last one (both were broken once, see reports.md M6.1b). */
 #define main ui_main_unused
-#include "../src/ui/main.c"
+#include "../src/ui/strings.c"
+#include "../src/ui/daemon_client.c"
+#include "../src/ui/page_profiles.c"
 #undef main
 
 #include <cui/cui_render.h>

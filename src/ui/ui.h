@@ -1,0 +1,142 @@
+#ifndef MW_UI_H
+#define MW_UI_H
+
+#include <cui/cui.h>
+
+#include "state.h"
+
+#define MW_UI_MAX_EVENT_LINES 24
+#define MW_UI_SETTINGS_REQUEST_MAX 2048
+
+typedef struct ui_strings {
+    const char *dashboard;
+    const char *daemon_connected;
+    const char *daemon_status_description;
+    const char *daemon_unreachable;
+    const char *daemon_unreachable_description;
+    const char *current_ip;
+    const char *ip_unknown;
+    const char *location;
+    const char *tunnel;
+    const char *tunnel_yes;
+    const char *tunnel_no;
+    const char *kill_switch;
+    const char *kill_switch_not_armed;
+    const char *pause_button;
+    const char *panic_button;
+    const char *resume_button;
+    const char *pause_title;
+    const char *pause_description;
+    const char *pause_confirm;
+    const char *resume_title;
+    const char *resume_description;
+    const char *resume_confirm;
+    const char *cancel;
+    const char *paused_alert;
+    const char *paused_description;
+    const char *pause_remaining_format;
+    const char *action_failed;
+    const char *panic_alert;
+    const char *panic_description;
+    const char *resume_notice;
+    const char *event_log;
+    const char *event_log_description;
+    const char *refresh;
+    const char *no_events;
+    const char *events_unavailable;
+    const char *settings;
+    const char *settings_description;
+    const char *settings_interval;
+    const char *settings_interval_hint;
+    const char *settings_endpoints;
+    const char *settings_endpoint_format;
+    const char *settings_endpoints_hint;
+    const char *settings_endpoint_defaults;
+    const char *settings_endpoint_filled;
+    const char *settings_save;
+    const char *settings_saved;
+    const char *settings_invalid;
+    const char *settings_unavailable;
+    const char *settings_interfaces;
+    const char *settings_interfaces_hint;
+    const char *settings_no_interfaces;
+    const char *iface_tunnel;
+    const char *iface_physical;
+    const char *iface_other;
+    const char *ks_settings;
+    const char *ks_settings_description;
+    const char *ks_arm;
+    const char *ks_expected;
+    const char *ks_allow_lan;
+    const char *ks_allow_ipv6;
+    const char *ks_ifaces;
+    const char *ks_iface_format;
+    const char *ks_ifaces_hint;
+    const char *ks_auto_resume;
+    const char *ks_pins;
+    const char *ks_pin_format;
+    const char *ks_save;
+    const char *ks_saved;
+    const char *ks_invalid;
+    const char *ks_unavailable;
+    const char *profiles;
+    const char *profiles_description;
+    const char *profiles_empty;
+    const char *profiles_add;
+    const char *profiles_remove;
+    const char *profiles_save;
+    const char *profiles_saved;
+    const char *profiles_invalid;
+    const char *profiles_unavailable;
+    const char *profile_name;
+    const char *profile_expect_ip;
+    const char *profile_country;
+    const char *profile_tz_mode;
+    const char *profile_tz;
+    const char *profile_locale;
+    const char *tz_follow_ip;
+    const char *tz_system;
+    const char *tz_custom;
+    const char *dns_settings;
+    const char *dns_description;
+    const char *dns_unavailable;
+    const char *dns_enable;
+    const char *dns_takeover;
+    const char *dns_listen;
+    const char *dns_upstream;
+    const char *dns_doh;
+    const char *dns_dot;
+    const char *dns_mode_plain;
+    const char *dns_mode_doh;
+    const char *dns_mode_dot;
+    const char *dns_save;
+    const char *dns_saved;
+    const char *dns_invalid;
+    const char *geo_settings;
+    const char *geo_description;
+    const char *geo_unavailable;
+    const char *geo_mode_off;
+    const char *geo_mode_online;
+    const char *geo_mode_offline;
+    const char *geo_url;
+    const char *geo_path;
+    const char *geo_save;
+    const char *geo_saved;
+    const char *geo_invalid;
+} ui_strings;
+
+extern const ui_strings text;
+
+/* Page entry points. Each draws from the state it is given and asks
+ * daemon_client for any action the user triggers; none owns a connection. */
+void draw_dashboard(cui_ctx *ui, const char *socket_path,
+                    dashboard_state *dashboard);
+void draw_event_log(cui_ctx *ui, dashboard_state *dashboard);
+void draw_settings(cui_ctx *ui, const char *socket_path,
+                   settings_state *settings,
+                   kill_switch_settings_state *kill_switch,
+                   dns_settings_state *dns, geo_settings_state *geo);
+void draw_profiles(cui_ctx *ui, const char *socket_path,
+                   profiles_state *profiles);
+
+#endif /* MW_UI_H */

@@ -1,0 +1,487 @@
+/* Every IPC call the UI makes. The UI never holds a connection: each call
+ * opens one, sends one request and closes. */
+#include <mw/ipc.h>
+#include <mw/killswitch.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "daemon_client.h"
+#include "ui.h"
+
+/* Sends one request over a fresh connection and parses the reply. Returns 1
+ * when the daemon said ok, -1 when it rejected the command, and 0 when it could
+ * not be reached or the reply was malformed. */
+static int call_daemon(const char *socket_path, const char *request,
+                       uint64_t expected_id, mw_json_obj *reply)
+{
+    const void *body = NULL;
+    size_t len = 0;
+    mw_ipc_conn *conn = NULL;
+    uint64_t id, ok;
+    mw_err rc;
+
+    rc = mw_ipc_client_connect(socket_path, &conn);
+    if (rc != MW_OK)
+        return 0;
+    rc = mw_ipc_conn_send(conn, request, strlen(request));
+    if (rc == MW_OK)
+        rc = mw_ipc_conn_recv(conn, &body, &len);
+    if (rc == MW_OK)
+        rc = mw_json_parse(body, len, reply);
+    mw_ipc_conn_close(conn);
+    if (rc != MW_OK || !mw_json_uint(reply, "id", &id) || id != expected_id ||
+        !mw_json_uint(reply, "ok", &ok))
+        return 0;
+    return ok == 1 ? 1 : -1;
+}
+
+int read_status(const char *socket_path, mw_json_obj *status)
+{
+    static const char request[] = "{\"id\":1,\"cmd\":\"status\"}";
+    uint64_t pid;
+    const char *state, *version;
+
+    if (call_daemon(socket_path, request, 1, status) != 1 ||
+        !mw_json_uint(status, "pid", &pid) || pid == 0)
+        return 0;
+
+    state = mw_json_str(status, "status");
+    version = mw_json_str(status, "version");
+    if (!state || strcmp(state, "running") != 0 || !version || !version[0])
+        return 0;
+    return 1;
+}
+
+int read_events(const char *socket_path, char *events, size_t capacity)
+{
+    static const char request[] = "{\"id\":3,\"cmd\":\"events\"}";
+    mw_json_obj parsed;
+    const char *value;
+
+    if (!events || capacity == 0)
+        return 0;
+    events[0] = '\0';
+    if (call_daemon(socket_path, request, 3, &parsed) != 1)
+        return 0;
+    value = mw_json_str(&parsed, "events");
+    if (!value)
+        return 0;
+    return snprintf(events, capacity, "%s", value) >= 0;
+}
+
+/* Returns 1 when the daemon accepted the command, -1 when it rejected it, and
+ * 0 when the daemon could not be reached or the reply was malformed. */
+int send_control(const char *socket_path, const char *request,
+                 uint64_t expected_id)
+{
+    mw_json_obj reply;
+
+    return call_daemon(socket_path, request, expected_id, &reply);
+}
+
+/* load_form copies the editable settings; without it only the interface list
+ * is refreshed, so typing in the form is not overwritten every second. */
+int read_settings(const char *socket_path, settings_state *settings,
+                  int load_form)
+{
+    static const char request[] = "{\"id\":4,\"cmd\":\"settings\"}";
+    mw_json_obj parsed;
+    uint64_t interval = 0, count = 0, i;
+    const char *value;
+
+    if (!settings)
+        return 0;
+    if (call_daemon(socket_path, request, 4, &parsed) != 1)
+        return 0;
+
+    value = mw_json_str(&parsed, "interfaces");
+    if (!value || snprintf(settings->interfaces, sizeof settings->interfaces,
+                           "%s", value) < 0)
+        return 0;
+
+    if (!load_form)
+        return 1;
+    if (!mw_json_uint(&parsed, "interval", &interval) ||
+        interval < MW_POLL_MIN_S || interval > MW_POLL_MAX_S ||
+        !mw_json_uint(&parsed, "endpoint_count", &count) ||
+        count > MW_ENDPOINT_MAX)
+        return 0;
+    settings->interval = (double)interval;
+    for (i = 0; i < MW_ENDPOINT_MAX; i++) {
+        const char *url = NULL;
+
+        if (i < count) {
+            char key[24];
+
+            (void)snprintf(key, sizeof key, "endpoint%u", (unsigned)i);
+            url = mw_json_str(&parsed, key);
+            if (!url || strlen(url) >= MW_ENDPOINT_URL_MAX)
+                return 0;
+        }
+        if (snprintf(settings->endpoints[i], sizeof settings->endpoints[i],
+                     "%s", url ? url : "") < 0)
+            return 0;
+    }
+    return 1;
+}
+
+int save_settings(const char *socket_path,
+                  const settings_state *settings)
+{
+    char request[MW_UI_SETTINGS_REQUEST_MAX];
+    const char *urls[MW_ENDPOINT_MAX];
+    size_t count = 0, used, i, j;
+    int n;
+
+    for (i = 0; i < MW_ENDPOINT_MAX; i++) {
+        const char *url = settings->endpoints[i];
+        size_t len = strlen(url);
+
+        if (len == 0)
+            continue;
+        if (strncmp(url, "https://", 8) != 0 || len >= MW_ENDPOINT_URL_MAX)
+            return -1;
+        for (j = 0; j < len; j++) {
+            unsigned char ch = (unsigned char)url[j];
+
+            if (ch <= 0x20 || ch >= 0x7f || ch == '"' || ch == '\\')
+                return -1;
+        }
+        urls[count++] = url;
+    }
+
+    n = snprintf(request, sizeof request,
+                 "{\"id\":4,\"cmd\":\"set-settings\",\"interval\":%d,"
+                 "\"endpoint_count\":%zu",
+                 (int)settings->interval, count);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    used = (size_t)n;
+    for (i = 0; i < count; i++) {
+        n = snprintf(request + used, sizeof request - used,
+                     ",\"endpoint%zu\":\"%s\"", i, urls[i]);
+        if (n < 0 || (size_t)n >= sizeof request - used)
+            return 0;
+        used += (size_t)n;
+    }
+    if (used + 2 > sizeof request)
+        return 0;
+    request[used++] = '}';
+    request[used] = '\0';
+    return send_control(socket_path, request, 4);
+}
+
+int exempted(const kill_switch_settings_state *settings,
+             const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < settings->exempt_count; i++) {
+        if (strcmp(settings->exempt[i], name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+void set_exempt(kill_switch_settings_state *settings, const char *name,
+                int exempt)
+{
+    size_t i;
+
+    for (i = 0; i < settings->exempt_count; i++) {
+        if (strcmp(settings->exempt[i], name) != 0)
+            continue;
+        if (!exempt) {
+            settings->exempt_count--;
+            memcpy(settings->exempt[i], settings->exempt[settings->exempt_count],
+                   MW_NFT_IFNAME_MAX);
+            settings->exempt[settings->exempt_count][0] = '\0';
+        }
+        return;
+    }
+    if (exempt && settings->exempt_count < MW_NFT_MAX_EXEMPT) {
+        (void)snprintf(settings->exempt[settings->exempt_count],
+                       MW_NFT_IFNAME_MAX, "%s", name);
+        settings->exempt_count++;
+    }
+}
+
+int read_kill_switch_settings(const char *socket_path,
+                              kill_switch_settings_state *settings,
+                              int load_form)
+{
+    static const char request[] =
+        "{\"id\":6,\"cmd\":\"kill-switch-settings\"}";
+    mw_json_obj parsed;
+    uint64_t enabled, allow_lan, allow_ipv6, count, auto_resume, i;
+    uint64_t exempt_count;
+    const char *value;
+
+    if (!settings)
+        return 0;
+    if (call_daemon(socket_path, request, 6, &parsed) != 1)
+        return 0;
+    if (!mw_json_uint(&parsed, "enabled", &enabled) || enabled > 1 ||
+        !mw_json_uint(&parsed, "allow_lan", &allow_lan) || allow_lan > 1 ||
+        !mw_json_uint(&parsed, "allow_ipv6_tunnel", &allow_ipv6) ||
+        allow_ipv6 > 1 || !mw_json_uint(&parsed, "pin_count", &count) ||
+        count > MW_NFT_MAX_PINS ||
+        !mw_json_uint(&parsed, "exempt_count", &exempt_count) ||
+        exempt_count > MW_NFT_MAX_EXEMPT ||
+        !mw_json_uint(&parsed, "auto_resume", &auto_resume) ||
+        auto_resume > MW_KS_AUTO_RESUME_MAX)
+        return 0;
+    settings->ok = 1;
+    if (!load_form)
+        return 1;
+    settings->enabled = (int)enabled;
+    settings->allow_lan = (int)allow_lan;
+    settings->allow_ipv6_tunnel = (int)allow_ipv6;
+    settings->pin_count = (size_t)count;
+    settings->auto_resume = (double)auto_resume;
+    value = mw_json_str(&parsed, "expected");
+    if (!value)
+        return 0;
+    if (snprintf(settings->expected, sizeof settings->expected, "%s", value) < 0)
+        return 0;
+    for (i = 0; i < MW_NFT_MAX_PINS; i++) {
+        char key[16];
+
+        settings->pins[i][0] = '\0';
+        if (i < count) {
+            (void)snprintf(key, sizeof key, "pin%llu", (unsigned long long)i);
+            value = mw_json_str(&parsed, key);
+            if (!value)
+                return 0;
+            if (snprintf(settings->pins[i], sizeof settings->pins[i], "%s", value) < 0)
+                return 0;
+        }
+    }
+    settings->exempt_count = (size_t)exempt_count;
+    for (i = 0; i < MW_NFT_MAX_EXEMPT; i++) {
+        char key[16];
+
+        settings->exempt[i][0] = '\0';
+        if (i < exempt_count) {
+            (void)snprintf(key, sizeof key, "exempt%llu",
+                           (unsigned long long)i);
+            value = mw_json_str(&parsed, key);
+            if (!value || !mw_nft_ifname_valid(value))
+                return 0;
+            if (snprintf(settings->exempt[i], sizeof settings->exempt[i],
+                         "%s", value) < 0)
+                return 0;
+        }
+    }
+    return 1;
+}
+
+int write_kill_switch_settings(const char *socket_path,
+                               const kill_switch_settings_state *settings)
+{
+    char request[1024];
+    size_t used;
+    size_t i;
+    int n;
+
+    if (settings->enabled) {
+        mw_public_ip ip;
+        if (mw_ip_parse(settings->expected, strlen(settings->expected), &ip) != MW_OK)
+            return -1;
+    }
+    for (i = 0; i < settings->pin_count; i++) {
+        mw_nft_pin pin;
+        if (mw_nft_pin_parse(settings->pins[i], &pin) != MW_OK)
+            return -1;
+    }
+    for (i = 0; i < settings->exempt_count; i++) {
+        if (!mw_nft_ifname_valid(settings->exempt[i]))
+            return -1;
+    }
+
+    n = snprintf(request, sizeof request,
+                 "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                 "\"enabled\":%d,\"expected\":\"%s\","
+                 "\"allow_lan\":%d,\"allow_ipv6_tunnel\":%d,"
+                 "\"pin_count\":%zu,\"exempt_count\":%zu,\"auto_resume\":%d",
+                 settings->enabled, settings->enabled ? settings->expected : "",
+                 settings->allow_lan, settings->allow_ipv6_tunnel,
+                 settings->pin_count, settings->exempt_count,
+                 (int)settings->auto_resume);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    used = (size_t)n;
+    for (i = 0; i < settings->pin_count; i++) {
+        n = snprintf(request + used, sizeof request - used,
+                     ",\"pin%zu\":\"%s\"", i, settings->pins[i]);
+        if (n < 0 || (size_t)n >= sizeof request - used)
+            return 0;
+        used += (size_t)n;
+    }
+    for (i = 0; i < settings->exempt_count; i++) {
+        n = snprintf(request + used, sizeof request - used,
+                     ",\"exempt%zu\":\"%s\"", i, settings->exempt[i]);
+        if (n < 0 || (size_t)n >= sizeof request - used)
+            return 0;
+        used += (size_t)n;
+    }
+    if (used + 2 > sizeof request)
+        return 0;
+    request[used++] = '}';
+    request[used] = '\0';
+    return send_control(socket_path, request, 6);
+}
+
+int read_dns_settings(const char *socket_path, dns_settings_state *s,
+                      int load_form)
+{
+    static const char request[] = "{\"id\":7,\"cmd\":\"dns-settings\"}";
+    mw_json_obj parsed;
+    uint64_t enabled, mode, listening, takeover;
+    const char *value;
+
+    if (!s)
+        return 0;
+    if (call_daemon(socket_path, request, 7, &parsed) != 1)
+        return 0;
+    if (!mw_json_uint(&parsed, "enabled", &enabled) || enabled > 1 ||
+        !mw_json_uint(&parsed, "mode", &mode) || mode > 2 ||
+        !mw_json_uint(&parsed, "listening", &listening) || listening > 1 ||
+        !mw_json_uint(&parsed, "takeover", &takeover) || takeover > 1)
+        return 0;
+    s->ok = 1;
+    if (!load_form)
+        return 1;
+    s->enabled = (int)enabled;
+    s->mode = (int)mode;
+    s->takeover = (int)takeover;
+    value = mw_json_str(&parsed, "listen");
+    if (!value || snprintf(s->listen, sizeof s->listen, "%s", value) < 0)
+        return 0;
+    value = mw_json_str(&parsed, "upstream");
+    if (!value || snprintf(s->upstream, sizeof s->upstream, "%s", value) < 0)
+        return 0;
+    value = mw_json_str(&parsed, "doh");
+    if (!value || snprintf(s->doh, sizeof s->doh, "%s", value) < 0)
+        return 0;
+    value = mw_json_str(&parsed, "dot");
+    if (!value || snprintf(s->dot, sizeof s->dot, "%s", value) < 0)
+        return 0;
+    return 1;
+}
+
+int write_dns_settings(const char *socket_path,
+                       const dns_settings_state *s)
+{
+    char request[1200];
+    int n;
+
+    /* The daemon validates too; this only keeps JSON metacharacters out. */
+    if (strchr(s->listen, '"') || strchr(s->upstream, '"') ||
+        strchr(s->doh, '"') || strchr(s->dot, '"'))
+        return -1;
+    n = snprintf(request, sizeof request,
+                 "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":%d,\"mode\":%d,"
+                 "\"takeover\":%d,\"listen\":\"%s\",\"upstream\":\"%s\","
+                 "\"doh\":\"%s\",\"dot\":\"%s\"}",
+                 s->enabled, s->mode, s->takeover, s->listen, s->upstream,
+                 s->doh, s->dot);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    return send_control(socket_path, request, 7);
+}
+
+int read_geo_settings(const char *socket_path, geo_settings_state *s,
+                      int load_form)
+{
+    static const char request[] = "{\"id\":8,\"cmd\":\"geo-settings\"}";
+    mw_json_obj parsed;
+    uint64_t mode;
+    const char *value;
+
+    if (!s)
+        return 0;
+    if (call_daemon(socket_path, request, 8, &parsed) != 1)
+        return 0;
+    if (!mw_json_uint(&parsed, "mode", &mode) || mode > 2)
+        return 0;
+    s->ok = 1;
+    if (!load_form)
+        return 1;
+    s->mode = (int)mode;
+    value = mw_json_str(&parsed, "url");
+    if (!value || snprintf(s->url, sizeof s->url, "%s", value) < 0)
+        return 0;
+    value = mw_json_str(&parsed, "path");
+    if (!value || snprintf(s->path, sizeof s->path, "%s", value) < 0)
+        return 0;
+    return 1;
+}
+
+int write_geo_settings(const char *socket_path,
+                       const geo_settings_state *s)
+{
+    char request[1400];
+    int n;
+
+    /* The daemon validates too; this only keeps JSON metacharacters out. */
+    if (strchr(s->url, '"') || strchr(s->path, '"') ||
+        strchr(s->url, '\\') || strchr(s->path, '\\'))
+        return -1;
+    n = snprintf(request, sizeof request,
+                 "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":%d,"
+                 "\"url\":\"%s\",\"path\":\"%s\"}",
+                 s->mode, s->url, s->path);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    return send_control(socket_path, request, 8);
+}
+
+int read_profiles(const char *socket_path, profiles_state *profiles)
+{
+    static const char request[] = "{\"id\":5,\"cmd\":\"profiles\"}";
+    mw_json_obj parsed;
+    const char *value;
+
+    if (!profiles)
+        return 0;
+    if (call_daemon(socket_path, request, 5, &parsed) != 1)
+        return 0;
+    value = mw_json_str(&parsed, "profiles");
+    if (!value)
+        return 0;
+    return mw_profiles_parse(&profiles->set, value, strlen(value)) == MW_OK;
+}
+
+/* Sends the whole set. Returns -1 when a field is invalid locally, 0 when the
+ * daemon could not be reached, and 1 when it accepted the set. */
+int write_profiles(const char *socket_path, const mw_profile_set *set)
+{
+    char blob[MW_PROFILE_TEXT_MAX];
+    char escaped[MW_PROFILE_TEXT_MAX * 2];
+    char request[MW_PROFILE_TEXT_MAX * 2 + 64];
+    size_t used = 0;
+    size_t i, j = 0;
+    int n;
+
+    if (mw_profiles_format(set, blob, sizeof blob, &used) != MW_OK)
+        return -1;
+    /* Fields cannot contain JSON metacharacters (the format rejects them), so
+     * only the line breaks of the text itself need escaping. */
+    for (i = 0; i < used; i++) {
+        if (blob[i] == '\n') {
+            escaped[j++] = '\\';
+            escaped[j++] = 'n';
+        } else {
+            escaped[j++] = blob[i];
+        }
+    }
+    escaped[j] = '\0';
+
+    n = snprintf(request, sizeof request,
+                 "{\"id\":5,\"cmd\":\"set-profiles\",\"profiles\":\"%s\"}",
+                 escaped);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    return send_control(socket_path, request, 5);
+}

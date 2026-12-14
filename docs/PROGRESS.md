@@ -84,6 +84,25 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M13.2 | Packaging (deb/AppImage/installer), user docs, recovery guide                                                                                   | pending   |
 | M13.3 | Final name decision and rename                                                                                                                  | pending   |
 
+## UI redesign
+
+Design authority is `DESIGN.md`. Same confirmation protocol as everything else: one task at a time, report, `reports.md`, owner confirms. Order is the one in DESIGN.md §10; do not reorder without the owner.
+
+| Task  | Title                                                                                                                                           | Status      |
+| ----- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| R1    | Refactor the UI into modules (no visual or behavioral change)                                                                                    | confirmed |
+| R2    | Screenshot and demo-state harness (`MW_UI_DEMO_STATE`, `scripts/ui_shots.sh`, `docs/screenshots/`)                                               | pending     |
+| R3    | Palette module, spacing/radius constants, gradient capability spike (options A/B/C; owner picks)                                                 | pending     |
+| R4    | App shell with sidebar and data-driven page registry                                                                                             | pending     |
+| R5    | Dashboard redesign: hero card with all five states, animation rules, then the metric cards (may split into R5a/R5b)                               | pending     |
+| R6    | Event log restyle                                                                                                                                | pending     |
+| R7a   | Settings structure: tabs, Kill switch and DNS tabs, unsaved-changes feedback, toasts and inline errors (behavior unchanged)                      | pending     |
+| R7b   | Settings, remaining tabs: Network restyle and the new Appearance tab (theme, accent, reduce motion)                                              | pending     |
+| R8    | Profiles restyle (including the stable per-profile id fix)                                                                                        | pending     |
+| R9    | Polish pass: loading/empty/error states, contrast in both themes, focus order, minimum size, reduced motion, software renderer; "as built" notes  | pending     |
+
+New UI pages from later feature tasks (M5.10, M5.11, M6.3, M7, M8.4, M9.4, M11.2) are built after R1–R4 so they land in the new module structure and shell. The owner decides that ordering.
+
 ## Open decisions
 
 These are owner decisions; the agent must not guess them (AGENTS.md §15).
