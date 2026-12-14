@@ -1,0 +1,106 @@
+/* The event log page splits each daemon line into stamp, level and message
+ * (DESIGN 6.3). A parse failure must never hide an event: unmatched lines
+ * fall back to verbatim INFO. Also drives the real page drawing so the
+ * unreachable and empty states cannot crash. */
+#define main ui_main_unused
+#include "../src/ui/strings.c"
+#include "../src/ui/daemon_client.c"
+#include "../src/ui/page_eventlog.c"
+#undef main
+
+#include <cui/cui_render.h>
+#include <stdio.h>
+#include <string.h>
+
+static int failed;
+
+#define CHECK(cond) do { \
+    if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); \
+        failed++; } \
+} while (0)
+
+static void frames(cui_ctx *ui, dashboard_state *d, int n)
+{
+    int i;
+
+    for (i = 0; i < n; i++) {
+        cui_begin_frame(ui, 1.0f / 60.0f);
+        draw_event_log(ui, "/tmp/no-such-socket", d);
+        cui_end_frame(ui);
+    }
+}
+
+int main(void)
+{
+    const char *stamp, *level, *message;
+    cui_sw_renderer *sw;
+    cui_ctx *ui;
+    dashboard_state d;
+
+    /* Daemon shape: "%s %-5s %s" -> ERROR has one space, INFO has two. */
+    CHECK(parse_line("2026-03-14T09:12:04Z INFO  daemon started",
+                     &stamp, &level, &message) == 1);
+    CHECK(stamp && stamp[0] == '2' && stamp[20] == ' ');
+    CHECK(level && strcmp(level, "INFO") == 0);
+    CHECK(message && strcmp(message, "daemon started") == 0);
+    CHECK(parse_line("2026-03-14T09:18:31Z WARN  public IP changed",
+                     &stamp, &level, &message) == 1);
+    CHECK(level && strcmp(level, "WARN") == 0);
+    CHECK(parse_line("2026-03-14T09:18:31Z ERROR all traffic blocked",
+                     &stamp, &level, &message) == 1);
+    CHECK(level && strcmp(level, "ERROR") == 0);
+    CHECK(level_of(level) == CUI_LOG_ERROR);
+    CHECK(parse_line("2026-03-14T09:18:31Z DEBUG dialled resolver",
+                     &stamp, &level, &message) == 1);
+    CHECK(level_of(level) == CUI_LOG_DEBUG);
+    CHECK(level_of("WARN") == CUI_LOG_WARN);
+    CHECK(level_of(NULL) == CUI_LOG_INFO);
+    CHECK(level_of("TRACE") == CUI_LOG_INFO);
+
+    /* Anything else is shown verbatim, never dropped. */
+    CHECK(parse_line("2026-03-14 09:12:04 INFO  old space format",
+                     &stamp, &level, &message) == 0);
+    CHECK(message && strcmp(message,
+                            "2026-03-14 09:12:04 INFO  old space format") == 0);
+    CHECK(parse_line("plain line with no stamp", &stamp, &level,
+                     &message) == 0);
+    CHECK(parse_line("2026-03-14T09:12:04Z INFORMATION not a level",
+                     &stamp, &level, &message) == 0);
+    CHECK(parse_line("2026-03-14T09:12:04Z INFO", &stamp, &level,
+                     &message) == 0);
+    CHECK(parse_line("", &stamp, &level, &message) == 0);
+    CHECK(parse_line(NULL, &stamp, &level, &message) == 0);
+
+    /* Time of day only, as the console shows HH:MM:SS.mmm. */
+    CHECK(stamp_seconds("2026-03-14T09:12:04Z") == 33124.0);
+    CHECK(stamp_seconds("2026-03-14T00:00:00Z") == 0.0);
+    CHECK(stamp_seconds("2026-03-14T23:59:59Z") == 86399.0);
+    CHECK(stamp_seconds("short") == 0.0);
+    CHECK(stamp_seconds(NULL) == 0.0);
+
+    /* Render the page: normal tail, empty tail, unreachable. */
+    sw = cui_sw_create();
+    ui = cui_create(&(cui_ctx_desc){ .renderer = cui_sw_iface(sw) });
+    memset(&d, 0, sizeof d);
+    d.events_ok = 1;
+    (void)snprintf(d.events, sizeof d.events, "%s",
+                   "2026-03-14T09:12:04Z INFO  daemon started\n"
+                   "2026-03-14T09:18:31Z WARN  public IP changed\n"
+                   "one unmatched line\n");
+    cui_set_viewport(ui, 900, 700, 1);
+    cui_set_reduced_motion(ui, true);
+    frames(ui, &d, 3);
+    d.events[0] = '\0';
+    frames(ui, &d, 3);
+    d.events_ok = 0;
+    frames(ui, &d, 3);
+
+    cui_destroy(ui);
+    cui_sw_destroy(sw);
+    if (failed) {
+        printf("eventlog UI: %d check(s) failed\n", failed);
+        return 1;
+    }
+    printf("eventlog UI: all checks passed\n");
+    return 0;
+}

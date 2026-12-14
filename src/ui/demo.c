@@ -47,13 +47,13 @@ static const char status_inactive[] =
     "{" DEMO_HEAD ",\"ip\":\"\",\"tunnel\":0,\"killswitch\":\"init\"}";
 
 static const char events_text[] =
-    "2026-03-14 09:12:04 INFO  daemon started, expected IP 203.0.113.42\n"
-    "2026-03-14 09:12:05 INFO  kill switch armed, 2 interfaces protected\n"
-    "2026-03-14 09:12:09 INFO  public IP is 203.0.113.42 via tun0\n"
-    "2026-03-14 09:18:31 WARN  public IP changed to 198.51.100.7, "
+    "2026-03-14T09:12:04Z INFO  daemon started, expected IP 203.0.113.42\n"
+    "2026-03-14T09:12:05Z INFO  kill switch armed, 2 interfaces protected\n"
+    "2026-03-14T09:12:09Z INFO  public IP is 203.0.113.42 via tun0\n"
+    "2026-03-14T09:18:31Z WARN  public IP changed to 198.51.100.7, "
     "all traffic blocked\n"
-    "2026-03-14 09:19:02 INFO  resumed by user, expected IP 203.0.113.42\n"
-    "2026-03-14 09:19:02 INFO  public IP is 203.0.113.42 via tun0\n";
+    "2026-03-14T09:19:02Z INFO  resumed by user, expected IP 203.0.113.42\n"
+    "2026-03-14T09:19:02Z INFO  public IP is 203.0.113.42 via tun0\n";
 
 static int parse_status(dashboard_state *d, const char *json)
 {

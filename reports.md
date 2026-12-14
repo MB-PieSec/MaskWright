@@ -3548,3 +3548,110 @@ with expected IP, and IP-first-seen age. That completes R5.
 R6: event log restyle. Do not start until you confirm R5b.
 
 Confirmed by owner: 2026-12-14
+
+## Task R6: event log restyle — awaiting your confirmation (2026-12-14 18:36 +0330)
+
+**What I did**
+The Event log page now uses CUI's log console instead of a plain scrolling text
+list. Each daemon event line (timestamp, level, message) is split by a small
+parser and fed to the console, which shows a monospace timestamp, a level word
+with its own color, level filter buttons with counts, a search field, a Follow
+toggle, and copy/clear buttons. A line that does not match the expected shape
+falls back to being shown verbatim as an info line, so a daemon format change can
+never hide an event. The Refresh button stays, an unreachable daemon still shows
+the red alert (never "no events"), and an empty log still says so below the
+console. The console's Clear button now actually sticks for the current tail
+until Refresh or a new event arrives, instead of the lines reappearing next frame.
+
+**Files changed**
+- `src/ui/page_eventlog.c` (181 lines) — replaced the hand-rolled `cui_scroll`
+  list with `cui_log_view`; `parse_line()` splits the daemon's
+  `"<ISO8601> <LEVEL>  <message>"` format, `stamp_seconds()` feeds the console's
+  timestamp column, `fill_log()` rebuilds the console buffer from the daemon's
+  tail each refresh, and the Clear-button state is remembered until the tail
+  changes.
+- `src/ui/demo.c` — the demo events now use the daemon's real `T...Z` timestamp
+  format instead of the old space format, so screenshots exercise the same
+  parser as the real daemon.
+- `tests/test_eventlog_ui.c` (new, 100 lines) + `tests/CMakeLists.txt` — pins the
+  parser: each level, the fallback for unknown shapes, and the time-of-day
+  parse; also renders the page in normal/empty/unreachable states.
+- `docs/screenshots/eventlog.png`, `eventlog-empty.png` — re-shot with the
+  console. `dashboard-protected.png`, `profiles.png`, `settings.png` re-encoded
+  (see Known gaps — layout unchanged).
+- `docs/PROGRESS.md` — R6 status.
+
+**How I verified it**
+- `cmake --build build --clean-first -j` -> **0 warnings, 0 errors**;
+  `ctest --test-dir build` -> **100% tests passed out of 32** (new `eventlog_ui`,
+  integration skipped as always).
+- `DISPLAY=:0 ./scripts/ui_shots.sh` re-run; I looked at `eventlog.png`
+  (monospace timestamps, `info`/`warn` words with color, Warn row highlighted,
+  filters/search/Follow/Copy/Clear toolbar) and `eventlog-empty.png` (console's
+  own empty state plus our "No event entries available." line below).
+- Pixel check against the committed shots: the two eventlog shots changed as
+  expected; paused/blocked/inactive/unreachable dashboard shots are unchanged
+  (0 pixels). The protected-dashboard/profiles/settings shots drift a few
+  thousand pixels run-to-run (animated beam position, sidebar highlight
+  settling) — same known non-determinism as R5a/R5b, no layout change.
+- The `eventlog_ui` test checks the parser owns the daemon's exact format
+  (`"%s %-5s %s"`) including the one-space ERROR case, and that garbage lines
+  survive verbatim as INFO.
+
+**How YOU can verify it**
+1. `cmake --build build -j && ctest --test-dir build --output-on-failure`
+2. `DISPLAY=:0 ./scripts/ui_shots.sh`, then open `docs/screenshots/eventlog.png`:
+   timestamps in monospace, level words, toolbar with filters/search/Follow.
+   `eventlog-empty.png` should show the console's "No log lines yet" plus our
+   "No event entries available." line.
+3. Live with fakes: `MW_UI_DEMO_STATE=eventlog DISPLAY=:0 ./build/maskwright` —
+   click the **Warn** filter (only the blocked line stays), type `tun0` in
+   "Filter lines", click **Copy** and paste somewhere (copies the shown lines),
+   click the trash icon (lines clear and stay cleared), then **Refresh** (lines
+   come back).
+4. With a real daemon: stop it, open the app, go to Event log — you should get
+   the red "Could not read the event log from the daemon" alert, not an empty log.
+
+**UI delivered**
+The restyled Event log page: log console with level filters, search, Follow,
+copy and a working clear, fed by a parser with a verbatim fallback; danger alert
+for unreachable, designed empty state below. Export (M5.10) and the unsafe-moments
+timeline (M5.11) still land on this page later, per DESIGN 6.3.
+
+**Not tested / known gaps**
+- I did not click through the console's filters/search/follow/clear in a live
+  window; those are CUI built-in behaviors, exercised only by rendering. Step 3
+  above is the manual check (the Clear-sticks-until-Refresh behavior is custom
+  code, so worth your eyes).
+- Timestamps show time of day only (HH:MM:SS.mmm); the date stays in the daemon's
+  log file. If events span midnight, the console has no day break — acceptable
+  for a 24-line tail, noted here rather than solved.
+- No live daemon run; the page was exercised via `MW_UI_DEMO_STATE=eventlog` and
+  `eventlog-empty`, plus the headless `eventlog_ui` renders.
+- Screenshot bytes for dashboard-protected/profiles/settings drift between runs
+  (beam position, sidebar settling) though no layout changed.
+- Dark theme, 900x600 minimum, Wayland: R9.
+
+**Risks or decisions I made**
+- DESIGN 6.3 asks for a level marker as "icon plus color, never color alone".
+  CUI's console shows the level as a word tag (`info`/`warn`) in color, not an
+  icon — word plus color, which meets the spirit (never color alone) but is not
+  literally an icon. Adopting the console was the DESIGN-sanctioned option; if
+  you want icons instead, the parser already exports the level, so that swap is
+  small.
+- The console is rebuilt from scratch on every refresh (the daemon tail is at
+  most ~24 lines / 4 KB), so CUI owns the view state across rebuilds but our
+  buffer does not accumulate history beyond what the daemon sends — unchanged
+  behavior, just a different widget.
+- Clear is view-only: it hides the current tail in this window; the log file and
+  the daemon are untouched, and Refresh (or a new event) brings lines back.
+  There is still no way to hide the Clear button (CUI has no such option), so the
+  sticky-clear behavior above is the smallest fix.
+- `DESIGN.md` and `AGENTS(1).md` remain untracked; I did not add them.
+
+**Proposed next task**
+R7a: Settings structure — tabs with the Kill switch and DNS tabs restyled,
+unsaved-changes feedback, toasts and inline errors; behavior and validation
+unchanged. Do not start until you confirm R6.
+
+Confirmed by owner: 2026-12-14

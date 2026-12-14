@@ -2,47 +2,180 @@
 #include <string.h>
 
 #include "daemon_client.h"
+#include "palette.h"
 #include "ui.h"
+
+/* The daemon returns a plain-text tail (DESIGN 6.3): one line per event,
+ * "<ISO8601 stamp> <LEVEL>  <message>". Each matched line is split into its
+ * stamp (parsed to seconds and fed to the log console, which shows it as
+ * HH:MM:SS.mmm), its level word (the console's filter/color), and the
+ * message. Anything that does not match that shape is shown verbatim as an
+ * INFO line, so a format change in the daemon can never hide an event. */
+static double stamp_seconds(const char *line)
+{
+    /* Positional parse of "09:12:04" at offset 11 of "2026-03-14T09:12:04Z".
+     * Only the time of day is kept: the console shows HH:MM:SS.mmm, and the
+     * full date stays readable in the daemon's log file. */
+    double h = 0, m = 0, sec = 0;
+
+    if (!line || strlen(line) < 19)
+        return 0.0;
+    if (line[11] >= '0' && line[11] <= '9' && line[12] >= '0' &&
+        line[12] <= '9' && line[13] == ':' && line[14] >= '0' &&
+        line[14] <= '9' && line[15] >= '0' && line[15] <= '9' &&
+        line[16] == ':' && line[17] >= '0' && line[17] <= '9' &&
+        line[18] >= '0' && line[18] <= '9') {
+        h = (line[11] - '0') * 10 + (line[12] - '0');
+        m = (line[14] - '0') * 10 + (line[15] - '0');
+        sec = (line[17] - '0') * 10 + (line[18] - '0');
+    }
+    return h * 3600.0 + m * 60.0 + sec;
+}
+
+static int parse_line(const char *line, const char **stamp, const char **level,
+                      const char **message)
+{
+    static const char *const levels[] = { "ERROR", "WARN", "INFO", "DEBUG" };
+    const char *p = line;
+    size_t i;
+
+    *stamp = NULL;
+    *level = NULL;
+    *message = line;
+    if (!line || !line[0])
+        return 0;
+    /* Stamp: 10 date chars, 'T', 8 time chars, 'Z' -- the daemon's format. */
+    if (strlen(line) < 21 || line[10] != 'T' || line[13] != ':' ||
+        line[16] != ':' || line[19] != 'Z' || line[20] != ' ')
+        return 0;
+    p = line + 21;
+    while (*p == ' ')
+        p++;
+    for (i = 0; i < sizeof levels / sizeof levels[0]; i++) {
+        size_t n = strlen(levels[i]);
+
+        if (strncmp(p, levels[i], n) == 0 && p[n] == ' ') {
+            const char *m = p + n;
+
+            while (*m == ' ')
+                m++;
+            *stamp = line;
+            *level = levels[i];
+            *message = m;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static cui_log_level level_of(const char *level)
+{
+    if (!level)
+        return CUI_LOG_INFO;
+    if (strcmp(level, "ERROR") == 0)
+        return CUI_LOG_ERROR;
+    if (strcmp(level, "WARN") == 0)
+        return CUI_LOG_WARN;
+    if (strcmp(level, "DEBUG") == 0)
+        return CUI_LOG_DEBUG;
+    return CUI_LOG_INFO;
+}
+
+/* Rebuilds the log console buffer from the daemon's current tail text.
+ * The text is up to 4096 bytes / ~24 lines, so the buffer is rebuilt from
+ * scratch on every refresh instead of diffed; the console owns the view
+ * state (filters, search, follow, selection) across rebuilds. */
+/* The console's Clear button empties the buffer CUI owns, but the daemon's
+ * tail is re-fetched here every frame, so cleared lines would reappear on
+ * the next frame. fill_log keeps a copy of the last tail it showed; when
+ * the buffer comes back empty while that copy is unchanged, the user
+ * cleared it, and the page stays empty until the tail changes (a new event
+ * or a Refresh), matching what the button promised. */
+static char cleared_tail[MW_JSON_STR_MAX];
+static int cleared_set;
+
+static void fill_log(cui_ctx *ui, dashboard_state *dashboard)
+{
+    static cui_log_line lines[MW_UI_MAX_EVENT_LINES + 8];
+    static char text[MW_JSON_STR_MAX];
+    cui_log_buffer *log = cui_state(ui, cui_make_id(ui, "events-log"),
+                                    sizeof(cui_log_buffer));
+    char work[MW_JSON_STR_MAX];
+    char *line;
+    size_t count = 0;
+
+    if (!log) {
+        /* cui_state allocates; on the (never expected) failure the page
+         * falls through showing an empty console rather than crashing. */
+        return;
+    }
+    if (cleared_set && strcmp(cleared_tail, dashboard->events) == 0 &&
+        log->count == 0) {
+        /* User cleared this exact tail: stay empty. cui_log_clear already
+         * emptied the buffer, so nothing to rebuild. */
+        return;
+    }
+    cui_log_init(log, lines, (int)(sizeof lines / sizeof lines[0]), text,
+                 sizeof text);
+    (void)snprintf(work, sizeof work, "%s", dashboard->events);
+    line = work;
+    while (line && *line && count < MW_UI_MAX_EVENT_LINES) {
+        char *nl = strchr(line, '\n');
+        const char *stamp, *level, *message;
+        if (nl)
+            *nl = '\0';
+        if (line[0]) {
+            if (parse_line(line, &stamp, &level, &message)) {
+                cui_log_append_text(log, level_of(level),
+                                    stamp_seconds(stamp), message, -1);
+            } else {
+                cui_log_append_text(log, CUI_LOG_INFO, 0.0, line, -1);
+            }
+            count++;
+        }
+        if (!nl)
+            break;
+        line = nl + 1;
+    }
+}
 
 void draw_event_log(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard)
 {
-    char lines[MW_JSON_STR_MAX];
-    char *line;
-    size_t count = 0;
-
     (void)socket_path;
 
-    (void)snprintf(lines, sizeof lines, "%s", dashboard->events);
-    line = lines;
-
-    cui_column(ui, .pad = 24, .gap = 12, .width = CUI_FILL) {
+    cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
+               .width = CUI_FILL) {
         cui_heading(ui, text.event_log, 2);
         cui_secondary(ui, text.event_log_description);
-        if (cui_button(ui, text.refresh, .variant = CUI_BUTTON_SECONDARY))
+        if (cui_button(ui, text.refresh, .variant = CUI_BUTTON_SECONDARY)) {
+            /* An explicit Refresh re-shows a cleared view of the same tail. */
+            cleared_set = 0;
             dashboard->refresh_now = 1;
+        }
 
         if (!dashboard->events_ok) {
+            /* DESIGN 6.3: never show "no events" when the problem is that
+             * the daemon cannot be reached. */
             cui_alert(ui, text.events_unavailable, .tone = CUI_TONE_DANGER);
         } else {
-            cui_scroll(ui, .id = "events", .height = CUI_PX(360),
-                       .width = CUI_FILL, .gap = 4, .fade_edges = true) {
-                while (line && *line && count < MW_UI_MAX_EVENT_LINES) {
-                    char *nl = strchr(line, '\n');
+            cui_log_buffer *log =
+                cui_state(ui, cui_make_id(ui, "events-log"),
+                          sizeof(cui_log_buffer));
 
-                    if (nl)
-                        *nl = '\0';
-                    if (line[0]) {
-                        cui_secondary(ui, line);
-                        count++;
-                    }
-                    if (!nl)
-                        break;
-                    line = nl + 1;
-                }
-                if (count == 0)
-                    cui_secondary(ui, text.no_events);
+            fill_log(ui, dashboard);
+            cui_log_view(ui, "events", log, .height = 420, .timestamps = true);
+            /* If the user just pressed Clear, the buffer is empty now;
+             * remember this tail so fill_log does not resurrect it. */
+            if (log->count == 0 && dashboard->events[0] != '\0') {
+                (void)snprintf(cleared_tail, sizeof cleared_tail, "%s",
+                               dashboard->events);
+                cleared_set = 1;
+            } else if (log->count > 0) {
+                cleared_set = 0;
             }
+            if (dashboard->events[0] == '\0')
+                cui_secondary(ui, text.no_events);
         }
     }
 }
