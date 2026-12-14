@@ -3,6 +3,8 @@
 #include <cui/cui_app.h>
 #include <mw/branding.h>
 #include <mw/ipc.h>
+#include <stdio.h>
+#include <stdlib.h>
 
 #include "daemon_client.h"
 #include "ui.h"
@@ -14,9 +16,16 @@ int main(void)
     char socket_path[128];
     double refresh_at = 0.0;
     int last_tab = 0;
+    const char *demo = getenv("MW_UI_DEMO_STATE");
 
     if (mw_ipc_default_path(socket_path, sizeof socket_path) != MW_OK)
         return 1;
+    if (demo && !demo_apply(&dashboard, demo)) {
+        fprintf(stderr, "unknown MW_UI_DEMO_STATE: %s\n", demo);
+        return 1;
+    }
+    if (demo)
+        last_tab = dashboard.tab;
     app = cui_app_create(&(cui_app_desc){
         .title = MW_PRODUCT_NAME, .width = 480, .height = 560 });
     if (!app)
@@ -32,49 +41,56 @@ int main(void)
         }
 
         if (dashboard.refresh_now || now >= refresh_at) {
-            dashboard.connected = read_status(socket_path, &dashboard.status);
-            dashboard.events_ok = read_events(socket_path, dashboard.events,
-                                              sizeof dashboard.events);
-            if (dashboard.tab == 2) {
-                dashboard.settings.ok =
-                    read_settings(socket_path, &dashboard.settings,
-                                  !dashboard.settings.loaded);
-                dashboard.kill_switch.ok =
-                    read_kill_switch_settings(socket_path, &dashboard.kill_switch,
-                                              !dashboard.kill_switch.loaded);
-                dashboard.dns.ok =
-                    read_dns_settings(socket_path, &dashboard.dns,
-                                      !dashboard.dns.loaded);
-                dashboard.geo.ok =
-                    read_geo_settings(socket_path, &dashboard.geo,
-                                      !dashboard.geo.loaded);
-                if (dashboard.settings.ok)
-                    dashboard.settings.loaded = 1;
-                if (dashboard.kill_switch.ok)
-                    dashboard.kill_switch.loaded = 1;
-                if (dashboard.dns.ok)
-                    dashboard.dns.loaded = 1;
-                if (dashboard.geo.ok)
-                    dashboard.geo.loaded = 1;
+            if (demo) {
+                (void)demo_apply(&dashboard, demo);
             } else {
-                dashboard.settings.loaded = 0; /* reload the form next visit */
-                dashboard.kill_switch.loaded = 0;
-                dashboard.dns.loaded = 0;
-                dashboard.geo.loaded = 0;
-            }
-            if (dashboard.tab == 3 && !dashboard.profiles.loaded) {
-                dashboard.profiles.ok =
-                    read_profiles(socket_path, &dashboard.profiles);
-                dashboard.profiles.loaded = dashboard.profiles.ok;
-            } else if (dashboard.tab != 3) {
-                dashboard.profiles.loaded = 0;
+                dashboard.connected =
+                    read_status(socket_path, &dashboard.status);
+                dashboard.events_ok =
+                    read_events(socket_path, dashboard.events,
+                                sizeof dashboard.events);
+                if (dashboard.tab == 2) {
+                    dashboard.settings.ok =
+                        read_settings(socket_path, &dashboard.settings,
+                                      !dashboard.settings.loaded);
+                    dashboard.kill_switch.ok = read_kill_switch_settings(
+                        socket_path, &dashboard.kill_switch,
+                        !dashboard.kill_switch.loaded);
+                    dashboard.dns.ok =
+                        read_dns_settings(socket_path, &dashboard.dns,
+                                          !dashboard.dns.loaded);
+                    dashboard.geo.ok =
+                        read_geo_settings(socket_path, &dashboard.geo,
+                                          !dashboard.geo.loaded);
+                    if (dashboard.settings.ok)
+                        dashboard.settings.loaded = 1;
+                    if (dashboard.kill_switch.ok)
+                        dashboard.kill_switch.loaded = 1;
+                    if (dashboard.dns.ok)
+                        dashboard.dns.loaded = 1;
+                    if (dashboard.geo.ok)
+                        dashboard.geo.loaded = 1;
+                } else {
+                    /* Reload the form next visit. */
+                    dashboard.settings.loaded = 0;
+                    dashboard.kill_switch.loaded = 0;
+                    dashboard.dns.loaded = 0;
+                    dashboard.geo.loaded = 0;
+                }
+                if (dashboard.tab == 3 && !dashboard.profiles.loaded) {
+                    dashboard.profiles.ok =
+                        read_profiles(socket_path, &dashboard.profiles);
+                    dashboard.profiles.loaded = dashboard.profiles.ok;
+                } else if (dashboard.tab != 3) {
+                    dashboard.profiles.loaded = 0;
+                }
             }
             dashboard.refresh_now = 0;
             refresh_at = now + 1.0;
         }
 
         const char *tabs[] = { text.dashboard, text.event_log,
-                                      text.settings, text.profiles };
+                               text.settings, text.profiles };
 
         cui_tabs(ui, "main", tabs, 4, &dashboard.tab,
                  .variant = CUI_TABS_PILL);

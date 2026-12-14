@@ -1,0 +1,172 @@
+/* Fixed UI states for screenshots (task R2). Active only when the environment
+ * variable MW_UI_DEMO_STATE names one of the states below; the app then reads
+ * no daemon socket at all. scripts/ui_shots.sh renders them into
+ * docs/screenshots/. */
+#include <stdio.h>
+#include <string.h>
+
+#include <mw/ipcheck.h>
+#include <mw/json.h>
+#include <mw/profile.h>
+
+#include "ui.h"
+
+#define DEMO_HEAD \
+    "\"pid\":4242,\"ok\":1,\"status\":\"running\",\"version\":\"0.1.0\""
+
+/* Documentation ranges only (RFC 5737 / RFC 3849): never a real address. */
+static const char status_protected[] =
+    "{" DEMO_HEAD ",\"ip\":\"203.0.113.42\",\"country\":\"Netherlands\","
+    "\"region\":\"North Holland\",\"city\":\"Amsterdam\",\"tunnel\":1,"
+    "\"killswitch\":\"armed-ok\"}";
+static const char status_paused[] =
+    "{" DEMO_HEAD ",\"ip\":\"203.0.113.42\",\"country\":\"Netherlands\","
+    "\"region\":\"North Holland\",\"city\":\"Amsterdam\",\"tunnel\":1,"
+    "\"killswitch\":\"paused-by-user\",\"pause_seconds\":287}";
+static const char status_blocked_ip[] =
+    "{" DEMO_HEAD ",\"ip\":\"198.51.100.7\",\"country\":\"Germany\","
+    "\"region\":\"Hesse\",\"city\":\"Frankfurt\",\"tunnel\":0,"
+    "\"killswitch\":\"blocked-ip-changed\"}";
+static const char status_blocked_no_connection[] =
+    "{" DEMO_HEAD ",\"ip\":\"\",\"tunnel\":0,"
+    "\"killswitch\":\"blocked-no-connection\"}";
+static const char status_inactive[] =
+    "{" DEMO_HEAD ",\"ip\":\"\",\"tunnel\":0,\"killswitch\":\"init\"}";
+
+static const char events_text[] =
+    "2026-03-14 09:12:04 INFO  daemon started, expected IP 203.0.113.42\n"
+    "2026-03-14 09:12:05 INFO  kill switch armed, 2 interfaces protected\n"
+    "2026-03-14 09:12:09 INFO  public IP is 203.0.113.42 via tun0\n"
+    "2026-03-14 09:18:31 WARN  public IP changed to 198.51.100.7, "
+    "all traffic blocked\n"
+    "2026-03-14 09:19:02 INFO  resumed by user, expected IP 203.0.113.42\n"
+    "2026-03-14 09:19:02 INFO  public IP is 203.0.113.42 via tun0\n";
+
+static int parse_status(dashboard_state *d, const char *json)
+{
+    return mw_json_parse(json, strlen(json), &d->status) == MW_OK;
+}
+
+static void fill_settings(dashboard_state *d)
+{
+    d->settings.ok = 1;
+    d->settings.loaded = 1;
+    d->settings.interval = 30;
+    (void)snprintf(d->settings.endpoints[0], sizeof d->settings.endpoints[0],
+                   "%s", "https://check.example.org/ip/{ip}");
+    (void)snprintf(d->settings.interfaces, sizeof d->settings.interfaces,
+                   "%s", "wlan0 1\ntun0 2");
+
+    d->kill_switch.ok = 1;
+    d->kill_switch.loaded = 1;
+    d->kill_switch.enabled = 1;
+    (void)snprintf(d->kill_switch.expected, sizeof d->kill_switch.expected,
+                   "%s", "203.0.113.42");
+    (void)snprintf(d->kill_switch.pins[0], sizeof d->kill_switch.pins[0],
+                   "%s", "198.51.100.9:51820");
+    d->kill_switch.pin_count = 1;
+    d->kill_switch.allow_lan = 1;
+    d->kill_switch.auto_resume = 30;
+
+    d->dns.ok = 1;
+    d->dns.loaded = 1;
+    d->dns.enabled = 1;
+    d->dns.mode = 2; /* DoT */
+    d->dns.takeover = 1;
+    (void)snprintf(d->dns.listen, sizeof d->dns.listen, "%s", "127.0.0.1:53");
+    (void)snprintf(d->dns.upstream, sizeof d->dns.upstream, "%s",
+                   "9.9.9.9:53");
+    (void)snprintf(d->dns.dot, sizeof d->dns.dot, "%s", "dns.quad9.net:853");
+
+    d->geo.ok = 1;
+    d->geo.loaded = 1;
+    d->geo.mode = 2; /* offline database */
+    (void)snprintf(d->geo.path, sizeof d->geo.path, "%s",
+                   "/usr/share/GeoIP/GeoLite2-City.mmdb");
+}
+
+static void fill_profiles(dashboard_state *d, int count)
+{
+    mw_profile *p;
+
+    d->profiles.ok = 1;
+    d->profiles.loaded = 1;
+    if (count < 1)
+        return;
+    p = &d->profiles.set.items[0];
+    (void)snprintf(p->name, sizeof p->name, "%s", "netherlands");
+    (void)snprintf(p->expect_ip, sizeof p->expect_ip, "%s", "203.0.113.42");
+    (void)snprintf(p->country, sizeof p->country, "%s", "NL");
+    p->tz_mode = MW_TZ_CUSTOM;
+    (void)snprintf(p->tz, sizeof p->tz, "%s", "Europe/Amsterdam");
+    (void)snprintf(p->locale, sizeof p->locale, "%s", "nl-NL,en");
+
+    p = &d->profiles.set.items[1];
+    (void)snprintf(p->name, sizeof p->name, "%s", "united-states");
+    (void)snprintf(p->expect_ip, sizeof p->expect_ip, "%s", "198.51.100.7");
+    (void)snprintf(p->country, sizeof p->country, "%s", "US");
+    p->tz_mode = MW_TZ_FOLLOW_IP;
+    (void)snprintf(p->locale, sizeof p->locale, "%s", "en-US");
+    d->profiles.set.count = 2;
+}
+
+/* Fills d from scratch for the named state; 1 when the name was known. */
+int demo_apply(dashboard_state *d, const char *name)
+{
+    memset(d, 0, sizeof *d);
+    d->connected = 1;
+    d->events_ok = 1;
+    fill_settings(d);
+    fill_profiles(d, 2);
+    (void)snprintf(d->events, sizeof d->events, "%s", events_text);
+    (void)parse_status(d, status_protected);
+
+    if (strcmp(name, "dashboard-unreachable") == 0) {
+        d->connected = 0;
+        d->events_ok = 0;
+        return 1;
+    }
+    if (strcmp(name, "dashboard-protected") == 0)
+        return 1; /* the defaults above */
+    if (strcmp(name, "dashboard-inactive") == 0)
+        return parse_status(d, status_inactive);
+    if (strcmp(name, "dashboard-paused") == 0)
+        return parse_status(d, status_paused);
+    if (strcmp(name, "dashboard-blocked-ip") == 0)
+        return parse_status(d, status_blocked_ip);
+    if (strcmp(name, "dashboard-blocked-no-connection") == 0)
+        return parse_status(d, status_blocked_no_connection);
+    if (strcmp(name, "eventlog") == 0) {
+        d->tab = 1;
+        return 1;
+    }
+    if (strcmp(name, "eventlog-empty") == 0) {
+        d->tab = 1;
+        d->events[0] = '\0';
+        return 1;
+    }
+    if (strcmp(name, "settings") == 0) {
+        d->tab = 2;
+        return 1;
+    }
+    if (strcmp(name, "settings-unreachable") == 0) {
+        d->tab = 2;
+        d->connected = 0;
+        d->events_ok = 0;
+        memset(&d->settings, 0, sizeof d->settings);
+        memset(&d->kill_switch, 0, sizeof d->kill_switch);
+        memset(&d->dns, 0, sizeof d->dns);
+        memset(&d->geo, 0, sizeof d->geo);
+        return 1;
+    }
+    if (strcmp(name, "profiles") == 0) {
+        d->tab = 3;
+        return 1;
+    }
+    if (strcmp(name, "profiles-empty") == 0) {
+        d->tab = 3;
+        fill_profiles(d, 0);
+        return 1;
+    }
+    return 0;
+}

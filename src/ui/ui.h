@@ -139,4 +139,8 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
 void draw_profiles(cui_ctx *ui, const char *socket_path,
                    profiles_state *profiles);
 
+/* Fills d with a fixed state from MW_UI_DEMO_STATE (demo.c). 1 when the name
+ * was known. Only the screenshot harness sets that variable. */
+int demo_apply(dashboard_state *d, const char *name);
+
 #endif /* MW_UI_H */
