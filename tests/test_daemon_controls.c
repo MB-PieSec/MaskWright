@@ -367,6 +367,37 @@ int main(void)
         MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 0);
     }
 
+    {
+        uint64_t value;
+
+        /* Appearance starts dark, neutral, full motion. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":9,\"cmd\":\"appearance-settings\"}",
+                           9, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "theme", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "accent", &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, "reduce_motion", &value) && value == 0);
+
+        /* An out-of-range theme, accent or motion is refused and must leave
+         * the stored values alone. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":9,\"cmd\":\"set-appearance\","
+                           "\"theme\":3,\"accent\":0,\"reduce_motion\":0}",
+                           9, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":9,\"cmd\":\"set-appearance\","
+                           "\"theme\":0,\"accent\":8,\"reduce_motion\":0}",
+                           9, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":9,\"cmd\":\"set-appearance\","
+                           "\"theme\":0,\"accent\":0,\"reduce_motion\":2}",
+                           9, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":9,\"cmd\":\"appearance-settings\"}",
+                           9, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "theme", &value) && value == 1);
+    }
+
     MW_CHECK(send_json(socket_path,
                        "{\"id\":2,\"cmd\":\"pause\",\"seconds\":1}",
                        2, &reply) == -1);
@@ -488,6 +519,10 @@ int main(void)
                            "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":1,"
                            "\"url\":\"https://127.0.0.1/{ip}\",\"path\":\"\"}",
                            8, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":9,\"cmd\":\"set-appearance\","
+                           "\"theme\":0,\"accent\":4,\"reduce_motion\":1}",
+                           9, &reply) == 1);
 
         len = read_file(config_path, saved, sizeof saved);
         MW_CHECK(len > 0);
@@ -496,6 +531,9 @@ int main(void)
             MW_CHECK(strstr(saved, "endpoint0 = https://127.0.0.1:9/ip") !=
                      NULL);
             MW_CHECK(strstr(saved, "geo_mode = 1") != NULL);
+            MW_CHECK(strstr(saved, "ui_theme = 0") != NULL);
+            MW_CHECK(strstr(saved, "ui_accent = 4") != NULL);
+            MW_CHECK(strstr(saved, "ui_reduce_motion = 1") != NULL);
         }
 
         (void)kill(pid, SIGTERM);
@@ -521,6 +559,12 @@ int main(void)
         MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 1);
         stored = mw_json_str(&reply, "url");
         MW_CHECK(stored && strcmp(stored, "https://127.0.0.1/{ip}") == 0);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":9,\"cmd\":\"appearance-settings\"}",
+                           9, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "theme", &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, "accent", &value) && value == 4);
+        MW_CHECK(mw_json_uint(&reply, "reduce_motion", &value) && value == 1);
     }
 
     (void)kill(pid, SIGTERM);

@@ -63,6 +63,17 @@ typedef struct geo_settings_state {
     const char *notice;
 } geo_settings_state;
 
+typedef struct appearance_settings_state {
+    int ok;
+    int loaded;
+    int theme;   /* 0 light, 1 dark, 2 follow the system */
+    int accent;  /* cui_accent index */
+    int reduce_motion;
+    int dirty; /* edited since the last load or successful save */
+    cui_tone notice_tone;
+    const char *notice;
+} appearance_settings_state;
+
 typedef struct profiles_state {
     mw_profile_set set;
     int ok;
@@ -78,6 +89,7 @@ typedef struct dashboard_state {
     kill_switch_settings_state kill_switch;
     dns_settings_state dns;
     geo_settings_state geo;
+    appearance_settings_state appearance;
     profiles_state profiles;
     int connected;
     int events_ok;

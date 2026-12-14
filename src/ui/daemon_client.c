@@ -437,6 +437,46 @@ int write_geo_settings(const char *socket_path,
     return send_control(socket_path, request, 8);
 }
 
+int read_appearance_settings(const char *socket_path,
+                             appearance_settings_state *s, int load_form)
+{
+    static const char request[] =
+        "{\"id\":9,\"cmd\":\"appearance-settings\"}";
+    mw_json_obj parsed;
+    uint64_t theme, accent, motion;
+
+    if (!s)
+        return 0;
+    if (call_daemon(socket_path, request, 9, &parsed) != 1)
+        return 0;
+    if (!mw_json_uint(&parsed, "theme", &theme) || theme > 2 ||
+        !mw_json_uint(&parsed, "accent", &accent) || accent > 7 ||
+        !mw_json_uint(&parsed, "reduce_motion", &motion) || motion > 1)
+        return 0;
+    s->ok = 1;
+    if (!load_form)
+        return 1;
+    s->theme = (int)theme;
+    s->accent = (int)accent;
+    s->reduce_motion = (int)motion;
+    return 1;
+}
+
+int write_appearance_settings(const char *socket_path,
+                              const appearance_settings_state *s)
+{
+    char request[160];
+    int n;
+
+    n = snprintf(request, sizeof request,
+                 "{\"id\":9,\"cmd\":\"set-appearance\",\"theme\":%d,"
+                 "\"accent\":%d,\"reduce_motion\":%d}",
+                 s->theme, s->accent, s->reduce_motion);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    return send_control(socket_path, request, 9);
+}
+
 int read_profiles(const char *socket_path, profiles_state *profiles)
 {
     static const char request[] = "{\"id\":5,\"cmd\":\"profiles\"}";

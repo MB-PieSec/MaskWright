@@ -96,6 +96,10 @@ static void fill_settings(dashboard_state *d)
     d->geo.mode = 2; /* offline database */
     (void)snprintf(d->geo.path, sizeof d->geo.path, "%s",
                    "/usr/share/GeoIP/GeoLite2-City.mmdb");
+
+    d->appearance.ok = 1;
+    d->appearance.loaded = 1;
+    d->appearance.theme = 1; /* dark */
 }
 
 static void fill_profiles(dashboard_state *d, int count)
@@ -143,6 +147,10 @@ int demo_apply(dashboard_state *d, const char *name)
     }
     if (strcmp(name, "dashboard-protected") == 0)
         return 1; /* the defaults above */
+    if (strcmp(name, "dashboard-protected-light") == 0) {
+        d->appearance.theme = 0; /* the light theme must look right too */
+        return 1;
+    }
     if (strcmp(name, "dashboard-inactive") == 0)
         return parse_status(d, status_inactive);
     if (strcmp(name, "dashboard-paused") == 0)
@@ -179,6 +187,11 @@ int demo_apply(dashboard_state *d, const char *name)
         d->settings.section = 2;
         return 1;
     }
+    if (strcmp(name, "settings-appearance") == 0) {
+        d->tab = 2;
+        d->settings.section = 3;
+        return 1;
+    }
     if (strcmp(name, "settings-unreachable") == 0) {
         d->tab = 2;
         d->connected = 0;
@@ -187,6 +200,7 @@ int demo_apply(dashboard_state *d, const char *name)
         memset(&d->kill_switch, 0, sizeof d->kill_switch);
         memset(&d->dns, 0, sizeof d->dns);
         memset(&d->geo, 0, sizeof d->geo);
+        memset(&d->appearance, 0, sizeof d->appearance);
         return 1;
     }
     if (strcmp(name, "profiles") == 0) {

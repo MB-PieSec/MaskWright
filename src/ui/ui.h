@@ -156,6 +156,28 @@ typedef struct ui_strings {
     const char *dns_mode_hint;
     const char *dns_takeover_hint;
     const char *dns_takeover_off_hint;
+    const char *settings_tab_appearance;
+    const char *appearance_description;
+    const char *appearance_theme;
+    const char *appearance_theme_hint;
+    const char *appearance_light;
+    const char *appearance_dark;
+    const char *appearance_system;
+    const char *appearance_accent;
+    const char *appearance_motion;
+    const char *appearance_motion_hint;
+    const char *appearance_save;
+    const char *appearance_saved;
+    const char *appearance_invalid;
+    const char *appearance_unavailable;
+    const char *appearance_accent_neutral;
+    const char *appearance_accent_violet;
+    const char *appearance_accent_blue;
+    const char *appearance_accent_green;
+    const char *appearance_accent_amber;
+    const char *appearance_accent_orange;
+    const char *appearance_accent_coral;
+    const char *appearance_accent_rose;
 } ui_strings;
 
 extern const ui_strings text;

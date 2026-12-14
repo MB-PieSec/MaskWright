@@ -252,7 +252,67 @@ static void dns_tab(cui_ctx *ui, const char *socket_path,
     }
 }
 
-/* Unchanged controls until R7b restyles this tab and adds Appearance. */
+/* Theme, accent and reduced motion (R7b1). The UI applies what the daemon
+ * reports, so a failed save leaves the window as it was. */
+static void appearance_tab(cui_ctx *ui, const char *socket_path,
+                           dashboard_state *dashboard)
+{
+    const char *themes[] = { text.appearance_light, text.appearance_dark,
+                             text.appearance_system };
+    const char *accents[] = {
+        text.appearance_accent_neutral, text.appearance_accent_violet,
+        text.appearance_accent_blue,   text.appearance_accent_green,
+        text.appearance_accent_amber,  text.appearance_accent_orange,
+        text.appearance_accent_coral,  text.appearance_accent_rose
+    };
+    appearance_settings_state *look = &dashboard->appearance;
+
+    cui_card(ui, .id = "appearance-settings", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        cui_heading(ui, text.settings_tab_appearance, 3);
+        cui_secondary(ui, text.appearance_description);
+        if (!look->ok) {
+            cui_alert(ui, text.appearance_unavailable,
+                      .tone = CUI_TONE_DANGER);
+        } else {
+            int theme = look->theme;
+            int accent = look->accent;
+            bool reduce = look->reduce_motion != 0;
+
+            cui_label(ui, text.appearance_theme);
+            if (cui_segmented(ui, "appearance-theme", themes, 3, &theme,
+                              .full_width = true)) {
+                look->theme = theme;
+                look->dirty = 1;
+            }
+            note(ui, text.appearance_theme_hint, 0);
+            cui_label(ui, text.appearance_accent);
+            if (cui_select(ui, "appearance-accent", accents, 8, &accent,
+                           .width = CUI_FILL)) {
+                look->accent = accent;
+                look->dirty = 1;
+            }
+            if (cui_switch(ui, text.appearance_motion, &reduce,
+                           .description = NULL)) {
+                look->reduce_motion = reduce ? 1 : 0;
+                look->dirty = 1;
+            }
+            note(ui, text.appearance_motion_hint, 0);
+            if (apply_row(ui, text.appearance_save, look->dirty)) {
+                save_done(ui, write_appearance_settings(socket_path, look),
+                          text.appearance_saved, text.appearance_invalid,
+                          text.appearance_unavailable, &look->dirty,
+                          &look->notice, &look->notice_tone);
+                if (look->dirty == 0)
+                    (void)read_appearance_settings(socket_path, look, 1);
+            }
+            if (look->notice)
+                cui_alert(ui, look->notice, .tone = look->notice_tone);
+        }
+    }
+}
+
+/* Unchanged controls until R7b2 restyles this tab. */
 static void network_tab(cui_ctx *ui, const char *socket_path,
                         dashboard_state *dashboard)
 {
@@ -405,7 +465,8 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
 {
     settings_state *settings = &dashboard->settings;
     const char *tabs[] = { text.settings_tab_ks, text.settings_tab_dns,
-                           text.settings_tab_network };
+                           text.settings_tab_network,
+                           text.settings_tab_appearance };
     char stored[160];
 
     cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
@@ -414,10 +475,11 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
         cui_secondary(ui, text.settings_description);
         /* The tag sits by the tabs so it stays visible above a long tab. */
         cui_row(ui, .gap = MW_UI_SPACE_3, .align = CUI_ALIGN_CENTER) {
-            (void)cui_tabs(ui, "settings-tabs", tabs, 3, &settings->section,
+            (void)cui_tabs(ui, "settings-tabs", tabs, 4, &settings->section,
                            .variant = CUI_TABS_UNDERLINE);
             if ((settings->section == 0 && dashboard->kill_switch.dirty) ||
-                (settings->section == 1 && dashboard->dns.dirty))
+                (settings->section == 1 && dashboard->dns.dirty) ||
+                (settings->section == 3 && dashboard->appearance.dirty))
                 cui_badge(ui, text.unsaved, .tone = CUI_TONE_WARNING);
         }
         switch (settings->section) {
@@ -426,6 +488,9 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
             break;
         case 1:
             dns_tab(ui, socket_path, dashboard);
+            break;
+        case 3:
+            appearance_tab(ui, socket_path, dashboard);
             break;
         default:
             network_tab(ui, socket_path, dashboard);

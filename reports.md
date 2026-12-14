@@ -3766,3 +3766,200 @@ the new Appearance tab (theme, accent, reduce motion). Do not start until you
 confirm R7a.
 
 Confirmed by owner: 2026-12-14
+
+## Task R7b1: Appearance end to end — awaiting your confirmation (2026-12-14 21:05 +0330)
+
+**What I did**
+Theme, accent and reduced motion are now real settings that the daemon owns and
+the UI applies. You asked to extend the daemon rather than add a second config
+file, so the daemon gained three settings (`ui_theme`, `ui_accent`,
+`ui_reduce_motion`) in the same `settings.conf`, read at startup and rewritten
+on every save, plus two IPC commands (`appearance-settings` to read,
+`set-appearance` to write) that follow the DNS and geo pattern. Settings has a
+fourth tab, Appearance, with a Light / Dark / Follow system switch, an accent
+dropdown, a "Reduce motion" switch and one Apply that stays disabled until
+something changes; a successful save shows a toast, a failure stays inline, and
+the "Unsaved changes" tag covers this tab too. The UI reads the saved values
+before it opens the window and applies them, so it starts in the saved theme
+without a flash, and reapplies only when a value actually changes. Because the
+daemon is the only store, a failed save leaves the window exactly as it was.
+
+**Files changed**
+- `src/daemon/main.c` — `ui_theme` / `ui_accent` / `ui_reduce_motion` in the
+  daemon state (default dark, neutral, full motion), a tiny `config_int()` reader
+  used by `load_config`, three keys written by `save_config`, and the
+  `appearance-settings` / `set-appearance` handlers with range checks and a log
+  line, dispatched next to the geo commands.
+- `src/ui/daemon_client.c` / `.h` — `read_appearance_settings()` and
+  `write_appearance_settings()` on IPC id 9; the read has a `load_form` flag like
+  its neighbours so a live refresh cannot overwrite the form.
+- `src/ui/state.h` — `appearance_settings_state` (theme, accent, reduce motion,
+  dirty, notice) and its member on `dashboard_state`.
+- `src/ui/main.c` — reads appearance before `cui_app_create` (theme, accent and
+  `follow_system_theme` in the window description, motion right after), reads it
+  again on every one-second refresh on any page, and applies it once per change.
+- `src/ui/page_settings.c` — the Appearance tab and its Apply gating; the tab
+  strip and the unsaved badge now include section 3.
+- `src/ui/ui.h` / `src/ui/strings.c` — 22 strings: tab name, description, theme
+  and accent labels, the three theme choices, eight accent names, the motion
+  hint, Apply/toast/error wording.
+- `src/ui/demo.c`, `scripts/ui_shots.sh` — Appearance demo state and a
+  light-theme dashboard state; shot list now 18 states.
+- `tests/test_daemon_controls.c` — appearance defaults (dark/neutral/full
+  motion), rejection of theme 3, accent 8 and motion 2 leaving the stored values
+  alone, the three keys present in the settings file, and the values coming back
+  after a daemon restart.
+- `tests/test_settings_ui.c` — the Appearance tab's Apply gating: a clean form
+  saves nothing, a dirty one reports the unreachable daemon inline.
+- `docs/screenshots/*.png` — all re-shot (they are dark now, see the decision
+  below) plus `settings-appearance.png` and `dashboard-protected-light.png`.
+- `docs/PROGRESS.md` — R7b split into R7b1 (this task) and R7b2 (Network restyle).
+
+**How I verified it**
+- `cmake --build build --clean-first -j` -> **0 warnings, 0 errors**;
+  `ctest --test-dir build` -> **100% tests passed out of 33**.
+- `DISPLAY=:0 ./scripts/ui_shots.sh` -> 18 shots; I looked at
+  `settings-appearance.png` (three theme choices, accent dropdown, motion switch,
+  disabled Apply), `settings.png`, `settings-dns.png`, `settings-unsaved.png`,
+  `eventlog.png` and the dark dashboard states; `dashboard-protected-light.png`
+  shows the light theme still renders correctly after the R3 palette work.
+- Live end-to-end, not just demo data: ran the real daemon and the real UI
+  against the default socket in a private mount namespace (so `/run/maskwright`
+  could be created without root), with `ui_theme = 0` in the daemon's settings
+  file. The UI read it, connected ("Connected"), and rendered light — which
+  proves the read path, the apply path and the daemon's config load together.
+
+**How YOU can verify it**
+1. `cmake --build build -j && ctest --test-dir build --output-on-failure`
+2. `DISPLAY=:0 ./scripts/ui_shots.sh`; open `docs/screenshots/settings-appearance.png`
+   and `docs/screenshots/dashboard-protected-light.png`.
+3. With a daemon running (see the commands from earlier: one-time
+   `sudo install -d -o "$USER" /run/maskwright`, then `maskwright-daemon
+   --fw-backend mock --endpoint https://api.ipify.org ...`), start
+   `./build/maskwright`: Settings -> Appearance, pick Light, press Apply.
+   The window changes at once and `grep ui_theme` in the daemon's `--config`
+   file shows `ui_theme = 0`. Restart the UI: it opens light.
+4. Stop the daemon, change the theme and press Apply: the red inline error
+   appears, the tag stays, and the window keeps the theme it had.
+
+**UI delivered**
+The Appearance tab: Light / Dark / Follow system, accent dropdown, Reduce motion
+switch, one Apply with dirty gating and toast/inline feedback, applied to the
+whole window and kept across restarts.
+
+**Not tested / known gaps**
+- "Follow system" is plumbed through CUI (`follow_system_theme`) but this host is
+  an X11 session; whether the desktop setting is picked up cannot be verified
+  headlessly, and on Linux it depends on what CUI's X11 backend can read. Worth
+  a manual click on your desktop; if it stays on the current theme there, that is
+  CUI's platform support, not our plumbing.
+- The accent change is applied with `cui_set_accent`, but the dashboard has few
+  accent-coloured surfaces, so the visible difference is mainly focus rings and
+  primary buttons. I did not shoot eight accent variants.
+- No automated test for `main.c`'s apply step (it is the frame loop); the live
+  run above is the evidence.
+- Tab clicking still cannot be automated (CUI's tab ids are internal hashes), and
+  the appearance IPC write path is covered by the daemon test, not by a UI click
+  against a live daemon.
+- Network tab is untouched (R7b2), as before.
+- Settings file line still shows the compiled-in default path even when the
+  daemon is started with `--config` (same known gap as R7a).
+
+**Risks or decisions I made**
+- **Split R7b**: the daemon change you asked for plus the Appearance tab is one
+  coherent, UI-complete task; the Network restyle stays as R7b2. Nothing merged,
+  nothing skipped.
+- **Split the daemon change into an approved architecture change**: new IPC
+  commands `appearance-settings` / `set-appearance` (read/write, id 9) and three
+  keys in `settings.conf`. No new dependency and no new file format.
+- **Default theme is dark**, as DESIGN §4/§76 assumes. That is why every
+  screenshot changed. If you would rather ship "Follow system" as the default,
+  it is one line (the `d.ui_theme = 1` in `src/daemon/main.c`), and existing
+  settings files are not affected.
+- Accent is stored as the index into the UI's accent list (0-7), not a name; the
+  daemon only range-checks it, so the names can change without a config
+  migration.
+- Appearance is stored in the daemon even though the daemon never uses it. That
+  is what you chose; the alternative was a UI-local file.
+- `DESIGN.md` and `AGENTS(1).md` remain untracked; I did not add them.
+
+**Proposed next task**
+R7b2: Settings, Network tab restyle — hints under each option, one Apply with
+dirty gating and toast/inline feedback, and the interface list as a read-only
+card. Do not start until you confirm R7b1.
+
+## Task R7b1 — revision 2: Profiles page clipped — awaiting your confirmation (2026-12-14 21:12 +0330)
+
+**What I did**
+You were right, and it was not your machine. The Profiles page put its own
+scroll box (fixed at 480 px tall) inside the shell's content scroll. On a
+normal window that cut the page off at 480 px: the last profile card was sliced
+through the middle, the Locale field and the Delete button were unreachable,
+and the bottom of the window stayed empty — which reads exactly as "the page did
+not load". The data was always there; the live profile came back from the daemon
+correctly. I removed the inner scroll so the page uses the shell's content area
+like every other page, and the page now flows to the window bottom and scrolls
+as a whole. The Profiles UI test now renders at full height instead of scrolling
+an inner box.
+
+**Files changed**
+- `src/ui/page_profiles.c` — removed the `cui_scroll(.id = "profiles", .height =
+  CUI_PX(480))` wrapper and left the page as one column in the shell's content
+  scroll (most of the diff is the re-indent that follows; `git diff -w
+  src/ui/page_profiles.c` shows the real four-line change).
+- `tests/test_profiles_ui.c` — viewport 480x1600 so every card is on screen, and
+  the `cui_scroll_to(ui, "profiles", ...)` call is gone with the scroll box it
+  addressed.
+- `docs/screenshots/profiles.png`, `profiles-empty.png` — re-shot.
+
+**How I verified it**
+- Reproduced the bug live first: ran the real daemon (mock firewall) and the
+  real UI in a private mount namespace with one real profile in the daemon's
+  profiles file, opening the window on the Profiles page through a temporary
+  two-line diagnostic in `main.c` (since the page cannot be clicked headlessly;
+  the diagnostic was removed afterwards). Before the fix the card was cut at
+  480 px; after the fix the whole card is visible with its Locale field and
+  Delete button, against live daemon data.
+- I also checked the data path directly with a small harness calling
+  `read_profiles()` against a live daemon: empty set -> `ok=1 count=0`, println a
+  profile file -> `ok=1 count=1` with the right fields. So the page was never
+  failing to load, only failing to show.
+- `cmake --build build -j` -> **0 warnings, 0 errors**; `ctest --test-dir build`
+  -> **100% tests passed out of 33**; `DISPLAY=:0 ./scripts/ui_shots.sh` -> 18
+  shots, and I looked at the new `profiles.png` (full card, second card begins
+  below) and `profiles-empty.png`.
+
+**How YOU can verify it**
+1. `cmake --build build -j && ctest --test-dir build --output-on-failure`
+2. Open `docs/screenshots/profiles.png`: the first card shows Name, Expected IP,
+   Country, Timezone, IANA timezone id (when custom), Locale and Delete, and the
+   page continues below with the next card instead of being cut off.
+3. Live: start the daemon and the UI as before, click Profiles. The page fills
+   the window; the mouse wheel scrolls the page, not a small inner box.
+
+**UI delivered**
+Profiles page uses the full content area; nothing new, the clipping is gone.
+
+**Not tested / known gaps**
+- Only the clipping was fixed. The page still has no unsaved-changes gating, no
+  plain-language hints and no "one primary action" treatment: that is the R8
+  Profiles restyle, unchanged.
+- In the new screenshots the sidebar shows a pale pill on *Settings* while
+  Profiles is the selected page. That is CUI's hover highlight: the X pointer
+  happens to rest at that spot in this screenshot session, not a selection bug.
+  It is cosmetic and absent when the pointer is elsewhere.
+- Nothing else about Profiles was changed (no new fields, no behavior change).
+
+**Risks or decisions I made**
+- Removed the page's own scroll rather than making it taller. A second scroll
+  container inside the shell's one is what caused this, and every other page
+  already relies on the shell scroll.
+- The fix touches a page that is due for a full restyle in R8. The restyle will
+  replace this layout anyway; this is the smallest change that makes the page
+  usable now, as you reported it.
+
+**Proposed next task**
+R7b2: Settings, Network tab restyle (hints, dirty gating, toast/inline feedback,
+read-only interface card). Do not start until you confirm R7b1.
+
+Confirmed by owner: 2026-12-14

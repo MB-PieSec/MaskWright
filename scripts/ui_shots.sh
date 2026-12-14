@@ -29,6 +29,7 @@ states=(
     dashboard-unreachable
     dashboard-inactive
     dashboard-protected
+    dashboard-protected-light
     dashboard-paused
     dashboard-blocked-ip
     dashboard-blocked-no-connection
@@ -38,6 +39,7 @@ states=(
     settings-dns
     settings-unsaved
     settings-network
+    settings-appearance
     settings-unreachable
     profiles
     profiles-empty

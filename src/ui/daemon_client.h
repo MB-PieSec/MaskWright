@@ -24,6 +24,10 @@ int read_dns_settings(const char *socket_path, dns_settings_state *s, int load_f
 int write_dns_settings(const char *socket_path, const dns_settings_state *s);
 int read_geo_settings(const char *socket_path, geo_settings_state *s, int load_form);
 int write_geo_settings(const char *socket_path, const geo_settings_state *s);
+int read_appearance_settings(const char *socket_path,
+                             appearance_settings_state *s, int load_form);
+int write_appearance_settings(const char *socket_path,
+                              const appearance_settings_state *s);
 int read_profiles(const char *socket_path, profiles_state *profiles);
 int write_profiles(const char *socket_path, const mw_profile_set *set);
 

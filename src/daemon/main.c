@@ -44,6 +44,11 @@
 #define MW_CHECK_INTERVAL_MS 5000
 #define MW_EVENT_DELAY_MS    1000
 
+/* Accent indexes are the UI's accent list (CUI's cui_accent values). The
+ * daemon stores and range-checks them but never uses them. */
+#define MW_APPEARANCE_ACCENT_MAX 7u
+#define MW_APPEARANCE_THEME_MAX  2u
+
 /* Tells systemd that the ruleset is installed, so network-pre.target (and with
  * it the network) only starts once traffic is filtered. Implemented directly
  * instead of linking libsystemd for one datagram. */
@@ -123,6 +128,10 @@ struct daemon {
     int64_t check_interval_ms; /* fallback poll when no netlink event */
     /* Settings persistence (M5.9): empty disables loading/saving. */
     char config_path[PATH_MAX];
+    /* UI appearance (R7b1). The daemon only stores it; the UI applies it. */
+    int ui_theme;  /* 0 light, 1 dark, 2 follow the system */
+    int ui_accent; /* index into the UI's accent list */
+    int ui_reduce_motion;
 };
 
 static void usage(void)
@@ -769,6 +778,10 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
 static void reply_geo_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id);
 static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
                                 const mw_json_obj *req, uint64_t id);
+static void reply_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
+                                      uint64_t id);
+static void handle_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
+                                       const mw_json_obj *req, uint64_t id);
 
 static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     const void *body = NULL;
@@ -847,6 +860,14 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "set-geo") == 0) {
         handle_geo_settings(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "appearance-settings") == 0) {
+        reply_appearance_settings(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "set-appearance") == 0) {
+        handle_appearance_settings(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "subscribe") == 0) {
@@ -1100,6 +1121,26 @@ static mw_err open_dns(struct daemon *d)
  * the command line did not set, so a flag always wins. Every successful
  * settings change over IPC rewrites the whole file. */
 
+/* Reads one integer key, accepting only an exact number in range. Leaves *out
+ * alone on a missing or malformed value. */
+static int config_int(mw_config *cfg, const char *key, long min, long max,
+                      int *out)
+{
+    const char *value = mw_config_get(cfg, key);
+    char *end = NULL;
+    long parsed;
+
+    if (!value)
+        return 0;
+    errno = 0;
+    parsed = strtol(value, &end, 10);
+    if (errno != 0 || end == value || *end != '\0' || parsed < min ||
+        parsed > max)
+        return 0;
+    *out = (int)parsed;
+    return 1;
+}
+
 /* Reads config_path and seeds interval, endpoints, geo and DNS. Kill-switch
  * settings are only taken when --kill-switch was given: arming must stay an
  * explicit operator decision, never a side effect of an old file. A broken
@@ -1131,6 +1172,13 @@ static void load_config(struct daemon *d, int flags_interval,
             secs >= MW_POLL_MIN_S && secs <= MW_POLL_MAX_S)
             d->check_interval_ms = (int64_t)secs * 1000;
     }
+
+    /* UI appearance (R7b1): the daemon stores it, the UI applies it. */
+    (void)config_int(cfg, "ui_theme", 0, MW_APPEARANCE_THEME_MAX,
+                     &d->ui_theme);
+    (void)config_int(cfg, "ui_accent", 0, MW_APPEARANCE_ACCENT_MAX,
+                     &d->ui_accent);
+    (void)config_int(cfg, "ui_reduce_motion", 0, 1, &d->ui_reduce_motion);
 
     if (d->endpoint_count == 0 &&
         (value = mw_config_get(cfg, "endpoint_count")) != NULL) {
@@ -1310,6 +1358,13 @@ static void save_config(struct daemon *d)
     (void)mw_config_set(cfg, "geo_mode", nbuf);
     (void)mw_config_set(cfg, "geo_url", d->geo_url_text);
     (void)mw_config_set(cfg, "geo_db", d->geodb_path_text);
+
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_theme);
+    (void)mw_config_set(cfg, "ui_theme", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_accent);
+    (void)mw_config_set(cfg, "ui_accent", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_reduce_motion);
+    (void)mw_config_set(cfg, "ui_reduce_motion", nbuf);
 
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->dns_listen_text[0] ? 1 : 0);
     (void)mw_config_set(cfg, "dns_enabled", nbuf);
@@ -1642,6 +1697,48 @@ static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(conn, id);
 }
 
+static void reply_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
+                                      uint64_t id)
+{
+    char buf[160];
+    int n = snprintf(buf, sizeof buf,
+                     "{\"id\":%llu,\"ok\":1,\"theme\":%d,\"accent\":%d,"
+                     "\"reduce_motion\":%d}",
+                     (unsigned long long)id, d->ui_theme, d->ui_accent,
+                     d->ui_reduce_motion);
+
+    if (n <= 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "appearance settings reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+static void handle_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
+                                       const mw_json_obj *req, uint64_t id)
+{
+    uint64_t theme, accent, reduce_motion;
+
+    if (!mw_json_uint(req, "theme", &theme) ||
+        theme > MW_APPEARANCE_THEME_MAX ||
+        !mw_json_uint(req, "accent", &accent) ||
+        accent > MW_APPEARANCE_ACCENT_MAX ||
+        !mw_json_uint(req, "reduce_motion", &reduce_motion) ||
+        reduce_motion > 1) {
+        reply_error(d, conn, id, "invalid appearance settings");
+        return;
+    }
+    d->ui_theme = (int)theme;
+    d->ui_accent = (int)accent;
+    d->ui_reduce_motion = (int)reduce_motion;
+    log_line(d, MW_LOG_INFO,
+             "appearance changed over ipc: theme=%d, accent=%d,"
+             " reduce_motion=%d", d->ui_theme, d->ui_accent,
+             d->ui_reduce_motion);
+    save_config(d);
+    reply_ok(conn, id);
+}
+
 static void apply_resolved(struct daemon *d, const char *when)
 {
     unsigned changed = 0;
@@ -1689,6 +1786,7 @@ int main(int argc, char **argv)
     memset(&d, 0, sizeof d);
     d.check_interval_ms = MW_CHECK_INTERVAL_MS;
     d.fw_backend = "nft";
+    d.ui_theme = 1; /* dark by default (DESIGN §4) */
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {

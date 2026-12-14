@@ -49,7 +49,7 @@ int main(void)
 
     memset(&d, 0, sizeof d);
     d.profiles.ok = 1; /* pretend the daemon answered with an empty set */
-    cui_set_viewport(ui, 480, 560, 1);
+    cui_set_viewport(ui, 480, 1600, 1);
     cui_set_reduced_motion(ui, true);
     frames(ui, &d, 3);
 
@@ -59,9 +59,7 @@ int main(void)
     CHECK(d.profiles.set.count == 2);
     CHECK(d.profiles.set.count == 2 && strcmp(d.profiles.set.items[1].name, "profile2") == 0);
 
-    /* The first card's Delete starts below the scroll view, so scroll to it. */
     (void)snprintf(del, sizeof del, "%s###p0", text.profiles_remove);
-    cui_scroll_to(ui, "profiles", 300);
     frames(ui, &d, 3);
     click(ui, &d, del, 0);
     CHECK(d.profiles.set.count == 1);

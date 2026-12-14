@@ -92,6 +92,22 @@ int main(void)
     CHECK(d.kill_switch.notice_tone == CUI_TONE_DANGER);
     CHECK(d.kill_switch.dirty == 1);
 
+    /* The Appearance tab is gated the same way: a clean form saves nothing,
+     * a dirty one reports the unreachable daemon inline. */
+    d.appearance.ok = 1;
+    d.appearance.loaded = 1;
+    d.settings.section = 3;
+    frames(ui, &d, 3);
+    click(ui, &d, text.appearance_save);
+    CHECK(d.appearance.notice == NULL);
+    d.appearance.dirty = 1;
+    frames(ui, &d, 2);
+    click(ui, &d, text.appearance_save);
+    CHECK(d.appearance.notice == text.appearance_unavailable);
+    CHECK(d.appearance.dirty == 1);
+    d.appearance.dirty = 0;
+    d.appearance.notice = NULL;
+
     /* Each tab renders (no crash, no state change of its own). */
     d.settings.section = 1;
     frames(ui, &d, 3);
