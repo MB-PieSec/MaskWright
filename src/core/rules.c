@@ -447,3 +447,98 @@ mw_err mw_rules_compile_nft(const mw_rule_set *set, char *out, size_t cap,
         *used = off;
     return MW_OK;
 }
+
+static int dns_name_match(const mw_rule *r, const char *qname)
+{
+    if (r->match == MW_RULE_SITE)
+        return strcmp(r->pattern, qname) == 0;
+    if (r->match == MW_RULE_DOMAIN) {
+        size_t plen = strlen(r->pattern);
+        size_t qlen = strlen(qname);
+
+        if (r->pattern[0] == '*') { /* "*.suffix": <label>.suffix, label non-empty */
+            const char *suffix = r->pattern + 1; /* ".suffix" */
+            size_t slen = plen - 1;
+
+            return qlen > slen &&
+                   strcmp(qname + qlen - slen, suffix) == 0 &&
+                   qname[qlen - slen - 1] != '.';
+        }
+        return strcmp(r->pattern, qname) == 0;
+    }
+    return 0;
+}
+
+static const mw_profile *find_profile(const mw_profile_set *profiles,
+                                      const char *name)
+{
+    size_t i;
+
+    if (!profiles)
+        return NULL;
+    for (i = 0; i < profiles->count; i++) {
+        if (strcmp(profiles->items[i].name, name) == 0)
+            return &profiles->items[i];
+    }
+    return NULL;
+}
+
+/* Current-identity check for one require rule. An empty expectation is
+ * satisfied by anything known; an unknown current value satisfies nothing
+ * pinned. A missing profile fails closed. */
+static int identity_satisfied(const mw_rule *r,
+                              const mw_profile_set *profiles,
+                              const char *current_ip,
+                              const char *country)
+{
+    const mw_profile *p;
+    int two_letter;
+
+    if (r->action == MW_RULE_REQUIRE_PROFILE) {
+        p = find_profile(profiles, r->target);
+        if (!p)
+            return 0; /* dangling reference: refuse */
+        if (p->expect_ip[0] && strcmp(p->expect_ip, current_ip) != 0)
+            return 0;
+        if (p->country[0] && strcmp(p->country, country) != 0)
+            return 0;
+        return 1;
+    }
+    /* require-ip: target is an IP literal or a two-letter country. */
+    two_letter = r->target[0] && r->target[1] && !r->target[2] &&
+                 r->target[0] >= 'A' && r->target[0] <= 'Z' &&
+                 r->target[1] >= 'A' && r->target[1] <= 'Z';
+    if (two_letter)
+        return country[0] && strcmp(r->target, country) == 0;
+    return current_ip[0] && strcmp(r->target, current_ip) == 0;
+}
+
+mw_rules_dns_decision mw_rules_dns_decide(const mw_rule_set *set,
+                                          const mw_profile_set *profiles,
+                                          const char *qname,
+                                          const char *current_ip,
+                                          const char *country)
+{
+    size_t i;
+
+    if (!set || !qname)
+        return MW_RULES_DNS_ALLOW;
+    if (!current_ip)
+        current_ip = "";
+    if (!country)
+        country = "";
+    for (i = 0; i < set->count; i++) {
+        const mw_rule *r = &set->items[i];
+
+        if (!dns_name_match(r, qname))
+            continue;
+        if (r->action == MW_RULE_BLOCK)
+            return MW_RULES_DNS_REFUSE;
+        if (r->action == MW_RULE_DIRECT)
+            return MW_RULES_DNS_ALLOW;
+        return identity_satisfied(r, profiles, current_ip, country)
+                   ? MW_RULES_DNS_ALLOW
+                   : MW_RULES_DNS_REFUSE;
+    }
+    return MW_RULES_DNS_ALLOW;
+}

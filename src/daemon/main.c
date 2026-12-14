@@ -740,6 +740,8 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(conn, id);
 }
 
+static void apply_rules(struct daemon *d);
+
 static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
                                         const mw_json_obj *req, uint64_t id)
 {
@@ -805,6 +807,7 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         if (rc != MW_OK)
             { reply_error(d, conn, id, "cannot arm kill switch"); return; }
         d->ks_enabled = 1;
+        apply_rules(d); /* ksctl_init reset the controller; restore user rules */
     } else {
         int armed = 0;
 
@@ -812,6 +815,7 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
             (void)mw_fw_clear(d->fw);
         d->ks_enabled = 0;
         d->ksctl.applied = 0;
+        d->ksctl.rules_applied = 0;
     }
 
     d->nft_cfg = cfg;
@@ -869,6 +873,39 @@ static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
 /* Reply text is the config file format with newlines escaped: profile fields
  * are validated to contain no '|', '"' or '\', so nothing else needs escaping
  * and 16 lines stay under the size clients can parse. */
+/* Pushes the current rule set to both enforcement planes (M6.4): the cgroup
+ * block/direct statements into the kill-switch controller (firewall), and
+ * the site/domain policy plus current identity into the DNS forwarder.
+ * Safe to call when either plane is off; each side keeps its last state. */
+static void apply_rules(struct daemon *d)
+{
+    char compiled[MW_RULE_TEXT_MAX];
+    size_t used = 0;
+
+    if (mw_rules_compile_nft(&d->rules, compiled, sizeof compiled, &used) !=
+        MW_OK) {
+        log_line(d, MW_LOG_ERROR, "rules: cannot compile user rules");
+        return;
+    }
+    if (d->ks_enabled && d->ksctl.fw) {
+        mw_err rc = mw_ksctl_set_user_rules(&d->ksctl, compiled);
+
+        if (rc != MW_OK)
+            log_line(d, MW_LOG_WARN, "rules: cannot apply firewall rules: %s",
+                     mw_strerror(rc));
+    }
+    if (d->dns) {
+        const char *ip = (d->state.flags & MW_IPSTATE_VALID)
+                             ? d->state.ip.address
+                             : "";
+        const char *country = d->geo_valid ? d->geo.country : "";
+
+        if (mw_dns_set_rules(d->dns, &d->rules, &d->profiles, ip,
+                             country) != MW_OK)
+            log_line(d, MW_LOG_WARN, "rules: cannot apply resolver rules");
+    }
+}
+
 static void reply_profiles(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char text[MW_PROFILE_TEXT_MAX];
@@ -918,6 +955,7 @@ static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     d->profiles = set;
+    apply_rules(d); /* a profile edit changes what rules resolve to */
     log_line(d, MW_LOG_INFO, "profiles changed over ipc: %zu profile(s)",
              set.count);
     reply_ok(conn, id);
@@ -993,6 +1031,7 @@ static void handle_rules(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     d->rules = set;
+    apply_rules(d);
     log_line(d, MW_LOG_INFO, "rules changed over ipc: %zu rule(s)",
              set.count);
     reply_ok(conn, id);
@@ -1243,6 +1282,7 @@ static void check_ip(struct daemon *d, const char *reason)
         fetch_geo(d);
         broadcast(d);
     }
+    apply_rules(d); /* identity may have changed: refresh resolver policy */
 }
 
 static void expire_pause(struct daemon *d)
@@ -1754,6 +1794,7 @@ static mw_err set_dns_runtime(struct daemon *d, const char *listen,
         return rc;
     }
     mw_dns_close(old);
+    apply_rules(d); /* the new listener starts with no policy until pushed */
     if (takeover) {
         rc = start_takeover(d);
         if (rc != MW_OK) {
@@ -2378,6 +2419,7 @@ int main(int argc, char **argv)
                  "cannot load rules from %s: %s; starting with none",
                  rules_path, mw_strerror(rc));
     }
+    apply_rules(&d); /* rules loaded after ksctl/DNS setup: push them now */
 
     sigemptyset(&stop_set);
     sigaddset(&stop_set, SIGINT);

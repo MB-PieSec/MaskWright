@@ -50,4 +50,12 @@ mw_err mw_nft_pin_parse(const char *text, mw_nft_pin *out);
  * MW_ERR_RANGE when out is too small. */
 mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap);
 
+/* Renders an "armed" ruleset: the product table with a policy-accept output
+ * chain holding only the given pre-compiled statements (from
+ * mw_rules_compile_nft), in order. This is what user cgroup block/direct
+ * rules look like while the kill switch is healthy. It must never carry
+ * traffic past a triggered kill switch: callers replace it with the blocked
+ * ruleset above the moment the expected IP stops matching. */
+mw_err mw_nft_ruleset_rules(const char *lines, char *out, size_t cap);
+
 #endif /* MW_NFT_RULES_H */

@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "mw_test.h"
+#include <mw/profile.h>
 #include <mw/rules.h>
 #include <stdio.h>
 #include <sys/stat.h>
@@ -160,6 +161,69 @@ int main(void)
                             sizeof("cgroup|a|block|\n") - 1) == MW_OK);
     MW_CHECK(mw_rules_compile_nft(&set, small, sizeof small, &used) ==
              MW_ERR_RANGE);
+
+        /* Resolver policy (M6.4): first matching site/domain rule decides. */
+    {
+        static const char policy_text[] =
+            "site|bank.example|profile|home\n"
+            "domain|*.shop.example|ip|DE\n"
+            "site|blocked.example|block|\n"
+            "site|open.example|direct|\n"
+            "site|pinned.example|ip|203.0.113.7\n"
+            "cgroup|user.slice/app.scope|block|\n";
+        mw_profile_set profiles;
+
+        MW_CHECK(mw_profiles_parse(&profiles,
+                                   "home|203.0.113.7|DE|follow-ip||\n",
+                                   sizeof("home|203.0.113.7|DE|"
+                                          "follow-ip||\n") - 1) == MW_OK);
+        MW_CHECK(mw_rules_parse(&set, policy_text,
+                                sizeof policy_text - 1) == MW_OK);
+        /* Matching identity allows; anything else refuses. */
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "bank.example",
+                                     "203.0.113.7", "DE") ==
+                 MW_RULES_DNS_ALLOW);
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "bank.example",
+                                     "198.51.100.9", "DE") ==
+                 MW_RULES_DNS_REFUSE);
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "bank.example",
+                                     "", "") == MW_RULES_DNS_REFUSE);
+        /* Wildcard domain matches subdomains only, country target. */
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "pay.shop.example",
+                                     "198.51.100.9", "DE") ==
+                 MW_RULES_DNS_ALLOW);
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "shop.example",
+                                     "198.51.100.9", "DE") ==
+                 MW_RULES_DNS_ALLOW); /* no match: default allow */
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "pay.shop.example",
+                                     "198.51.100.9", "") ==
+                 MW_RULES_DNS_REFUSE);
+        /* Block always refuses, direct always allows, IP literal pins. */
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "blocked.example",
+                                     "203.0.113.7", "DE") ==
+                 MW_RULES_DNS_REFUSE);
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "open.example",
+                                     "", "") == MW_RULES_DNS_ALLOW);
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "pinned.example",
+                                     "203.0.113.7", "") ==
+                 MW_RULES_DNS_ALLOW);
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "pinned.example",
+                                     "203.0.113.8", "") ==
+                 MW_RULES_DNS_REFUSE);
+        /* cgroup rules are invisible to the resolver; unknown names pass. */
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "anything.example",
+                                     "", "") == MW_RULES_DNS_ALLOW);
+        /* A profile that vanished (deleted) fails closed. */
+        profiles.count = 0;
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "bank.example",
+                                     "203.0.113.7", "DE") ==
+                 MW_RULES_DNS_REFUSE);
+        /* Bad arguments fall back to allow (the forwarder's default). */
+        MW_CHECK(mw_rules_dns_decide(NULL, NULL, "bank.example", "", "") ==
+                 MW_RULES_DNS_ALLOW);
+        MW_CHECK(mw_rules_dns_decide(&set, NULL, NULL, "203.0.113.7", "DE") ==
+                 MW_RULES_DNS_ALLOW);
+    }
 
     /* Missing file: an empty set, not an error. */
     unlink(TEST_FILE);

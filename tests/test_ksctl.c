@@ -177,6 +177,60 @@ int main(void)
     MW_CHECK(mw_ksctl_panic(&ctl, 655, &r) == MW_OK);
     MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_NO_CONNECTION);
 
+    /* User cgroup rules (M6.4): installed only while ARMED_OK, and a
+     * triggered kill switch replaces them with the full block. */
+    mw_fw_close(fw5);
+    MW_CHECK(mw_fw_open("mock", &fw5) == MW_OK);
+    MW_CHECK(mw_ksctl_init(&ctl, fw5, &cfg, &expected, 0) == MW_OK);
+    MW_CHECK(mw_ksctl_set_user_rules(NULL, "x") == MW_ERR_INVALID);
+    MW_CHECK(mw_ksctl_set_user_rules(&ctl, NULL) == MW_ERR_INVALID);
+    MW_CHECK(mw_ksctl_rules_applied(NULL) == 0);
+    /* INIT: stored, not applied (the blocked ruleset is what runs). */
+    MW_CHECK(mw_ksctl_set_user_rules(
+                 &ctl,
+                 "        socket cgroupv2 level 2 \"a/b\" drop\n") == MW_OK);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+    MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+    /* Arm with the expected IP: user rules go in. */
+    MW_CHECK(mw_ksctl_observe(&ctl, &expected, 700, &r) == MW_OK);
+    MW_CHECK(r.to == MW_KS_ARMED_OK);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+    MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+    /* Changing them while armed replaces them atomically. */
+    MW_CHECK(mw_ksctl_set_user_rules(&ctl, "") == MW_OK);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+    MW_CHECK(fw_armed(fw5) == 0);
+    MW_CHECK(mw_ksctl_set_user_rules(
+                 &ctl,
+                 "        socket cgroupv2 level 2 \"a/b\" accept\n") == MW_OK);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+    /* IP change: the full block wins and the user table is gone. */
+    MW_CHECK(mw_ksctl_observe(&ctl, &other, 701, &r) == MW_OK);
+    MW_CHECK(r.to == MW_KS_BLOCKED_IP_CHANGED);
+    MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+    /* Updating rules while blocked must not punch through. */
+    MW_CHECK(mw_ksctl_set_user_rules(&ctl, "") == MW_OK);
+    MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+    MW_CHECK(mw_ksctl_resume(&ctl, 702, &r) == MW_OK);
+    MW_CHECK(r.to == MW_KS_ARMED_OK);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0); /* empty now */
+    MW_CHECK(mw_ksctl_set_user_rules(
+                 &ctl,
+                 "        socket cgroupv2 level 2 \"a/b\" drop\n") == MW_OK);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+    /* Pause clears the table; expiry to ARMED_OK reinstalls. */
+    MW_CHECK(mw_ksctl_pause(&ctl, 30, 703, &r) == MW_OK);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+    MW_CHECK(fw_armed(fw5) == 0);
+    MW_CHECK(mw_ksctl_expire_pause(&ctl, 734, &r) == MW_OK && r.changed);
+    MW_CHECK(r.to == MW_KS_ARMED_OK);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+    /* Panic: blocked again, user rules gone. */
+    MW_CHECK(mw_ksctl_panic(&ctl, 735, &r) == MW_OK);
+    MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+    MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+
     mw_fw_close(fw5);
     mw_fw_close(fw4);
     mw_fw_close(fw3);

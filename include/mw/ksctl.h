@@ -6,6 +6,7 @@
 #include <mw/ipcheck.h>
 #include <mw/killswitch.h>
 #include <mw/nft_rules.h>
+#include <mw/rules.h>
 
 /* Glue between the kill-switch state machine (M3.3) and a firewall backend
  * (M3.1/M3.2). It turns each observed public IP into one event, keeps the
@@ -17,6 +18,12 @@ typedef struct mw_ksctl {
     mw_nft_config cfg;
     mw_public_ip expected;
     int applied;       /* 1 while our blocking ruleset is applied */
+    /* User cgroup block/direct statements (from mw_rules_compile_nft),
+     * rendered into the armed ruleset while ARMED_OK. Empty means no user
+     * rules. They never appear in the blocked ruleset, so a triggered kill
+     * switch always wins over a "direct" rule. */
+    char rules[MW_RULE_TEXT_MAX];
+    int rules_applied; /* 1 while the user-rules ruleset is installed */
 } mw_ksctl;
 
 /* Installs the blocking ruleset immediately (INIT is fail-closed) and returns
@@ -43,6 +50,14 @@ mw_err mw_ksctl_panic(mw_ksctl *c, unsigned long long now,
 /* Completes a pause only when its monotonic deadline has passed. */
 mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
                               mw_ks_result *out);
+
+/* Replaces the user-rule statements and re-syncs the firewall: applied at
+ * once while ARMED_OK, cleared otherwise, and remembered so the next
+ * transition to ARMED_OK installs them. */
+mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled);
+
+/* 1 while the user-rules ruleset is installed (ARMED_OK with statements). */
+int mw_ksctl_rules_applied(const mw_ksctl *c);
 
 mw_ks_state mw_ksctl_state(const mw_ksctl *c);
 

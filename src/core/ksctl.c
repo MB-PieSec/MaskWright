@@ -17,27 +17,46 @@ static int state_blocks(mw_ks_state state)
 
 static mw_err sync_fw(mw_ksctl *c)
 {
-    char rules[4096];
+    char text[MW_RULE_TEXT_MAX];
     mw_err rc;
 
+    /* A triggered kill switch always replaces any user-rules ruleset in one
+     * atomic apply, so a "direct" rule can never be read while blocked. */
     if (state_blocks(c->ks.state)) {
         if (c->applied)
             return MW_OK;
-        rc = mw_nft_ruleset(&c->cfg, rules, sizeof rules);
+        rc = mw_nft_ruleset(&c->cfg, text, sizeof text);
         if (rc != MW_OK)
             return rc;
-        rc = mw_fw_apply(c->fw, rules);
+        rc = mw_fw_apply(c->fw, text);
         if (rc != MW_OK)
             return rc;
         c->applied = 1;
+        c->rules_applied = 0;
         return MW_OK;
     }
-    if (!c->applied)
+    /* Healthy and armed: the user's cgroup rules are the only table. */
+    if (c->ks.state == MW_KS_ARMED_OK && c->rules[0] != '\0') {
+        if (c->rules_applied)
+            return MW_OK;
+        rc = mw_nft_ruleset_rules(c->rules, text, sizeof text);
+        if (rc != MW_OK)
+            return rc;
+        rc = mw_fw_apply(c->fw, text);
+        if (rc != MW_OK)
+            return rc;
+        c->rules_applied = 1;
+        c->applied = 0;
+        return MW_OK;
+    }
+    /* Paused (explicitly allowed) or armed with nothing to enforce. */
+    if (!c->applied && !c->rules_applied)
         return MW_OK;
     rc = mw_fw_clear(c->fw);
     if (rc != MW_OK)
         return rc;
     c->applied = 0;
+    c->rules_applied = 0;
     return MW_OK;
 }
 
@@ -176,6 +195,34 @@ mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
     if (rc != MW_OK)
         c->ks = before;
     return rc;
+}
+
+mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled)
+{
+    size_t len;
+
+    if (!c || !compiled)
+        return MW_ERR_INVALID;
+    len = strlen(compiled);
+    if (len >= sizeof c->rules)
+        return MW_ERR_RANGE; /* keep the previous statements */
+    memcpy(c->rules, compiled, len + 1);
+    /* Force the next sync_fw to reinstall the user rules. An empty set must
+     * NOT clear rules_applied first, or sync_fw would think no table of ours
+     * is installed and leave the stale one in place. While blocked the
+     * blocked ruleset stays (applied is untouched, so nothing is re-applied
+     * and no "direct" rule can leak through); while paused the table stays
+     * clear and the statements wait for ARMED_OK. */
+    if (len > 0)
+        c->rules_applied = 0;
+    if (c->ks.state == MW_KS_ARMED_OK)
+        return sync_fw(c);
+    return MW_OK;
+}
+
+int mw_ksctl_rules_applied(const mw_ksctl *c)
+{
+    return c ? c->rules_applied : 0;
 }
 
 mw_ks_state mw_ksctl_state(const mw_ksctl *c)

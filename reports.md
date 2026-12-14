@@ -4530,3 +4530,53 @@ Yes: the Rules screen (`MW_PAGE_RULES`). It shows loading skeleton, unavailable 
 M6.4: Apply rules to firewall/resolver. (Not started; waiting for your confirmation of M6.3.)
 
 Confirmed by owner: 2026-12-15
+
+---
+
+## Task M6.4: Apply rules to firewall/resolver — awaiting your confirmation (2026-12-15 03:08 +0330)
+
+**What I did**
+Saved rules now take effect instead of just sitting in a file. On the firewall side, cgroup Block/Direct rules are installed in the product table while the kill switch is healthy (ARMED_OK); the moment the kill switch triggers, the full blocked ruleset replaces them atomically, so a "Direct" rule can never punch through a block. On the resolver side, the DNS forwarder now enforces site/domain rules: Block always refuses (REFUSED), and Require-profile / Require-IP refuse unless the current public IP/country satisfy the target — an unknown identity never satisfies a pinned expectation, and a rule naming a deleted profile fails closed. App rules stay stored but unenforced until the M9 launcher hands them a cgroup. The Rules page hint and saved-toast now say exactly this.
+
+**Files changed**
+- `include/mw/nft_rules.h` / `src/fw/nft_rules.c` — new `mw_nft_ruleset_rules()`: renders the armed (policy-accept) ruleset holding pre-compiled user statements, same whole-table replace pattern as the blocked ruleset.
+- `include/mw/ksctl.h` / `src/core/ksctl.c` — controller stores compiled user statements; `sync_fw` now has three outcomes (blocked ruleset, user-rules ruleset while ARMED_OK, cleared). `mw_ksctl_set_user_rules()` / `mw_ksctl_rules_applied()` added. Paused clears the table and expiry reinstalls.
+- `include/mw/rules.h` / `src/core/rules.c` — new `mw_rules_dns_decide()` (pure, unit-tested): first matching site/domain rule wins; cgroup/app invisible to the resolver; wildcard `*.suffix` matches one-or-more-label subdomains, not the suffix itself.
+- `include/mw/dns.h` / `src/net/dns.c` — forwarder carries a copied rule set + profiles + current IP/country (`mw_dns_set_rules`); parses the first question's name (lower-cased, compression pointers rejected), refuses before touching the upstream, and answers REFUSED with the question echoed. Unparseable names are refused while policy is installed, so padding cannot dodge the check.
+- `src/daemon/main.c` — one `apply_rules()` pushes both planes on: rules save over IPC, profile save (identities change), public-IP change, DNS listener swap, kill-switch (re)arm, and daemon startup after the rule file loads.
+- `src/ui/strings.c` — enforcement hint + saved toast updated to describe what is actually enforced now.
+- `docs/screenshots/rules*.png` — 8 regenerated (unrelated screenshot churn discarded).
+- `tests/test_rules.c` — resolver decision: profile/IP/country pins, wildcard, unknown identity, dangling profile, bad args.
+- `tests/test_ksctl.c` — user rules stored in INIT, installed on arm, replaced on change, removed by block/pause/panic, reinstalled after pause expiry.
+- `tests/test_dns.c` — blocked name refused end-to-end (upstream never sees it), case-insensitive match, unmatched names still forwarded, clearing policy restores forwarding.
+- `tests/test_nft_rules.c` — armed-ruleset rendering + argument/range checks.
+
+**How I verified it**
+- `cmake --build build -j`: clean, no warnings.
+- `ctest --test-dir build --output-on-failure`: 100% of 35 tests pass; `integration_killswitch` skipped by design. Three bugs the new tests caught and I fixed: REFUSED rcode written to the wrong DNS header byte, a single-character check in the country-target test, and a stale user-rules table left installed after clearing rules while armed.
+- Screenshots `docs/screenshots/rules*.png` regenerated and eyeballed: the new hint text renders at the page bottom.
+
+**How YOU can verify it**
+- `cmake --build build -j && ctest --test-dir build -R "rules|ksctl|nft_rules|dns" --output-on-failure`
+- End-to-end: start the daemon with `--dns-listen 127.0.0.1:53535 --dns-upstream 127.0.0.1:53999` (or a real upstream) plus rules file, save a `site|blocked.example|block|` rule in the UI, then `dig @127.0.0.1 -p 53535 blocked.example` → REFUSED, while other names resolve normally.
+- Firewall plane with the mock backend is covered by `test_ksctl`; the real nft backend is exercised only in the netns integration test (`MW_ALLOW_INTEGRATION=1`), which I did not run.
+
+**UI delivered**
+Yes in substance: the Rules page already existed (M6.3); this task updates its saved toast ("Rules saved and applied.") and the permanent enforcement hint to describe the real behaviour, and the screenshots were regenerated. No new screen was needed because apply is automatic on save.
+
+**Not tested / known gaps**
+- Real nft application of the armed ruleset on the host was not tested (needs root + netns; the integration test stays opt-in). The nft syntax itself was validated in M6.2/M6.3's namespace check.
+- App-match rules are still stored-only (M9 launcher owns them), and site rules are enforced only for clients using our forwarder (the M4.2 takeover path), not system-wide by default.
+- The resolver decision uses the daemon's current IP/country; with no IP endpoint configured the identity is empty, so pinned rules refuse until an IP is known (fail-closed by design).
+- DNS refusal is a plain REFUSED; the descriptive interstitial + remember/block actions are M7.3/M7.4.
+
+**Risks or decisions I made**
+- Kill switch always wins: user "direct" rules exist only while ARMED_OK. A triggered/panicked/paused kill switch replaces or clears them atomically — this is the safe reading of F7+F8.
+- First match wins across both planes independently (firewall sees cgroup rules, resolver sees site/domain); a rule list mixing both applies each plane's own subset in order.
+- Malformed/compressed qnames are refused rather than forwarded while any policy is installed (fail closed).
+- Clearing all cgroup rules while armed removes the product table entirely (same as unarmed); verified by test.
+
+**Proposed next task**
+M7.1: Encrypted history file (libsodium) + unlock flow. (Not started; waiting for your confirmation of M6.4.)
+
+Confirmed by owner: 2026-12-15

@@ -6,6 +6,7 @@
 
 #include "mw_test.h"
 #include <mw/dns.h>
+#include <mw/rules.h>
 #include <arpa/inet.h>
 #include <errno.h>
 #include <poll.h>
@@ -219,6 +220,97 @@ int main(void)
         p.events = POLLIN;
         p.revents = 0;
         MW_CHECK(poll(&p, 1, 100) == 0);
+    }
+
+    /* Resolver policy (M6.4): a refused name gets REFUSED and never reaches
+     * the upstream; an allowed name is still forwarded. */
+    {
+        mw_rule_set rules;
+        mw_profile_set profiles;
+        unsigned char small_q[512];
+        size_t slen;
+
+        MW_CHECK(mw_dns_set_rules(NULL, NULL, NULL, NULL, NULL) ==
+                 MW_ERR_INVALID);
+        memset(&rules, 0, sizeof rules);
+        memset(&profiles, 0, sizeof profiles);
+        MW_CHECK(mw_rules_parse(&rules, "site|blocked.test|block|\n",
+                                sizeof("site|blocked.test|block|\n") - 1) ==
+                 MW_OK);
+        MW_CHECK(mw_dns_set_rules(dns, &rules, &profiles, "", "") == MW_OK);
+
+        /* "blocked.test": build the query by hand (a.test helper is fixed). */
+        memset(small_q, 0, 12);
+        small_q[0] = 0x12;
+        small_q[1] = 0x34;
+        small_q[2] = 0x01;
+        small_q[5] = 1;
+        slen = 12;
+        small_q[slen++] = 7;
+        memcpy(small_q + slen, "blocked", 7);
+        slen += 7;
+        small_q[slen++] = 4;
+        memcpy(small_q + slen, "test", 4);
+        slen += 4;
+        small_q[slen++] = 0;
+        small_q[slen++] = 0;
+        small_q[slen++] = 1; /* A */
+        small_q[slen++] = 0;
+        small_q[slen++] = 1; /* IN */
+        MW_CHECK(sendto(client, small_q, slen, 0,
+                        (struct sockaddr *)&to, sizeof to) == (ssize_t)slen);
+        MW_CHECK(mw_dns_handle(dns) == MW_OK);
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n == (ssize_t)slen);
+        if (n >= 12) {
+            MW_CHECK((reply[0] == 0x12 && reply[1] == 0x34));
+            MW_CHECK((reply[2] & 0x80) != 0);        /* response */
+            MW_CHECK((reply[3] & 0x0f) == 5);        /* REFUSED */
+            MW_CHECK(reply[6] == 0 && reply[7] == 0); /* no answers */
+        }
+        {
+            struct pollfd p;
+
+            p.fd = up;
+            p.events = POLLIN;
+            p.revents = 0;
+            MW_CHECK(poll(&p, 1, 100) == 0); /* upstream never saw it */
+        }
+
+        /* Uppercase also matches (names are lower-cased before the check). */
+        small_q[0] = 0x56;
+        small_q[1] = 0x78;
+        small_q[13] = 'B'; /* BLOCKED */
+        MW_CHECK(sendto(client, small_q, slen, 0,
+                        (struct sockaddr *)&to, sizeof to) == (ssize_t)slen);
+        MW_CHECK(mw_dns_handle(dns) == MW_OK);
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n == (ssize_t)slen && (reply[3] & 0x0f) == 5);
+
+        /* An unmatched name still forwards normally. */
+        small_q[0] = 0x9a;
+        small_q[1] = 0xbc;
+        qlen = make_query(q, 0x9abc);
+        MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                        sizeof to) == (ssize_t)qlen);
+        pid = fake_upstream(up, 0);
+        MW_CHECK(mw_dns_handle(dns) == MW_OK);
+        MW_CHECK(wait_ok(pid));
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n == (ssize_t)qlen);
+
+        /* Clearing policy restores plain forwarding. */
+        MW_CHECK(mw_dns_set_rules(dns, NULL, NULL, NULL, NULL) == MW_OK);
+        small_q[0] = 0x12;
+        small_q[1] = 0x34;
+        small_q[13] = 'b';
+        MW_CHECK(sendto(client, small_q, slen, 0,
+                        (struct sockaddr *)&to, sizeof to) == (ssize_t)slen);
+        pid = fake_upstream(up, 0);
+        MW_CHECK(mw_dns_handle(dns) == MW_OK);
+        MW_CHECK(wait_ok(pid));
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n == (ssize_t)slen);
     }
 
     mw_dns_close(dns);

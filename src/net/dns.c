@@ -7,6 +7,7 @@
 #include <mw/nft_rules.h>
 #include <mw/http.h>
 #include <mw/dnsquery.h>
+#include <mw/geo.h>
 #include <arpa/inet.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
@@ -34,6 +35,12 @@ struct mw_dns {
     size_t dot_addr_count;
     unsigned dot_port;
     SSL_CTX *dot_ctx;
+    /* Resolver policy (M6.4): site/domain rules plus the identity they are
+     * checked against. Copied in with mw_dns_set_rules; empty = allow all. */
+    mw_rule_set rules;
+    mw_profile_set profiles;
+    char current_ip[MW_IP_TEXT_MAX];
+    char country[MW_GEO_COUNTRY_MAX];
 };
 
 /* "1.2.3.4:53" or "[2001:db8::1]:53". Port 0 is only valid for listening. */
@@ -530,6 +537,59 @@ static mw_err ask_upstream(const mw_dns *dns, const unsigned char *q,
     return MW_OK;
 }
 
+/* Reads the first question's name into out, lower-cased, dot-joined, no
+ * trailing dot. Compression pointers in a query are rejected: resolvers never
+ * send them, and following one would let a client point the policy check at a
+ * different name than the one being answered. Empty on any doubt. */
+static void query_name(const unsigned char *q, size_t len, char *out,
+                       size_t cap)
+{
+    size_t off = 12;
+    size_t used = 0;
+
+    out[0] = '\0';
+    if (cap < 2)
+        return;
+    while (off < len) {
+        unsigned lab = q[off++];
+
+        if (lab == 0)
+            return;
+        if ((lab & 0xc0) != 0 || off + lab > len)
+            return;
+        if (used + lab + (used ? 1 : 0) >= cap)
+            return;
+        if (used)
+            out[used++] = '.';
+        while (lab--) {
+            unsigned char c = q[off++];
+
+            if (c >= 'A' && c <= 'Z')
+                c = (unsigned char)(c - 'A' + 'a');
+            out[used++] = (char)c;
+        }
+        out[used] = '\0';
+    }
+}
+
+/* Builds a REFUSED answer to q: same id and question, QR + RCODE 5, no
+ * answer section. The question is echoed verbatim, so the client's parser
+ * sees exactly what it asked. Returns the length, or 0 when q is too short
+ * to echo safely. */
+static size_t refused_reply(const unsigned char *q, size_t qlen,
+                            unsigned char *reply, size_t cap)
+{
+    if (qlen < 12 || cap < qlen)
+        return 0;
+    memcpy(reply, q, qlen);
+    reply[2] = (unsigned char)((q[2] & 0x01) | 0x80); /* QR set, RD echoed */
+    reply[3] = 5;                                    /* REFUSED */
+    reply[6] = reply[7] = 0; /* ANCOUNT */
+    reply[8] = reply[9] = 0; /* NSCOUNT */
+    reply[10] = reply[11] = 0; /* ARCOUNT */
+    return qlen;
+}
+
 mw_err mw_dns_handle(mw_dns *dns)
 {
     struct sockaddr_storage client;
@@ -549,12 +609,53 @@ mw_err mw_dns_handle(mw_dns *dns)
     if ((size_t)n > sizeof q || !is_query(q, (size_t)n))
         return MW_OK; /* dropped: not something we forward */
 
+    /* Resolver policy (M6.4): a name the rules refuse never reaches the
+     * upstream. When policy is installed, a name we cannot parse is also
+     * refused, so padding or compression cannot dodge the check. */
+    if (dns->rules.count > 0 || dns->profiles.count > 0) {
+        char name[MW_RULE_PATTERN_MAX];
+        size_t rl;
+
+        query_name(q, (size_t)n, name, sizeof name);
+        if (name[0] == '\0' ||
+            mw_rules_dns_decide(&dns->rules, &dns->profiles, name,
+                                dns->current_ip, dns->country) ==
+                MW_RULES_DNS_REFUSE) {
+            rl = refused_reply(q, (size_t)n, reply, sizeof reply);
+            if (rl > 0)
+                (void)sendto(dns->fd, reply, rl, MSG_NOSIGNAL,
+                             (struct sockaddr *)&client, client_len);
+            return MW_OK;
+        }
+    }
+
     rc = ask_upstream(dns, q, (size_t)n, reply, sizeof reply, &rlen);
     if (rc != MW_OK)
         return rc;
     /* Best effort: a client that vanished is not an error worth reporting. */
     (void)sendto(dns->fd, reply, rlen, MSG_NOSIGNAL,
                  (struct sockaddr *)&client, client_len);
+    return MW_OK;
+}
+
+mw_err mw_dns_set_rules(mw_dns *dns, const mw_rule_set *rules,
+                        const mw_profile_set *profiles, const char *ip,
+                        const char *country)
+{
+    if (!dns)
+        return MW_ERR_INVALID;
+    memset(&dns->rules, 0, sizeof dns->rules);
+    memset(&dns->profiles, 0, sizeof dns->profiles);
+    dns->current_ip[0] = '\0';
+    dns->country[0] = '\0';
+    if (rules)
+        dns->rules = *rules;
+    if (profiles)
+        dns->profiles = *profiles;
+    (void)snprintf(dns->current_ip, sizeof dns->current_ip, "%s",
+                   ip ? ip : "");
+    (void)snprintf(dns->country, sizeof dns->country, "%s",
+                   country ? country : "");
     return MW_OK;
 }
 

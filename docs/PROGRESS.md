@@ -51,7 +51,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M6.1b | Profiles UI screen                                                                                                                              | confirmed |
 | M6.2  | Rule model + compiler + golden tests                                                                                                            | confirmed |
 | M6.3  | Rules UI                                                                                                                                        | confirmed |
-| M6.4  | Apply rules to firewall/resolver                                                                                                                | pending   |
+| M6.4  | Apply rules to firewall/resolver                                                                                                                | confirmed |
 | M7.1  | Encrypted history file (libsodium) + unlock flow                                                                                                | pending   |
 | M7.2  | PSL domain extraction                                                                                                                           | pending   |
 | M7.3  | Mismatch detection in the resolver (halt) + UI dialog with descriptive message                                                                  | pending   |

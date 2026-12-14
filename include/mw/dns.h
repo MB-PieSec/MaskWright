@@ -2,6 +2,8 @@
 #define MW_DNS_H
 
 #include <mw/err.h>
+#include <mw/profile.h>
+#include <mw/rules.h>
 #include <stddef.h>
 
 /* The daemon's local DNS forwarder (M4.1): DNS over UDP to one configured
@@ -49,6 +51,14 @@ mw_err mw_dns_nameserver(const mw_dns *dns, char *out, size_t cap);
  * poll loop. Invalid or oversized queries are dropped and count as success;
  * MW_ERR_TIMEOUT/IO means the upstream did not answer. */
 mw_err mw_dns_handle(mw_dns *dns);
+
+/* Installs the resolver identity used to enforce site/domain rules
+ * (mw_rules_dns_decide) on every query. The set and profiles are copied, so
+ * the caller keeps ownership. ip/country may be "" when unknown; a pinned
+ * expectation is then refused (fail closed). Passing NULL clears policy. */
+mw_err mw_dns_set_rules(mw_dns *dns, const mw_rule_set *rules,
+                        const mw_profile_set *profiles, const char *ip,
+                        const char *country);
 
 void mw_dns_close(mw_dns *dns);
 

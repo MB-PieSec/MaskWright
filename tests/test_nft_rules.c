@@ -101,6 +101,22 @@ int main(void)
     MW_CHECK(!mw_nft_ifname_valid("bad\"name"));
     MW_CHECK(!mw_nft_ifname_valid(NULL));
 
+    /* The armed (user-rules) ruleset: policy accept, statements verbatim,
+     * same table replace pattern. Empty statements are a valid table. */
+    MW_CHECK(mw_nft_ruleset_rules(
+                 "        socket cgroupv2 level 2 \"a/b\" drop\n",
+                 out, sizeof out) == MW_OK);
+    expect(out, "type filter hook output priority 0; policy accept;");
+    expect(out, "socket cgroupv2 level 2 \"a/b\" drop");
+    expect(out, "delete table inet " MW_PRODUCT_SLUG);
+    MW_CHECK(strstr(out, "policy drop") == NULL);
+    MW_CHECK(mw_nft_ruleset_rules("", out, sizeof out) == MW_OK);
+    expect(out, "policy accept;");
+    MW_CHECK(mw_nft_ruleset_rules(NULL, out, sizeof out) == MW_ERR_INVALID);
+    MW_CHECK(mw_nft_ruleset_rules("x", NULL, 10) == MW_ERR_INVALID);
+    MW_CHECK(mw_nft_ruleset_rules("x", out, 0) == MW_ERR_INVALID);
+    MW_CHECK(mw_nft_ruleset_rules("x", out, 16) == MW_ERR_RANGE);
+
     /* Bad arguments. */
     MW_CHECK(mw_nft_ruleset(NULL, out, sizeof out) == MW_ERR_INVALID);
     MW_CHECK(mw_nft_ruleset(&cfg, NULL, 10) == MW_ERR_INVALID);

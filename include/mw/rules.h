@@ -2,6 +2,7 @@
 #define MW_RULES_H
 
 #include <mw/err.h>
+#include <mw/profile.h>
 #include <stddef.h>
 
 /* Ordered match rules (F7). A rule says what a site, domain, app or cgroup is
@@ -90,5 +91,25 @@ mw_err mw_rules_save(const char *path, const mw_rule_set *set);
  * rule, MW_ERR_RANGE when out is too small. */
 mw_err mw_rules_compile_nft(const mw_rule_set *set, char *out, size_t cap,
                             size_t *used);
+
+typedef enum mw_rules_dns_decision {
+    MW_RULES_DNS_ALLOW = 0,  /* forward the query upstream */
+    MW_RULES_DNS_REFUSE      /* answer REFUSED, never forward */
+} mw_rules_dns_decision;
+
+/* Resolver-plane decision for one query name (already lower case), against
+ * the current public IP ("" when unknown) and country ("" when unknown).
+ * Only site/domain rules are visible here; app/cgroup rules belong to the
+ * firewall and the launcher. The first matching site/domain rule decides:
+ * block refuses, direct allows, and require-profile / require-ip refuse
+ * unless the current IP/country satisfy the target (an unknown current IP
+ * or country never satisfies a pinned expectation). No match allows, which
+ * preserves the forwarder's default behaviour. A require-profile rule whose
+ * profile no longer exists refuses: dangling references fail closed. */
+mw_rules_dns_decision mw_rules_dns_decide(const mw_rule_set *set,
+                                          const mw_profile_set *profiles,
+                                          const char *qname,
+                                          const char *current_ip,
+                                          const char *country);
 
 #endif /* MW_RULES_H */

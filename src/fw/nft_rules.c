@@ -209,3 +209,28 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
 
     return o.full ? MW_ERR_RANGE : MW_OK;
 }
+
+mw_err mw_nft_ruleset_rules(const char *lines, char *out, size_t cap)
+{
+    struct out o;
+
+    if (!lines || !out || cap == 0)
+        return MW_ERR_INVALID;
+
+    out[0] = '\0';
+    o.p = out;
+    o.left = cap;
+    o.full = 0;
+
+    put(&o, "# " MW_PRODUCT_SLUG
+            ": generated user-rules ruleset; replaced as a whole\n"
+            "table inet " MW_PRODUCT_SLUG " { }\n"
+            "delete table inet " MW_PRODUCT_SLUG "\n"
+            "table inet " MW_PRODUCT_SLUG " {\n"
+            "    chain output {\n"
+            "        type filter hook output priority 0; policy accept;\n");
+    put(&o, lines); /* caller text from mw_rules_compile_nft (validated) */
+    put(&o, "    }\n}\n");
+
+    return o.full ? MW_ERR_RANGE : MW_OK;
+}
