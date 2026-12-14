@@ -5,6 +5,8 @@
 #   scripts/ui_shots.sh [build-dir]      (default: <repo>/build)
 #
 # The states are the ones demo.c knows; add a new one in both places.
+# 180 frames lets the sidebar's gliding highlight settle; a shorter run caught
+# it mid-glide in the unreachable state.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -41,7 +43,7 @@ states=(
 for state in "${states[@]}"; do
     MW_UI_DEMO_STATE=$state \
         CUI_SCREENSHOT=$out/$state.png \
-        CUI_SCREENSHOT_FRAMES=60 \
+        CUI_SCREENSHOT_FRAMES=180 \
         "$bin"
     if [ ! -s "$out/$state.png" ]; then
         echo "no screenshot produced for $state" >&2

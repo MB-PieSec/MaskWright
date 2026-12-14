@@ -3340,3 +3340,102 @@ it, so I propose **R5a (hero card, all five states, static)** and then **R5b (an
 transitions, metric cards)**. Say if you prefer one task.
 
 Confirmed by owner: 2026-12-14
+
+## Task R5a: dashboard hero card, five static states — awaiting your confirmation (2026-12-14 17:16 +0330)
+
+**What I did**
+The dashboard now starts with one large hero card instead of separate alerts, and its
+look is decided only by what the daemon's status reply says. There are five looks:
+Protected (green shield), Paused (amber pause icon, with the seconds left written in
+the explanation), Blocked (red warning triangle, used for both blocked reasons but
+with different explanation text), Not armed (plain slate, no gradient), and Daemon
+unreachable (plain slate with a red edge and the start command). Gradient headlines
+are used for Protected, Paused and Blocked; the two still states use a plain headline
+so they look intentionally switched off. The buttons and dialogs did not change:
+Pause and Panic are offered when connected, Resume appears for Paused/Blocked, Pause
+stays disabled in the init state, and pause/resume still use the same confirmation
+dialogs and daemon requests. The details below the card (current IP, location,
+tunnel, kill-switch badge, panic warning) and the action notice are unchanged. I also
+raised the screenshot script from 60 to 180 frames so the sidebar selection highlight
+has settled before the picture is taken.
+
+**Files changed**
+- `src/ui/page_dashboard.c` (270 lines) — hero state mapping (`hero_state_of`), hero
+  painting from the palette, per-state wording/icons/actions; details and dialogs kept.
+- `src/ui/ui.h` / `src/ui/strings.c` — eight hero strings added (Protected/Paused/
+  Blocked + four explanations + the unreachable start-command format); the now-unused
+  "Daemon connected" strings removed.
+- `tests/test_dashboard_ui.c` (new, 45 lines) — pins every killswitch string to its
+  hero state, including that an unknown state never looks Protected.
+- `tests/CMakeLists.txt` — registers `dashboard_ui`.
+- `scripts/ui_shots.sh` — 60 -> 180 frames, with a comment why.
+- `docs/screenshots/dashboard-*.png` — the six dashboard pictures re-shot with the hero.
+- `docs/PROGRESS.md` — R5 split into R5a (this task) and R5b (animation + cards).
+
+**How I verified it**
+- `cmake --build build --clean-first -j` -> **0 warnings, 0 errors**;
+  `ctest --test-dir build` -> **100% tests passed out of 31**, including the new
+  `dashboard_ui` and the existing `shell_ui`.
+- `DISPLAY=:0 ./scripts/ui_shots.sh` re-run; `git status` shows only the six dashboard
+  PNGs changed, and a pixel comparison of `profiles`/`settings` against R4 shows
+  0 changed pixels, so no other page moved.
+- I looked at all six dashboard pictures: Protected is green with Pause/Panic and no
+  Resume; Paused is amber, says "287 seconds remain", and adds Resume; Blocked (IP
+  changed) and Blocked (no connection) share the red look but explain different
+  causes; Not armed is slate with a plain headline and a disabled Pause; Unreachable
+  shows "DAEMON UNREACHABLE" and `systemctl start maskwright` and no buttons.
+- The new test drives `hero_state_of` directly: disconnected always wins (even if a
+  stale status says armed-ok), null/empty/init/unknown map to Inactive, and each named
+  killswitch string maps to its own state.
+
+**How YOU can verify it**
+1. `cmake --build build -j && ctest --test-dir build --output-on-failure`
+2. `DISPLAY=:0 ./scripts/ui_shots.sh`, then open `docs/screenshots/dashboard-protected.png`,
+   `dashboard-paused.png`, `dashboard-blocked-ip.png`, `dashboard-inactive.png` and
+   `dashboard-unreachable.png` side by side.
+3. Without a daemon: `DISPLAY=:0 ./build/maskwright` — the hero should read
+   DAEMON UNREACHABLE with the start command, and the sidebar footer shows Unreachable.
+4. With fake states (no daemon socket opened):
+   `MW_UI_DEMO_STATE=dashboard-blocked-ip DISPLAY=:0 ./build/maskwright`
+   (swap in protected/paused/inactive/unreachable).
+
+**UI delivered**
+The hero card at the top of the Dashboard: status icon, gradient or plain headline,
+one plain-language explanation line, and the state's primary actions, for all five
+states. Animation and metric cards are R5b, as split in DESIGN §10.
+
+**Not tested / known gaps**
+- Static only, by design of the R5a/R5b split: no travelling beam, no drifting
+  headline gradient, no breathing glow, no 400 ms cross-fade, and no metric cards yet.
+- Light theme only in screenshots (this machine's theme is light); the dark theme uses
+  the same palette roles but I have not looked at it. R7b/R9.
+- No live daemon run: states were exercised through `MW_UI_DEMO_STATE` and the mapping
+  test. X11 only, no Wayland; 900x600 minimum not checked (R9).
+- The "Not armed" hint points to Settings, Kill switch; that tab lands in R7a.
+- The paused countdown is text refreshed about once a second with the status, not a
+  ticking animation.
+
+**Risks or decisions I made**
+- Split R5 into R5a/R5b (allowed by DESIGN §10) and recorded it in `docs/PROGRESS.md`;
+  say the word if you would rather it was one task.
+- A missing, empty or unknown killswitch string maps to Not armed — the UI must never
+  claim Protected for a state it does not recognize.
+- Removed the separate "Daemon connected" info alert and the separate paused warning
+  alert: connectivity is in the sidebar footer and the hero, and the pause warning is
+  the hero itself. The kill-switch badge below still shows the raw state string.
+- Kept Pause/Panic visible in Paused and Blocked (disabled Pause only in init),
+  because DESIGN leaves panic/pause behavior unchanged; the hero adds Resume as the
+  primary action there rather than replacing the others.
+- The Blocked explanation says the IP changed / the connection dropped but does not
+  name old -> new addresses; the current IP and badge are still shown below the card.
+- The hero surface is painted from the previous frame's rectangle (first frame paints
+  nothing, guarded), so after a resize it can lag one frame. Invisible at 60 fps.
+- `DESIGN.md` and `AGENTS(1).md` remain untracked; I did not add them.
+
+**Proposed next task**
+R5b: the animation rules and metric cards — CUI built-ins only (beam/drift/pulse,
+400 ms state cross-fade, reduced-motion respected), then metric cards only for fields
+the status reply already reports. I will read the CUI animation headers before writing
+any of it. Do not start until you confirm R5a.
+
+Confirmed by owner: 2026-12-14

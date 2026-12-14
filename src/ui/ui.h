@@ -10,8 +10,6 @@
 
 typedef struct ui_strings {
     const char *dashboard;
-    const char *daemon_connected;
-    const char *daemon_status_description;
     const char *daemon_unreachable;
     const char *daemon_unreachable_description;
     const char *current_ip;
@@ -128,6 +126,14 @@ typedef struct ui_strings {
     const char *section_system;
     const char *status_connected;
     const char *status_unreachable;
+    const char *hero_protected;
+    const char *hero_paused;
+    const char *hero_blocked;
+    const char *hero_protected_description;
+    const char *hero_blocked_ip_description;
+    const char *hero_blocked_net_description;
+    const char *hero_inactive_description;
+    const char *hero_start_format;
 } ui_strings;
 
 extern const ui_strings text;

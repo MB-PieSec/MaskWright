@@ -4,8 +4,6 @@
 
 const ui_strings text = {
     "Dashboard",
-    "Daemon connected",
-    "Protection state is shown below; daemon connectivity alone is not protection.",
     "DAEMON UNREACHABLE",
     "Protection status is unavailable. Check that the daemon is running.",
     "Current public IP",
@@ -121,5 +119,13 @@ const ui_strings text = {
     "Tools",
     "System",
     "Connected",
-    "Unreachable"
+    "Unreachable",
+    "Protected",
+    "Paused",
+    "Blocked",
+    "Your public IP is the expected one and the kill switch is armed.",
+    "Your public IP changed. All traffic is blocked until you resume.",
+    "The network connection dropped. All traffic stays blocked until you resume.",
+    "Arm the kill switch in Settings, Kill switch to protect this device.",
+    "%s Start it with: systemctl start %s"
 };

@@ -1,8 +1,100 @@
 #include <mw/branding.h>
+#include <stdio.h>
 #include <string.h>
+#include <cui/cui.h>
 
 #include "daemon_client.h"
+#include "palette.h"
 #include "ui.h"
+
+/* The five states of DESIGN.md §5.1, taken only from the status reply. */
+enum hero_state {
+    HERO_UNREACHABLE,
+    HERO_INACTIVE,
+    HERO_PROTECTED,
+    HERO_PAUSED,
+    HERO_BLOCKED_IP,
+    HERO_BLOCKED_NET
+};
+
+typedef struct hero_look {
+    mw_ui_role fill;   /* fill, glow and icon */
+    mw_ui_role edge;   /* border */
+    const char *icon;
+    const char *word;
+    int gradient;      /* 0 keeps the two still states flat and desaturated */
+} hero_look;
+
+static enum hero_state hero_state_of(int connected, const char *killswitch)
+{
+    if (!connected)
+        return HERO_UNREACHABLE;
+    if (!killswitch || !killswitch[0] || strcmp(killswitch, "init") == 0)
+        return HERO_INACTIVE;
+    if (strcmp(killswitch, "armed-ok") == 0)
+        return HERO_PROTECTED;
+    if (strcmp(killswitch, "paused-by-user") == 0)
+        return HERO_PAUSED;
+    if (strcmp(killswitch, "blocked-ip-changed") == 0)
+        return HERO_BLOCKED_IP;
+    if (strcmp(killswitch, "blocked-no-connection") == 0)
+        return HERO_BLOCKED_NET;
+    return HERO_INACTIVE;
+}
+
+/* The hero's surface: fill, glow and border from the palette, drawn under the
+ * box that holds the content (its rectangle comes from the previous frame). */
+static void paint_hero(cui_ctx *ui, const char *id, const hero_look *look,
+                       int light)
+{
+    cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
+    mw_ui_glow fill = mw_ui_glow_of(look->fill, light);
+    mw_ui_glow edge = mw_ui_glow_of(look->edge, light);
+    float radius = cui_theme_get(ui)->radius_surface;
+
+    if (r.w <= 0 || r.h <= 0)
+        return;
+    cui_draw_shadow(ui, r, CUI_CORNERS(radius), 24, 1, (cui_vec2){ 0, 5 },
+                    fill.glow);
+    cui_draw_rect_gradient(ui, r, CUI_CORNERS(radius), fill.top, fill.bottom);
+    cui_draw_rect_border(ui, r, CUI_CORNERS(radius), (cui_color){ 0 },
+                         edge.edge, 1.0f);
+}
+
+static void explain(char *out, size_t size, enum hero_state state,
+                    uint64_t pause_seconds, int have_pause)
+{
+    switch (state) {
+    case HERO_UNREACHABLE:
+        (void)snprintf(out, size, text.hero_start_format,
+                       text.daemon_unreachable_description,
+                       MW_PRODUCT_SLUG);
+        break;
+    case HERO_INACTIVE:
+        (void)snprintf(out, size, "%s", text.hero_inactive_description);
+        break;
+    case HERO_PROTECTED:
+        (void)snprintf(out, size, "%s", text.hero_protected_description);
+        break;
+    case HERO_PAUSED:
+        if (have_pause) {
+            char left[64];
+
+            (void)snprintf(left, sizeof left, text.pause_remaining_format,
+                           (unsigned long long)pause_seconds);
+            (void)snprintf(out, size, "%s %s", text.paused_description, left);
+        } else {
+            (void)snprintf(out, size, "%s", text.paused_description);
+        }
+        break;
+    case HERO_BLOCKED_IP:
+        (void)snprintf(out, size, "%s", text.hero_blocked_ip_description);
+        break;
+    case HERO_BLOCKED_NET:
+        (void)snprintf(out, size, "%s", text.hero_blocked_net_description);
+        break;
+    }
+}
 
 void draw_dashboard(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard)
@@ -13,21 +105,82 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
     static const char panic_request[] = "{\"id\":2,\"cmd\":\"panic\"}";
     const mw_json_obj *status = &dashboard->status;
     const char *ip, *country, *region, *city, *killswitch;
-    uint64_t tunnel, pause_seconds, panic;
-    int can_resume;
+    uint64_t tunnel, pause_seconds = 0, panic;
+    int have_pause, can_resume;
+    int light = cui_get_theme_mode(ui) == CUI_THEME_LIGHT;
+    enum hero_state state;
+    hero_look look;
+    char why[256];
 
-    cui_column(ui, .pad = 24, .gap = 12, .width = CUI_FILL) {
-        cui_heading(ui, MW_PRODUCT_NAME, 1);
-        cui_label(ui, text.dashboard);
-        if (!dashboard->connected) {
-            cui_alert(ui, text.daemon_unreachable,
-                      .description = text.daemon_unreachable_description,
-                      .tone = CUI_TONE_DANGER);
-        } else {
-            cui_alert(ui, text.daemon_connected,
-                      .description = text.daemon_status_description,
-                      .tone = CUI_TONE_INFO);
+    killswitch = mw_json_str(status, "killswitch");
+    state = hero_state_of(dashboard->connected, killswitch);
+    have_pause = mw_json_uint(status, "pause_seconds", &pause_seconds) != 0;
+    explain(why, sizeof why, state, pause_seconds, have_pause);
 
+    look.fill = state == HERO_PROTECTED ? MW_UI_ACTIVE :
+                state == HERO_PAUSED ? MW_UI_PAUSED :
+                state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
+                    ? MW_UI_BLOCKED : MW_UI_INACTIVE;
+    look.edge = state == HERO_UNREACHABLE ? MW_UI_BLOCKED : look.fill;
+    look.icon = state == HERO_PROTECTED ? CUI_ICON_SHIELD :
+                state == HERO_PAUSED ? CUI_ICON_PAUSE :
+                state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
+                    ? CUI_ICON_TRIANGLE_ALERT :
+                state == HERO_UNREACHABLE ? CUI_ICON_CIRCLE_ALERT
+                                          : CUI_ICON_CIRCLE_DOT;
+    look.word = state == HERO_PROTECTED ? text.hero_protected :
+                state == HERO_PAUSED ? text.hero_paused :
+                state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET
+                    ? text.hero_blocked :
+                state == HERO_UNREACHABLE ? text.daemon_unreachable
+                                          : text.kill_switch_not_armed;
+    look.gradient = state == HERO_PROTECTED || state == HERO_PAUSED ||
+                    state == HERO_BLOCKED_IP || state == HERO_BLOCKED_NET;
+
+    cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
+               .width = CUI_FILL) {
+        paint_hero(ui, "hero", &look, light);
+        cui_box(ui, .id = "hero", .width = CUI_FILL, .pad = MW_UI_SPACE_5,
+                .gap = MW_UI_SPACE_3) {
+            cui_row(ui, .gap = MW_UI_SPACE_3, .align = CUI_ALIGN_CENTER) {
+                cui_icon(ui, look.icon, 30, mw_ui_solid(look.fill, light));
+                if (look.gradient) {
+                    mw_ui_gradient g = mw_ui_gradient_of(look.fill, light);
+
+                    cui_gradient_text(ui, look.word,
+                                      .font = CUI_FONT_DISPLAY, .size = 34,
+                                      .from = g.from, .to = g.to);
+                } else {
+                    cui_heading(ui, look.word, 1);
+                }
+            }
+            cui_secondary(ui, why);
+
+            if (dashboard->connected && killswitch && killswitch[0]) {
+                can_resume = strncmp(killswitch, "blocked-", 8) == 0 ||
+                             strcmp(killswitch, "paused-by-user") == 0;
+                cui_row(ui, .gap = MW_UI_SPACE_2, .wrap = true) {
+                    if (cui_button(ui, text.pause_button,
+                                   .variant = CUI_BUTTON_DANGER,
+                                   .disabled = strcmp(killswitch, "init") == 0))
+                        dashboard->pause_dialog = 1;
+                    if (cui_button(ui, text.panic_button,
+                                   .variant = CUI_BUTTON_DANGER)) {
+                        int ok = send_control(socket_path, panic_request, 2);
+
+                        dashboard->notice = ok > 0 ? NULL : text.action_failed;
+                        dashboard->notice_tone = CUI_TONE_DANGER;
+                        dashboard->refresh_now = 1;
+                    }
+                    if (can_resume &&
+                        cui_button(ui, text.resume_button,
+                                   .variant = CUI_BUTTON_PRIMARY))
+                        dashboard->resume_dialog = 1;
+                }
+            }
+        }
+
+        if (dashboard->connected) {
             ip = mw_json_str(status, "ip");
             cui_label(ui, text.current_ip);
             if (ip && ip[0])
@@ -57,7 +210,6 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                                                CUI_TONE_NEUTRAL);
             }
 
-            killswitch = mw_json_str(status, "killswitch");
             cui_label(ui, text.kill_switch);
             if (killswitch && killswitch[0]) {
                 cui_badge(ui, killswitch,
@@ -69,35 +221,6 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                     cui_alert(ui, text.panic_alert,
                               .description = text.panic_description,
                               .tone = CUI_TONE_DANGER);
-                if (strcmp(killswitch, "paused-by-user") == 0) {
-                    cui_alert(ui, text.paused_alert,
-                              .description = text.paused_description,
-                              .tone = CUI_TONE_WARNING);
-                    if (mw_json_uint(status, "pause_seconds", &pause_seconds))
-                        cui_textf(ui, text.pause_remaining_format,
-                                  (unsigned long long)pause_seconds);
-                }
-
-                can_resume = strncmp(killswitch, "blocked-", 8) == 0 ||
-                             strcmp(killswitch, "paused-by-user") == 0;
-                cui_row(ui, .gap = 8, .wrap = true) {
-                    if (cui_button(ui, text.pause_button,
-                                   .variant = CUI_BUTTON_DANGER,
-                                   .disabled = strcmp(killswitch, "init") == 0))
-                        dashboard->pause_dialog = 1;
-                    if (cui_button(ui, text.panic_button,
-                                   .variant = CUI_BUTTON_DANGER)) {
-                        int ok = send_control(socket_path, panic_request, 2);
-
-                        dashboard->notice = ok > 0 ? NULL : text.action_failed;
-                        dashboard->notice_tone = CUI_TONE_DANGER;
-                        dashboard->refresh_now = 1;
-                    }
-                    if (can_resume &&
-                        cui_button(ui, text.resume_button,
-                                   .variant = CUI_BUTTON_PRIMARY))
-                        dashboard->resume_dialog = 1;
-                }
             } else {
                 cui_badge(ui, text.kill_switch_not_armed,
                           .tone = CUI_TONE_DANGER, .dot = true);

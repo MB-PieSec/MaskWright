@@ -122,6 +122,11 @@ add_executable(test_profiles_ui test_profiles_ui.c)
 target_link_libraries(test_profiles_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME profiles_ui COMMAND test_profiles_ui)
 
+add_executable(test_dashboard_ui test_dashboard_ui.c
+    ${CMAKE_SOURCE_DIR}/src/ui/palette.c)
+target_link_libraries(test_dashboard_ui PRIVATE mw_common mw_hardening cui::cui)
+add_test(NAME dashboard_ui COMMAND test_dashboard_ui)
+
 add_executable(test_shell_ui test_shell_ui.c
     ${CMAKE_SOURCE_DIR}/src/ui/palette.c)
 target_link_libraries(test_shell_ui PRIVATE mw_common mw_hardening cui::cui)
