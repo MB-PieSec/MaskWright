@@ -111,6 +111,9 @@ states=(
     browser-empty
     browser-loading
     browser-unsaved
+    leak
+    leak-empty
+    leak-loading
     history
     history-empty
     history-loading

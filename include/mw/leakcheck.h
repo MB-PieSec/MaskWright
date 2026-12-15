@@ -14,8 +14,8 @@
  * plain explanation and a fix step. Nothing here probes the network.
  *
  * Browser-only facts (ICE candidates, the Accept-Language header) cannot be
- * observed from the daemon; those checks say so instead of pretending. The
- * Leak test screen (M11.2) verifies them from inside the browser. */
+ * observed from the daemon and no browser-side probe exists yet; those checks
+ * report SKIP instead of pretending. The screen shows the same result. */
 
 #define MW_LEAK_MAX        8
 #define MW_LEAK_NAME_MAX   24

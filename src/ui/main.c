@@ -118,6 +118,7 @@ int main(void)
             dashboard.rules.checked = 0;
             dashboard.apps.checked = 0;
             dashboard.browser.checked = 0;
+            dashboard.leak.checked = 0;
             dashboard.history.checked = 0;
         }
 
@@ -222,6 +223,14 @@ int main(void)
                 } else {
                     dashboard.browser.loaded = 0;
                     dashboard.browser.checked = 0;
+                }
+                if (dashboard.tab == MW_PAGE_LEAK) {
+                    /* A run is a snapshot of the daemon's view; leaving the
+                     * page and coming back asks again. */
+                    if (!dashboard.leak.checked)
+                        leak_refresh(socket_path, &dashboard.leak);
+                } else {
+                    dashboard.leak.checked = 0;
                 }
                 if (dashboard.tab == 4) {
                     if (!dashboard.rules.loaded) {

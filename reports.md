@@ -5826,3 +5826,78 @@ None beyond the doc correction. The daemon you start with this block is a throwa
 M11.2: UI Leak test screen (run button, PASS/FAIL per check with explanations and fix steps, safe drill button). Not started; waiting for your confirmation of M11.1.
 
 Confirmed by owner: 2026-12-15
+
+## Task M11.2: UI leak test screen — 2026-12-15 21:05 +0330 — awaiting your confirmation
+
+**What I did**
+Added the Leak test screen under Tools. Opening it runs the daemon's self-test once and shows every check as a card with a PASS/FAIL/WARN/SKIP badge, the plain explanation, and the fix step when there is one; a summary line above the cards counts the statuses and turns red if anything failed. A switch adds the safe kill switch drill to the next run (the drill uses the mock firewall backend, never the real one), and the run button becomes "Run again" after a result. If the daemon cannot be reached the page shows an explicit unreachable alert instead of stale results, and the button is disabled. The page is wired into the one-second refresh: leaving and re-entering the page asks the daemon again. Browser-only facts (ICE candidates, `Accept-Language`) still show as SKIP with the reason, because measuring them from inside the browser is not implemented; I corrected the M11.1 docs that had implied this task would do it.
+
+**Files changed**
+- `src/ui/page_leak.c` — new page: run/paging, summary, per-check cards with badge, detail and fix, drill switch, loading/unreachable states.
+- `src/ui/daemon_client.c`, `src/ui/daemon_client.h` — `read_selftest_check`: one check per request, status mapped back to the enum.
+- `src/ui/state.h` — `leak_state` (checks, counts, drill choice, checked/ok) on the dashboard state.
+- `src/ui/ui.h`, `src/ui/strings.c` — page entry points and every new string (all user text stays in the table).
+- `src/ui/shell.c`, `src/ui/shell.h` — Leak test nav item (shield icon, Tools section), page id 8.
+- `src/ui/main.c` — reset the run on tab change and auto-run when the page opens.
+- `src/ui/demo.c` — demo states `leak`, `leak-empty`, `leak-loading` with one finding of each status and the drill.
+- `src/ui/page_browser.c` untouched; no changes to existing pages.
+- `tests/test_leak_ui.c` — new: fake daemon answering the paged self-test (2 checks, 3 with drill), paging and counts, drill switch, dead-daemon failure path, status labels.
+- `tests/test_shell_ui.c` — page count 9 and the new page in the Tab walk.
+- `tests/CMakeLists.txt`, `CMakeLists.txt` — build the new page and test.
+- `scripts/ui_shots.sh` — three new screenshot states.
+- `docs/screenshots/leak*.png` — 12 new images (dark/light, 1280x800 and 900x600).
+- `docs/LEAKCHECK.md`, `docs/THREAT_MODEL.md`, `include/mw/leakcheck.h` — screen documented; browser-only checks corrected to "SKIP, not measured yet".
+- `docs/PROGRESS.md` — M11.2 status.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror`.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — **49/49 pass, 0 fail**; `integration_killswitch` skipped as designed. New `leak_ui` and updated `shell_ui` both pass.
+- Rendered the three states with `scripts/ui_shots.sh` settings (nested Xephyr display) and inspected `leak.png`, `leak-empty.png`, `leak-loading.png` by eye; the drill switch, badges, summary and fix lines render as intended, and the empty state now says "Run self-test" rather than "Run again".
+
+**How YOU can verify it**
+Build and run the tests:
+```
+cd ~/MaskWright
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j
+ctest --test-dir build -R 'leak_ui|shell_ui' --output-on-failure
+```
+Look at the captured states:
+```
+xdg-open docs/screenshots/leak.png
+xdg-open docs/screenshots/leak-empty.png
+```
+Optional live check (mock firewall backend, no root daemon, no network changes; the UI reads the default `/run/maskwright/daemon.sock`, so create that directory first):
+```
+sudo install -d -o "$USER" -g "$USER" /run/maskwright
+d=/tmp/mw-leak-live && rm -rf $d && mkdir -p $d
+./build/maskwright-daemon --socket /run/maskwright/daemon.sock --log $d/events.log \
+  --profiles $d/profiles.conf --rules $d/rules.conf --apps $d/apps.conf \
+  --history $d/history.bin --config $d/settings.conf \
+  --kill-switch --expect-ip 198.51.100.7 --fw-backend mock > $d/out.log 2>&1 &
+echo $! > $d/pid
+./build/maskwright
+```
+Open Tools -> Leak test: cards should appear with real daemon state (likely WARN for public IP and kill switch, SKIP for DNS, and the drill if you flip the switch). Close the window, then:
+```
+kill "$(cat /tmp/mw-leak-live/pid)"
+```
+
+**UI delivered**
+This task is the UI: a Leak test screen reachable from the sidebar, with run/run-again, a drill switch, per-check badges, explanations, fix steps and a summary. M11.1 already had the daemon and CLI side.
+
+**Not tested / known gaps**
+- I did not run the live GUI against a real daemon: the default socket lives under `/run`, and I did not want to create it without asking. The screen's daemon paging is covered by the fake-daemon test; the visual states are demo screenshots. Your optional live check above covers it.
+- The auto-run-on-open lives in `main.c`, which the UI test does not link; it is exercised only by the demo screenshots and would be seen in the live check.
+- WebRTC ICE candidates and `Accept-Language` are still SKIP: no browser-side probe exists. Docs now say so plainly instead of pointing at this task.
+- The drill switch is not persisted (memory only, default off).
+
+**Risks or decisions I made**
+- The page runs the self-test automatically when opened, then only on demand; that matches "the UI shows what the daemon reports" and avoids an empty screen, at the cost of one daemon round-trip per visit.
+- The run button is disabled while the daemon is unreachable rather than letting it fail on click.
+- The Leak test item sits under Tools after Browser; the page id is 8 and the Tab-walk test was updated to expect nine pages.
+- Twelve screenshots instead of four: the empty and loading states are where regressions hide, and the pattern for every other page is the same four per state.
+
+**Proposed next task**
+M11.3: Reconnect command + endpoint pinning (daemon) and its settings UI. Not started; waiting for your confirmation of M11.2.
+
+Confirmed by owner: 2026-12-15

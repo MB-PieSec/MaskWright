@@ -748,6 +748,57 @@ int write_browser_mode(const char *socket_path, int mode)
     return send_control(socket_path, request, 34);
 }
 
+int read_selftest_check(const char *socket_path, uint64_t index, int drill,
+                        mw_leak_check *check, uint64_t *count)
+{
+    char request[112];
+    mw_json_obj parsed;
+    const char *name, *status, *title, *detail, *fix;
+    uint64_t got_index, total;
+    mw_leak_status st;
+    int n;
+
+    if (!check || !count || index > MW_LEAK_MAX)
+        return 0;
+    n = snprintf(request, sizeof request,
+                 "{\"id\":%llu,\"cmd\":\"selftest\",\"index\":%llu%s}",
+                 (unsigned long long)(2010 + index),
+                 (unsigned long long)index,
+                 drill ? ",\"drill\":1" : "");
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    if (call_daemon(socket_path, request, 2010 + index, &parsed) != 1 ||
+        !mw_json_uint(&parsed, "index", &got_index) || got_index != index ||
+        !mw_json_uint(&parsed, "count", &total) || total == 0 ||
+        total > MW_LEAK_MAX + 1)
+        return 0;
+    name = mw_json_str(&parsed, "name");
+    status = mw_json_str(&parsed, "status");
+    title = mw_json_str(&parsed, "title");
+    detail = mw_json_str(&parsed, "detail");
+    fix = mw_json_str(&parsed, "fix");
+    if (!name || !status || !title || !detail || !fix)
+        return 0;
+    if (strcmp(status, "pass") == 0)
+        st = MW_LEAK_PASS;
+    else if (strcmp(status, "fail") == 0)
+        st = MW_LEAK_FAIL;
+    else if (strcmp(status, "warn") == 0)
+        st = MW_LEAK_WARN;
+    else if (strcmp(status, "skip") == 0)
+        st = MW_LEAK_SKIP;
+    else
+        return 0;
+    memset(check, 0, sizeof *check);
+    (void)snprintf(check->name, sizeof check->name, "%s", name);
+    check->status = st;
+    (void)snprintf(check->title, sizeof check->title, "%s", title);
+    (void)snprintf(check->detail, sizeof check->detail, "%s", detail);
+    (void)snprintf(check->fix, sizeof check->fix, "%s", fix);
+    *count = total;
+    return 1;
+}
+
 int read_apps(const char *socket_path, apps_state *apps)
 {
     static const char request[] = "{\"id\":26,\"cmd\":\"apps\"}";

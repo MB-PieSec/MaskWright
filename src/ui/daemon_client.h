@@ -44,6 +44,12 @@ int read_apps(const char *socket_path, apps_state *apps);
 int write_apps(const char *socket_path, const mw_app_set *set);
 int read_browser_status(const char *socket_path, browser_state *browser);
 int write_browser_mode(const char *socket_path, int mode);
+/* One check from the daemon's self-test (M11.2). The daemon answers one check
+ * per request because the IPC JSON is flat with a member cap; index counts
+ * from 0 and count is the total for this run (7, or 8 with the drill).
+ * Returns 1 on success, 0 when the daemon is unreachable or refused. */
+int read_selftest_check(const char *socket_path, uint64_t index, int drill,
+                        mw_leak_check *check, uint64_t *count);
 int read_rules(const char *socket_path, rules_state *rules);
 int write_rules(const char *socket_path, const mw_rule_set *set);
 /* Site history (M7.1). read_history returns 1 on success. The three actions

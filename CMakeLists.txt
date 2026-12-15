@@ -130,6 +130,7 @@ add_executable(${MW_PRODUCT_SLUG}
     src/ui/page_history.c
     src/ui/page_apps.c
     src/ui/page_browser.c
+    src/ui/page_leak.c
     src/ui/demo.c
     src/ui/palette.c
     src/ui/shell.c)

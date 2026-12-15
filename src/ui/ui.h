@@ -338,6 +338,23 @@ typedef struct ui_strings {
     const char *browser_running_format;
     const char *browser_launched_format;
     const char *browser_launch_invalid;
+    const char *leak_test;
+    const char *leak_description;
+    const char *leak_unavailable;
+    const char *leak_run;
+    const char *leak_run_again;
+    const char *leak_drill;
+    const char *leak_drill_hint;
+    const char *leak_never_run;
+    const char *leak_never_run_hint;
+    const char *leak_summary_format;
+    const char *leak_status_pass;
+    const char *leak_status_fail;
+    const char *leak_status_warn;
+    const char *leak_status_skip;
+    const char *leak_fix_format;
+    const char *leak_failed_format;
+    const char *leak_clear;
 } ui_strings;
 
 extern const ui_strings text;
@@ -361,6 +378,12 @@ void draw_apps(cui_ctx *ui, const char *socket_path,
                dashboard_state *dashboard);
 void draw_browser(cui_ctx *ui, const char *socket_path,
                   dashboard_state *dashboard);
+void draw_leak(cui_ctx *ui, const char *socket_path,
+               dashboard_state *dashboard);
+/* Runs the self-test once against the daemon and fills the page state (M11.2).
+ * Safe to call from the frame loop: it pages through the daemon's checks and
+ * comes back when done or on the first failure. */
+void leak_refresh(const char *socket_path, leak_state *leak);
 /* Reaps a finished hardened-browser launcher child; safe every frame. */
 void browser_reap(browser_state *browser);
 /* Reaps launcher children that finished; safe to call on every frame. */

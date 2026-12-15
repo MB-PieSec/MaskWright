@@ -331,5 +331,22 @@ const ui_strings text = {
     "Launch browser",
     "Running %s as %s",
     "Started %s under %s.",
-    "Pick a profile that exists before launching."
+    "Pick a profile that exists before launching.",
+    "Leak test",
+    "What the daemon can see about this machine right now: public IP, IPv6, DNS, timezone, kill switch and browser contact. Each finding says what is wrong and how to fix it.",
+    "Could not run the self-test: the daemon did not answer.",
+    "Run self-test",
+    "Run again",
+    "Include the kill switch drill",
+    "The drill simulates an IP change against a throwaway mock firewall, never the real one, so it is safe while connected.",
+    "No self-test has run yet.",
+    "Run it to compare the current state with what this identity expects.",
+    "%u passed, %u failed, %u warning%s, %u skipped",
+    "PASS",
+    "FAIL",
+    "WARN",
+    "SKIP",
+    "Fix: %s",
+    "%u check%s failed. Read the fix step under each FAIL above.",
+    "No check failed. Warnings and skips are explained above."
 };

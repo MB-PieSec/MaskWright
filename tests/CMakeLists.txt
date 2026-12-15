@@ -279,3 +279,7 @@ if(MW_BUILD_FUZZER)
     target_compile_options(fuzz_json PRIVATE -fsanitize=fuzzer-no-link)
     target_link_options(fuzz_json PRIVATE -fsanitize=fuzzer)
 endif()
+
+add_executable(test_leak_ui test_leak_ui.c)
+target_link_libraries(test_leak_ui PRIVATE mw_common mw_hardening cui::cui)
+add_test(NAME leak_ui COMMAND test_leak_ui)

@@ -10,6 +10,7 @@
 #include <mw/history.h>
 #include <mw/ipcheck.h>
 #include <mw/json.h>
+#include <mw/leakcheck.h>
 #include <mw/nft_rules.h>
 #include <mw/profile.h>
 #include <mw/rules.h>
@@ -172,6 +173,17 @@ typedef struct browser_state {
     const char *notice;
 } browser_state;
 
+typedef struct leak_state {
+    int checked; /* a run was attempted since the page was opened */
+    int ok;      /* the run reached the daemon and every check arrived */
+    int drill;   /* include the safe simulated drop in the next run */
+    size_t count;
+    mw_leak_check checks[MW_LEAK_MAX + 1];
+    unsigned passed, failed, warned, skipped;
+    cui_tone notice_tone;
+    const char *notice;
+} leak_state;
+
 typedef struct site_mismatch {
     unsigned long long seq; /* 0 = the daemon reported none yet */
     char site[MW_HISTORY_HOST_MAX];
@@ -217,6 +229,7 @@ typedef struct dashboard_state {
     rules_state rules;
     apps_state apps;
     browser_state browser;
+    leak_state leak;
     history_state history;
     int connected;
     int events_ok;

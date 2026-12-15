@@ -226,6 +226,68 @@ static void fill_browser(dashboard_state *d, int active)
                    "Running chromium as berlin");
 }
 
+static void fill_leak(dashboard_state *d)
+{
+    /* One finding of every status, so the screenshot shows the real shapes:
+     * a failing check with its fix, a warning, a skip, and the drill. */
+    static const mw_leak_check demo[] = {
+        { "public-ip", MW_LEAK_FAIL, "Public IP",
+          "Your public IP is 198.51.100.7, but the kill switch expects "
+          "203.0.113.42.",
+          "Reconnect the VPN to the expected server, switch to a profile that "
+          "matches this IP, or update the expected IP in Settings." },
+        { "ipv6", MW_LEAK_PASS, "IPv6",
+          "Global IPv6 2001:db8::9 is on tunnel interface wg0.", "" },
+        { "dns", MW_LEAK_PASS, "DNS",
+          "The local resolver is running and the system points at it "
+          "(upstream 9.9.9.9:53).",
+          "" },
+        { "timezone", MW_LEAK_PASS, "Timezone",
+          "System timezone Europe/Amsterdam matches this identity.", "" },
+        { "kill-switch", MW_LEAK_PASS, "Kill switch",
+          "Armed and monitoring (state armed-ok, backend has rules "
+          "installed).",
+          "Run the drill to confirm a drop would block." },
+        { "webrtc", MW_LEAK_WARN, "WebRTC",
+          "The extension last contacted the daemon 240 minutes ago; it may "
+          "not be running now.",
+          "Open a page in the browser, or reload the extension." },
+        { "locale", MW_LEAK_SKIP, "Locale",
+          "Profile netherlands sets nl-NL,en for apps launched through the "
+          "launcher. The daemon cannot see the browser's Accept-Language.",
+          "" },
+        { "drill", MW_LEAK_PASS, "Kill switch drill",
+          "A simulated IP change (the same blocking path a lost interface "
+          "uses) from 203.0.113.42 to 203.0.113.213 installed the blocking "
+          "rules, and returning to 203.0.113.42 removed them again. The real "
+          "firewall was not touched.",
+          "" },
+    };
+    size_t i;
+
+    d->leak.checked = 1;
+    d->leak.ok = 1;
+    d->leak.drill = 1;
+    d->leak.count = sizeof demo / sizeof demo[0];
+    for (i = 0; i < d->leak.count; i++) {
+        d->leak.checks[i] = demo[i];
+        switch (demo[i].status) {
+        case MW_LEAK_PASS:
+            d->leak.passed++;
+            break;
+        case MW_LEAK_FAIL:
+            d->leak.failed++;
+            break;
+        case MW_LEAK_WARN:
+            d->leak.warned++;
+            break;
+        case MW_LEAK_SKIP:
+            d->leak.skipped++;
+            break;
+        }
+    }
+}
+
 /* Fills d from scratch for the named state; 1 when the name was known. */
 int demo_apply(dashboard_state *d, const char *name)
 {
@@ -242,6 +304,7 @@ int demo_apply(dashboard_state *d, const char *name)
     fill_rules(d, 2);
     fill_apps(d, 2);
     fill_browser(d, 1);
+    fill_leak(d);
     /* Site history starts locked (M7.1), so that is the demo default too. */
     d->history.ok = 1;
     d->history.checked = 1;
@@ -449,6 +512,22 @@ int demo_apply(dashboard_state *d, const char *name)
         d->tab = 7;
         d->browser.dirty = 1;
         d->browser.form_mode = 0;
+        return 1;
+    }
+    if (strcmp(name, "leak") == 0) {
+        d->tab = 8;
+        return 1;
+    }
+    if (strcmp(name, "leak-empty") == 0) {
+        d->tab = 8;
+        d->leak.count = 0;
+        d->leak.passed = d->leak.failed = 0;
+        d->leak.warned = d->leak.skipped = 0;
+        return 1;
+    }
+    if (strcmp(name, "leak-loading") == 0) {
+        d->tab = 8;
+        d->leak.checked = 0;
         return 1;
     }
     if (strcmp(name, "history") == 0) {

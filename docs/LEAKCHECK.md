@@ -41,8 +41,8 @@ To check a daemon you started yourself, pass its socket:
 | `dns` | The local resolver is up and the system is pointed at it. A requested takeover that did not take effect fails; a resolver that is on while the system still uses its own servers warns. |
 | `timezone` | The system zone against what the matching profile expects (custom, follow-IP, or restored original). Manual zones with no profile expectation pass. |
 | `kill-switch` | Whether the kill switch is enabled, its state, and whether the firewall backend reports the rules a blocking state needs. Off and paused warn. |
-| `webrtc` | Browser protection mode and the extension's last contact. Off or a missing/stale extension warns. **The daemon cannot see ICE candidates**; the Leak test screen (M11.2) gathers them inside the browser. |
-| `locale` | The matching profile's locale. The daemon cannot see the browser's `Accept-Language`; M11.2 verifies it inside the browser. |
+| `webrtc` | Browser protection mode and the extension's last contact. Off or a missing/stale extension warns. **The daemon cannot see ICE candidates**, and no browser-side probe exists yet, so both the screen and the CLI report this as SKIP rather than guessing. |
+| `locale` | The matching profile's locale. The daemon cannot see the browser's `Accept-Language`; that header is not measured yet, so the check reports the profile side and SKIPs the rest. |
 | `drill` | Only with `--drill`; see below. |
 
 SKIP is not a pass. It means this side of the app cannot observe the fact, and
@@ -68,8 +68,14 @@ accepted a real table; the daemon's normal startup already applies the real
 rules, and the `kill-switch` check looks at what the real backend reports.
 
 `maskwrightctl selftest` asks for one check per request (`index=N`) because the
-IPC JSON is flat and has a member cap; the command pages through them. M11.2's
-screen uses the same requests.
+IPC JSON is flat and has a member cap; the command pages through them.
+
+## The screen
+
+Tools -> Leak test (M11.2) runs the same checks when the page is opened, shows
+each one as a card with its badge, explanation and fix step, and has a switch
+that adds the drill to the next run. A run that cannot reach the daemon shows
+an explicit unreachable state instead of old results.
 
 ## Limits
 
@@ -78,5 +84,6 @@ screen uses the same requests.
 - The IPv6 finding is about addresses present on interfaces, not routes. If
   IPv6 is routed through your tunnel, say so in your own policy; disable IPv6
   when the tunnel does not carry it.
-- Browser facts (WebRTC candidates, `Accept-Language`) and the UI screen are
-  M11.2. The CLI says SKIP for them rather than guessing.
+- Browser facts (WebRTC candidates, `Accept-Language`) are reported as SKIP.
+  Measuring them from inside the browser is not implemented yet; the screen
+  and the CLI both say so instead of guessing.
