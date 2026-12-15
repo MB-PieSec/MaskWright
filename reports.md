@@ -4911,3 +4911,50 @@ None yet: M8.3 is daemon-only. M8.4 adds the per-profile timezone mode selector'
 M8.4: UI — system-wide timezone toggle with original-vs-current display and instant revert, per-profile mode selector wiring, per-site timezone setting in the rules screen. (Not started; waiting for your confirmation of M8.3.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M8.4: Timezone UI (settings tab, profile selector check, rules hint) — 2026-12-15 15:27 +0330 — awaiting your confirmation
+
+**What I did**
+Settings grew a fifth tab, Timezone. It shows the original zone and the current zone read from the daemon, says in warning colour when Maskwright has set the zone, and warns when the daemon cannot read the zone at all. Two switches act immediately: revert-on-exit and follow-profile (M8.3). Below them is a manual zone field (IANA id) with a Set zone button that stays disabled until the id is well-formed and exists on this machine — the daemon re-validates — and a Put-the-original-zone-back button, enabled only while a zone is applied. Every action reports its result inline and then re-reads the daemon's status, so a failed save puts the switches back to the daemon's truth. On the Rules screen, a site rule that requires a profile now shows that profile's timezone under the target field ("Timezone for sites on this profile: Europe/Berlin / follows IP / system"), so the per-site consequence is visible where the site is assigned; the profile's mode itself is edited on the Profiles page, whose selector (from M6.1) already saves through the same path M8.3 enforces. Per-site application inside the browser remains M10.3.
+
+**Files changed**
+- `src/ui/state.h` — `tz_state`, dashboard field, display copy of profiles inside `rules_state`.
+- `src/ui/daemon_client.c` / `.h` — `read_tz_status`, `tz_set_zone` (validates locally first), `tz_restore_zone`, `tz_write_settings`.
+- `src/ui/page_settings.c` — the Timezone tab (section 4), actions executed after the block.
+- `src/ui/page_rules.c` — the per-site timezone hint line.
+- `src/ui/main.c` — polls: tz status on the Settings tab, profiles copy on the Rules tab.
+- `src/ui/ui.h`, `src/ui/strings.c` — new strings.
+- `src/ui/demo.c`, `scripts/ui_shots.sh`, `docs/screenshots/README.md`, four new images — the `settings-timezone` state (37 states, 148 images).
+- `tests/test_settings_ui.c`, `tests/test_rules_ui.c`.
+- `docs/PROGRESS.md`.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror` with ASan+UBSan.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 39 pass; `integration_killswitch` skipped by design.
+- `test_settings_ui`: with no daemon, Set zone is inert while the zone field is empty, Revert reports the failure inline in danger tone, a valid zone id enables Set zone and its failure is inline, flipping the follow-profile switch attempts its immediate write and reports inline, and the unreadable state renders without crashing.
+- `test_rules_ui`: a require-profile rule naming a loaded custom-timezone profile renders the editor (hint line included) without crashing.
+- Rendered `settings-timezone{,-light,-min,-min-light}.png` and looked at the 1280x800 dark and 900x600 dark captures: tab, original/current lines, both switches with hints, zone field and both buttons all read correctly.
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all tests pass.
+2. Look at `docs/screenshots/settings-timezone.png` (or re-render with `scripts/ui_shots.sh`).
+3. Live with a running daemon (no root needed to *look*): open Settings → Timezone and compare the original/current lines with `timedatectl show -p Timezone`. Setting a *different* zone still needs the daemon running as root.
+
+**UI delivered**
+The Timezone settings tab (toggle of both M8.2/M8.3 switches, original-vs-current display, instant revert, manual set), the rules-screen per-site timezone hint, and the `settings-timezone` screenshot state. The per-profile mode selector already shipped in M6.1 (Profiles page) and needed no change — M8.3 made the daemon honour it.
+
+**Not tested / known gaps**
+- No live UI session against a real daemon (needs the daemon socket under `/run/...`, i.e. root): interactions are driven with synthetic input against the real drawing code, and the IPC calls are the same ones `test_daemon_controls` proves against the daemon.
+- No different-zone change was performed from the UI (uid 1000 here); the Set/Revert buttons are proven to the current zone only, via M8.2's daemon tests.
+- The rules hint only appears while the profiles copy loaded (Rules tab polls it); with the daemon down the line is simply absent.
+- Read-only hints on the rules screen do not *set* anything per site: a site's timezone is its profile's mode, edited on the Profiles page. Actual per-site clock presentation in the browser is M10.3.
+
+**Risks or decisions I made**
+- Switches apply immediately instead of joining the dirty/Save pattern of the other tabs: a timezone switch is a toggle, not a form, and re-reading after each action keeps the screen honest on failure. If you prefer Save-gated, say so.
+- The manual Set zone button validates with the same `mw_tz_validate` the daemon uses (the UI links `mw_common`), so the button enables exactly when the daemon would accept the id.
+- The diff is about 390 lines including ~75 of tests and the screenshot state.
+
+**Proposed next task**
+M9.1: Per-app launcher (Tier 2) — cgroup v2 launcher with `TZ`/`LANG` env from the profile. (Not started; waiting for your confirmation of M8.4.)
+
+Confirmed by owner: 2026-12-15

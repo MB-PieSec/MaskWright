@@ -155,6 +155,9 @@ int main(void)
                     dashboard.geo.ok =
                         read_geo_settings(socket_path, &dashboard.geo,
                                           !dashboard.geo.loaded);
+                    dashboard.tz.ok =
+                        read_tz_status(socket_path, &dashboard.tz,
+                                       !dashboard.tz.loaded);
                     if (dashboard.settings.ok)
                         dashboard.settings.loaded = 1;
                     if (dashboard.kill_switch.ok)
@@ -163,6 +166,8 @@ int main(void)
                         dashboard.dns.loaded = 1;
                     if (dashboard.geo.ok)
                         dashboard.geo.loaded = 1;
+                    if (dashboard.tz.ok)
+                        dashboard.tz.loaded = 1;
                     dashboard.settings_checked = 1;
                 } else {
                     /* Reload the form next visit. */
@@ -170,6 +175,7 @@ int main(void)
                     dashboard.kill_switch.loaded = 0;
                     dashboard.dns.loaded = 0;
                     dashboard.geo.loaded = 0;
+                    dashboard.tz.loaded = 0;
                     dashboard.appearance.loaded = 0;
                     dashboard.settings_checked = 0;
                 }
@@ -182,12 +188,18 @@ int main(void)
                     dashboard.profiles.loaded = 0;
                     dashboard.profiles.checked = 0;
                 }
-                if (dashboard.tab == 4 && !dashboard.rules.loaded) {
-                    dashboard.rules.ok =
-                        read_rules(socket_path, &dashboard.rules);
-                    dashboard.rules.loaded = dashboard.rules.ok;
-                    dashboard.rules.checked = 1;
-                } else if (dashboard.tab != 4) {
+                if (dashboard.tab == 4) {
+                    if (!dashboard.rules.loaded) {
+                        dashboard.rules.ok =
+                            read_rules(socket_path, &dashboard.rules);
+                        dashboard.rules.loaded = dashboard.rules.ok;
+                        dashboard.rules.checked = 1;
+                    }
+                    /* The rule editor names the timezone a required profile
+                     * brings (M8.4), so keep a display copy of the profiles. */
+                    dashboard.rules.profiles_ok =
+                        read_profiles(socket_path, &dashboard.rules.profiles);
+                } else {
                     dashboard.rules.loaded = 0;
                     dashboard.rules.checked = 0;
                 }

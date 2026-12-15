@@ -986,3 +986,74 @@ int site_action(const char *socket_path, const char *site, int mode)
         return 0;
     return send_control(socket_path, request, 21);
 }
+
+int read_tz_status(const char *socket_path, tz_state *s, int load_form)
+{
+    static const char request[] = "{\"id\":22,\"cmd\":\"tz-status\"}";
+    mw_json_obj parsed;
+    uint64_t readable, changed, revert_on_exit, follow_profile;
+    const char *value;
+
+    if (!s)
+        return 0;
+    if (call_daemon(socket_path, request, 22, &parsed) != 1)
+        return 0;
+    if (!mw_json_uint(&parsed, "readable", &readable) || readable > 1 ||
+        !mw_json_uint(&parsed, "changed", &changed) || changed > 1 ||
+        !mw_json_uint(&parsed, "revert_on_exit", &revert_on_exit) ||
+        revert_on_exit > 1 ||
+        !mw_json_uint(&parsed, "follow_profile", &follow_profile) ||
+        follow_profile > 1)
+        return 0;
+    s->ok = 1;
+    s->readable = (int)readable;
+    s->changed = (int)changed;
+    value = mw_json_str(&parsed, "original");
+    if (!value || snprintf(s->original, sizeof s->original, "%s", value) < 0)
+        return 0;
+    value = mw_json_str(&parsed, "applied");
+    if (!value || snprintf(s->applied, sizeof s->applied, "%s", value) < 0)
+        return 0;
+    value = mw_json_str(&parsed, "current");
+    if (!value || snprintf(s->current, sizeof s->current, "%s", value) < 0)
+        return 0;
+    if (load_form) {
+        s->revert_on_exit = (int)revert_on_exit;
+        s->follow_profile = (int)follow_profile;
+    }
+    return 1;
+}
+
+int tz_set_zone(const char *socket_path, const char *zone)
+{
+    char request[160];
+
+    if (!zone || mw_tz_validate(zone) != MW_OK)
+        return -1; /* refused before it reaches the daemon */
+    if (snprintf(request, sizeof request,
+                 "{\"id\":23,\"cmd\":\"tz-set\",\"zone\":\"%s\"}",
+                 zone) >= (int)sizeof request)
+        return 0;
+    return send_control(socket_path, request, 23);
+}
+
+int tz_restore_zone(const char *socket_path)
+{
+    static const char request[] = "{\"id\":24,\"cmd\":\"tz-restore\"}";
+
+    return send_control(socket_path, request, 24);
+}
+
+int tz_write_settings(const char *socket_path, int revert_on_exit,
+                      int follow_profile)
+{
+    char request[160];
+
+    if (snprintf(request, sizeof request,
+                 "{\"id\":25,\"cmd\":\"tz-settings\","
+                 "\"revert_on_exit\":%d,\"follow_profile\":%d}",
+                 revert_on_exit ? 1 : 0, follow_profile ? 1 : 0) >=
+        (int)sizeof request)
+        return 0;
+    return send_control(socket_path, request, 25);
+}

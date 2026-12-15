@@ -29,6 +29,18 @@ static void frames(cui_ctx *ui, dashboard_state *d, int n)
     }
 }
 
+static void click_id(cui_ctx *ui, dashboard_state *d, cui_id id)
+{
+    cui_rect r = cui_get_rect(ui, id);
+
+    cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
+    frames(ui, d, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    frames(ui, d, 1);
+    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    frames(ui, d, 3);
+}
+
 static void click(cui_ctx *ui, dashboard_state *d, const char *id)
 {
     cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
@@ -138,6 +150,50 @@ int main(void)
     CHECK(d.geo.dirty == 1);
     d.geo.dirty = 0;
     d.geo.notice = NULL;
+    frames(ui, &d, 2);
+
+    /* Timezone tab (M8.4): actions act immediately and report the missing
+     * daemon inline; an empty or invalid zone disables Set zone. */
+    d.settings.section = 4;
+    d.tz.ok = 1;
+    d.tz.loaded = 1;
+    d.tz.readable = 1;
+    d.tz.changed = 1;
+    d.tz.revert_on_exit = 1;
+    d.tz.follow_profile = 0;
+    (void)snprintf(d.tz.original, sizeof d.tz.original, "Asia/Tehran");
+    (void)snprintf(d.tz.applied, sizeof d.tz.applied, "Europe/Berlin");
+    (void)snprintf(d.tz.current, sizeof d.tz.current, "Europe/Berlin");
+    frames(ui, &d, 3);
+
+    click(ui, &d, text.tz_apply); /* empty zone: disabled, must not act */
+    CHECK(d.tz.notice == NULL);
+
+    click(ui, &d, text.tz_revert); /* no daemon: inline failure */
+    CHECK(d.tz.notice == text.action_failed);
+    CHECK(d.tz.notice_tone == CUI_TONE_DANGER);
+
+    d.tz.ok = 1;
+    d.tz.loaded = 1;
+    d.tz.notice = NULL;
+    d.tz.zone[0] = '\0';
+    (void)snprintf(d.tz.zone, sizeof d.tz.zone, "Europe/Berlin");
+    frames(ui, &d, 2);
+    click(ui, &d, text.tz_apply);
+    CHECK(d.tz.notice == text.action_failed);
+
+    d.tz.ok = 1;
+    d.tz.loaded = 1;
+    d.tz.notice = NULL;
+    frames(ui, &d, 2);
+    /* A switch's widget id is its label id xored with CUI's switch salt. */
+    click_id(ui, &d, cui_make_id(ui, text.tz_follow_profile) ^ 0x5D17C002u);
+    CHECK(d.tz.notice == text.action_failed);
+
+    /* An unreadable zone renders its warning instead of crashing. */
+    d.tz.ok = 1;
+    d.tz.readable = 0;
+    d.tz.changed = 0;
     frames(ui, &d, 2);
 
     cui_destroy(ui);

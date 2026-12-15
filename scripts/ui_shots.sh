@@ -93,6 +93,7 @@ states=(
     settings-network
     settings-network-unsaved
     settings-appearance
+    settings-timezone
     settings-unreachable
     profiles
     profiles-empty

@@ -52,6 +52,14 @@ int history_lock(const char *socket_path);
 /* The newest site mismatch (M7.3). 1 on success; mismatch->seq stays 0 and
  * site empty when none was reported since the daemon started. */
 int read_mismatch(const char *socket_path, site_mismatch *mismatch);
+/* Timezone status and actions (M8.4). read_tz_status fills the form fields
+ * only when load_form is set. The writers return 1 ok, 0 unreachable, -1
+ * refused. */
+int read_tz_status(const char *socket_path, tz_state *s, int load_form);
+int tz_set_zone(const char *socket_path, const char *zone);
+int tz_restore_zone(const char *socket_path);
+int tz_write_settings(const char *socket_path, int revert_on_exit,
+                      int follow_profile);
 /* The remembered sites (M7.4), paged into history->sites. Returns 1 when the
  * whole list arrived and its length matches the daemon's count. */
 int read_sites(const char *socket_path, history_state *history);

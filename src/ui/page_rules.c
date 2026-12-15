@@ -182,6 +182,33 @@ void draw_rules(cui_ctx *ui, const char *socket_path,
                             CUI_CHANGED)
                             rules->dirty = 1;
                     }
+                    /* The profile's timezone mode is this site's timezone
+                     * setting (M8.4); per-site application is the browser
+                     * extension's job (M10.3). Shown read-only here. */
+                    if (r->action == MW_RULE_REQUIRE_PROFILE &&
+                        rules->profiles_ok) {
+                        size_t pi;
+
+                        for (pi = 0; pi < rules->profiles.set.count; pi++) {
+                            const mw_profile *p =
+                                &rules->profiles.set.items[pi];
+
+                            if (strcmp(p->name, r->target) == 0) {
+                                char line[192];
+                                const char *what =
+                                    p->tz_mode == MW_TZ_CUSTOM
+                                        ? p->tz
+                                        : p->tz_mode == MW_TZ_SYSTEM
+                                              ? text.tz_system
+                                              : text.tz_follow_ip;
+
+                                (void)snprintf(line, sizeof line,
+                                               text.rule_tz_format, what);
+                                cui_secondary(ui, line);
+                                break;
+                            }
+                        }
+                    }
                 }
             }
 

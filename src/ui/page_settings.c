@@ -1,6 +1,7 @@
 #include <mw/branding.h>
 #include <mw/killswitch.h>
 #include <mw/netmon.h>
+#include <mw/tz.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -500,13 +501,109 @@ static void settings_loading(cui_ctx *ui)
     }
 }
 
+/* Timezone tab (M8.4): original vs current zone, the two switches, a manual
+ * set, and instant revert. Switches and buttons act immediately (no Save);
+ * every action runs after the block and re-reads the status. */
+static void timezone_tab(cui_ctx *ui, const char *socket_path,
+                         dashboard_state *dashboard)
+{
+    tz_state *tz = &dashboard->tz;
+    int apply_zone = 0;
+    int revert = 0;
+    int write_settings = 0;
+
+    cui_card(ui, .id = "timezone-settings", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        char line[192];
+        bool on;
+
+        cui_heading(ui, text.settings_tab_timezone, 3);
+        cui_secondary(ui, text.tz_description);
+        if (!tz->ok) {
+            cui_alert(ui, text.tz_unavailable, .tone = CUI_TONE_DANGER);
+        } else {
+            if (!tz->readable)
+                cui_alert(ui, text.tz_unreadable, .tone = CUI_TONE_WARNING);
+            (void)snprintf(line, sizeof line, text.tz_original_format,
+                           tz->original[0] ? tz->original : "-");
+            cui_secondary(ui, line);
+            (void)snprintf(line, sizeof line, text.tz_current_format,
+                           tz->current[0] ? tz->current : "-");
+            cui_secondary(ui, line);
+            if (tz->changed) {
+                (void)snprintf(line, sizeof line, text.tz_applied_format,
+                               tz->applied);
+                cui_text(ui, line,
+                         .color = cui_color_of(ui, CUI_COLOR_WARNING));
+            } else {
+                cui_secondary(ui, text.tz_unchanged);
+            }
+
+            on = tz->revert_on_exit != 0;
+            if (cui_switch(ui, text.tz_revert_on_exit, &on,
+                           .description = NULL)) {
+                tz->revert_on_exit = on ? 1 : 0;
+                write_settings = 1;
+            }
+            note(ui, text.tz_revert_on_exit_hint, 0);
+            on = tz->follow_profile != 0;
+            if (cui_switch(ui, text.tz_follow_profile, &on,
+                           .description = NULL)) {
+                tz->follow_profile = on ? 1 : 0;
+                write_settings = 1;
+            }
+            note(ui, text.tz_follow_profile_hint, 0);
+
+            if (cui_input(ui, "tz-zone", tz->zone, sizeof tz->zone,
+                          .label = text.tz_zone_label,
+                          .hint = text.tz_zone_hint) &
+                CUI_SUBMITTED)
+                apply_zone = 1;
+            cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2,
+                    .align = CUI_ALIGN_CENTER) {
+                if (cui_button(ui, text.tz_apply,
+                               .variant = CUI_BUTTON_PRIMARY,
+                               .disabled = mw_tz_validate(tz->zone) != MW_OK))
+                    apply_zone = 1;
+                if (cui_button(ui, text.tz_revert,
+                               .variant = CUI_BUTTON_SECONDARY,
+                               .disabled = !tz->changed))
+                    revert = 1;
+            }
+            if (tz->notice)
+                cui_alert(ui, tz->notice, .tone = tz->notice_tone);
+        }
+    }
+
+    /* Outside the block, like the other tabs' saves. */
+    if (write_settings || apply_zone || revert) {
+        int rc;
+
+        if (apply_zone)
+            rc = tz_set_zone(socket_path, tz->zone);
+        else if (revert)
+            rc = tz_restore_zone(socket_path);
+        else
+            rc = tz_write_settings(socket_path, tz->revert_on_exit,
+                                   tz->follow_profile);
+        tz->notice = rc == 1 ? (apply_zone   ? text.tz_set_toast
+                                : revert     ? text.tz_restored_toast
+                                             : text.tz_saved_toast)
+                             : text.action_failed;
+        tz->notice_tone = rc == 1 ? CUI_TONE_SUCCESS : CUI_TONE_DANGER;
+        tz->ok = read_tz_status(socket_path, tz, 1);
+        tz->loaded = tz->ok;
+    }
+}
+
 void draw_settings(cui_ctx *ui, const char *socket_path,
                    dashboard_state *dashboard)
 {
     settings_state *settings = &dashboard->settings;
     const char *tabs[] = { text.settings_tab_ks, text.settings_tab_dns,
                            text.settings_tab_network,
-                           text.settings_tab_appearance };
+                           text.settings_tab_appearance,
+                           text.settings_tab_timezone };
     char stored[160];
 
     cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
@@ -515,7 +612,7 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
         cui_secondary(ui, text.settings_description);
         /* The tag sits by the tabs so it stays visible above a long tab. */
         cui_row(ui, .gap = MW_UI_SPACE_3, .align = CUI_ALIGN_CENTER) {
-            (void)cui_tabs(ui, "settings-tabs", tabs, 4, &settings->section,
+            (void)cui_tabs(ui, "settings-tabs", tabs, 5, &settings->section,
                            .variant = CUI_TABS_UNDERLINE);
             if ((settings->section == 0 && dashboard->kill_switch.dirty) ||
                 (settings->section == 1 && dashboard->dns.dirty) ||
@@ -536,6 +633,9 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
                 break;
             case 3:
                 appearance_tab(ui, socket_path, dashboard);
+                break;
+            case 4:
+                timezone_tab(ui, socket_path, dashboard);
                 break;
             default:
                 network_tab(ui, socket_path, dashboard);

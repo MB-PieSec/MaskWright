@@ -278,6 +278,23 @@ int demo_apply(dashboard_state *d, const char *name)
         d->settings.section = 3;
         return 1;
     }
+    if (strcmp(name, "settings-timezone") == 0) {
+        d->tab = 2;
+        d->settings.section = 4;
+        d->settings_checked = 1;
+        d->tz.ok = 1;
+        d->tz.loaded = 1;
+        d->tz.readable = 1;
+        d->tz.changed = 1;
+        d->tz.revert_on_exit = 1;
+        d->tz.follow_profile = 1;
+        (void)snprintf(d->tz.original, sizeof d->tz.original,
+                       "Asia/Tehran");
+        (void)snprintf(d->tz.applied, sizeof d->tz.applied, "Europe/Berlin");
+        (void)snprintf(d->tz.current, sizeof d->tz.current,
+                       "Europe/Berlin");
+        return 1;
+    }
     if (strcmp(name, "settings-unreachable") == 0) {
         d->tab = 2;
         d->connected = 0;

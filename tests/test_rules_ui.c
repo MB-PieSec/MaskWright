@@ -115,6 +115,25 @@ int main(void)
     CHECK(d.rules.notice_tone == CUI_TONE_DANGER);
     CHECK(d.rules.dirty == 1);
 
+    /* The timezone hint (M8.4): a require-profile rule naming a loaded
+     * profile renders that profile's timezone mode without crashing. */
+    d.rules.profiles_ok = 1;
+    d.rules.profiles.set.count = 1;
+    (void)snprintf(d.rules.profiles.set.items[0].name,
+                   sizeof d.rules.profiles.set.items[0].name, "%s", "work");
+    d.rules.profiles.set.items[0].tz_mode = MW_TZ_CUSTOM;
+    (void)snprintf(d.rules.profiles.set.items[0].tz,
+                   sizeof d.rules.profiles.set.items[0].tz, "%s",
+                   "Europe/Berlin");
+    d.rules.set.count = 1;
+    d.rules.set.items[0].match = MW_RULE_SITE;
+    (void)snprintf(d.rules.set.items[0].pattern,
+                   sizeof d.rules.set.items[0].pattern, "%s", "bank.example");
+    d.rules.set.items[0].action = MW_RULE_REQUIRE_PROFILE;
+    (void)snprintf(d.rules.set.items[0].target,
+                   sizeof d.rules.set.items[0].target, "%s", "work");
+    frames(ui, &d, 3); /* hint line renders; no crash is the check here */
+
     cui_destroy(ui);
     cui_sw_destroy(sw);
     if (failed) {

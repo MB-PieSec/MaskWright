@@ -11,12 +11,13 @@
 #include <mw/nft_rules.h>
 #include <mw/profile.h>
 #include <mw/rules.h>
+#include <mw/tz.h>
 
 typedef struct settings_state {
     char endpoints[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
     double interval;
     int section; /* selected Settings tab: 0 kill switch, 1 DNS, 2 Network,
-                  * 3 Appearance */
+                  * 3 Appearance, 4 Timezone */
     char interfaces[MW_JSON_STR_MAX];
     int ok;
     int loaded; /* the form was filled from this daemon instance */
@@ -24,6 +25,21 @@ typedef struct settings_state {
     cui_tone notice_tone;
     const char *notice;
 } settings_state;
+
+typedef struct tz_state {
+    int ok;
+    int loaded; /* the switches were filled from this daemon instance */
+    int readable;
+    int changed;
+    int revert_on_exit;
+    int follow_profile;
+    char original[MW_TZ_ID_MAX];
+    char applied[MW_TZ_ID_MAX];
+    char current[MW_TZ_ID_MAX];
+    char zone[MW_TZ_ID_MAX]; /* manual set input */
+    cui_tone notice_tone;
+    const char *notice;
+} tz_state;
 
 typedef struct kill_switch_settings_state {
     int ok;
@@ -103,6 +119,10 @@ typedef struct rules_state {
     int loaded;  /* the form was filled from this daemon instance */
     int checked; /* a read was attempted since the page was opened */
     int dirty;   /* edited since the last load or successful save */
+    /* A copy of the profiles (M8.4), so the editor can name the timezone a
+     * required profile brings to a site rule. Read only for display. */
+    profiles_state profiles;
+    int profiles_ok;
     cui_tone notice_tone;
     const char *notice;
 } rules_state;
@@ -147,6 +167,7 @@ typedef struct dashboard_state {
     dns_settings_state dns;
     geo_settings_state geo;
     appearance_settings_state appearance;
+    tz_state tz;
     profiles_state profiles;
     rules_state rules;
     history_state history;

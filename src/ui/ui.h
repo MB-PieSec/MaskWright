@@ -269,6 +269,26 @@ typedef struct ui_strings {
     const char *history_wipe_description;
     const char *history_wipe_confirm;
     const char *history_wiped_toast;
+    const char *settings_tab_timezone;
+    const char *tz_description;
+    const char *tz_unavailable;
+    const char *tz_unreadable;
+    const char *tz_original_format;
+    const char *tz_current_format;
+    const char *tz_applied_format;
+    const char *tz_unchanged;
+    const char *tz_revert_on_exit;
+    const char *tz_revert_on_exit_hint;
+    const char *tz_follow_profile;
+    const char *tz_follow_profile_hint;
+    const char *tz_zone_label;
+    const char *tz_zone_hint;
+    const char *tz_apply;
+    const char *tz_revert;
+    const char *tz_set_toast;
+    const char *tz_restored_toast;
+    const char *tz_saved_toast;
+    const char *rule_tz_format;
 } ui_strings;
 
 extern const ui_strings text;

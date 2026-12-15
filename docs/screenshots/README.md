@@ -13,12 +13,12 @@ The data is made up: every address comes from the documentation ranges
 
 Captures, since R9 (the full matrix of observability):
 
-- 36 demo states × {1280x800 dark, 1280x800 light, 900x600 dark, 900x600 light}
-  = 144 images. Names: `<state>.png`, `<state>-light.png`, `<state>-min.png`,
+- 37 demo states × {1280x800 dark, 1280x800 light, 900x600 dark, 900x600 light}
+  = 148 images. Names: `<state>.png`, `<state>-light.png`, `<state>-min.png`,
   `<state>-min-light.png`.
 - States: the eight dashboard states (including `dashboard-loading` and
   `dashboard-reduced-motion`), the event log normal/empty/loading/unsafe,
-  settings kill-switch/DNS/network/appearance/unsaved/loading/unreachable,
+  settings kill-switch/DNS/network/appearance/timezone/unsaved/loading/unreachable,
   profiles normal/empty/loading/unsaved, rules normal/empty/loading/unsaved,
   and history normal/empty/loading/unlocked/unreachable/list/mismatch.
 
