@@ -3,10 +3,12 @@
 
 #include <mw/mem.h>
 #include <mw/netmon.h>
+#include <arpa/inet.h>
 #include <errno.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -102,6 +104,69 @@ mw_err mw_iface_list(mw_iface **out, size_t *count)
 void mw_iface_list_free(mw_iface *list)
 {
     free(list);
+}
+
+int mw_iface_ipv6_scan(const char *text, char *ifname, size_t name_cap,
+                       char *addr, size_t addr_cap)
+{
+    const char *line = text;
+
+    if (!text)
+        return 0;
+    while (*line) {
+        char hex[33];
+        char dev[MW_IFNAME_MAX];
+        char full[40];
+        unsigned char raw[16];
+        unsigned idx, plen, scope, flags;
+        size_t pos = 0;
+        int g;
+
+        if (sscanf(line, "%32s %x %x %x %x %15s", hex, &idx, &plen, &scope,
+                   &flags, dev) == 6 &&
+            strlen(hex) == 32 && scope == 0 && strcmp(dev, "lo") != 0 &&
+            name_cap > strlen(dev) && addr_cap >= 46) {
+            for (g = 0; g < 8; g++) {
+                if (g)
+                    full[pos++] = ':';
+                memcpy(full + pos, hex + (size_t)g * 4, 4);
+                pos += 4;
+            }
+            full[pos] = '\0';
+            if (inet_pton(AF_INET6, full, raw) != 1 ||
+                !inet_ntop(AF_INET6, raw, addr, addr_cap))
+                return 0;
+            memcpy(ifname, dev, strlen(dev) + 1);
+            return 1;
+        }
+        line = strchr(line, '\n');
+        if (!line)
+            break;
+        line++;
+    }
+    return 0;
+}
+
+int mw_iface_public_ipv6(char *ifname, size_t name_cap, char *addr,
+                         size_t addr_cap)
+{
+    char buf[4096];
+    size_t len;
+    FILE *fp;
+    int found;
+
+    if (!ifname || !addr || name_cap == 0 || addr_cap == 0)
+        return 0;
+    ifname[0] = '\0';
+    addr[0] = '\0';
+    fp = fopen("/proc/net/if_inet6", "r");
+    if (!fp)
+        return 0;
+    len = fread(buf, 1, sizeof buf - 1, fp);
+    fclose(fp);
+    buf[len] = '\0';
+    found = mw_iface_ipv6_scan(buf, ifname, name_cap, addr, addr_cap);
+    return found;
 }
 
 mw_err mw_netmon_open(mw_netmon **out)

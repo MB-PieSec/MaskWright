@@ -77,6 +77,7 @@ add_library(mw_common STATIC
     src/net/tz_linux.c
     src/core/killswitch.c
     src/core/ksctl.c
+    src/core/leakcheck.c
     src/core/profile.c
     src/core/rules.c
     src/core/apps.c

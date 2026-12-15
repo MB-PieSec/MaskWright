@@ -138,7 +138,8 @@ public IP. It does not change the IP; it aligns everything around it.
   and resettable outside the extension, another extension or enterprise
   policy can own it (the script then only warns), and the setting hides
   addresses at the browser layer -- whether candidates really are clean is
-  verified by the leak self-test's ICE check (M11.1), not assumed here.
+  verified by the leak self-test screen's ICE check (M11.2), not assumed
+  here.
 
 - Hardened browser launch (M10.5): `maskwright-run --browser …` starts
   Firefox/Chromium through the Tier 2 launcher with a dedicated
@@ -164,6 +165,20 @@ public IP. It does not change the IP; it aligns everything around it.
   extension-layer redirect races the page load (the DNS REFUSED remains
   the hard halt when the resolver is in the path), subframe navigations
   are not reported, and a checked mismatch needs a known current IP.
+
+- Leak self-test (M11.1): `maskwrightctl selftest` compares the daemon's own
+  view of the world (public IP and pinned expectation, global IPv6 addresses,
+  local resolver and takeover state, system timezone, kill-switch state and
+  installed rules, extension activity) and prints PASS/FAIL/WARN/SKIP with a
+  fix step. It sends no test packets and reads only state the daemon already
+  owns plus `/proc/net/if_inet6`; the browser-only facts (ICE candidates and
+  `Accept-Language`) are SKIP here and are checked inside the browser by
+  M11.2. The drill runs the real state machine against a throwaway mock
+  firewall backend and never touches the real table, so it is safe with a
+  live VPN. What it does not cover: that the host kernel accepted a real
+  ruleset (the kill-switch check looks at what the configured backend
+  reports), routing of IPv6 through a tunnel, and any packet actually
+  leaving the machine.
 
 - Browser panel/mode (M10.7): the daemon persists a browser protection
   mode (`browser_mode` in the settings file) and memory-only extension

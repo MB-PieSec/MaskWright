@@ -26,6 +26,18 @@ mw_iface_kind mw_iface_classify(const char *name);
 mw_err mw_iface_list(mw_iface **out, size_t *count);
 void mw_iface_list_free(mw_iface *list);
 
+/* First global-scope IPv6 address outside loopback, read from
+ * /proc/net/if_inet6. Returns 1 and fills the interface name and canonical
+ * address when found, 0 when there is none (or the file cannot be read).
+ * Link-local and host-scope addresses are not leaks and are skipped. */
+int mw_iface_public_ipv6(char *ifname, size_t name_cap, char *addr,
+                         size_t addr_cap);
+
+/* Pure parser for /proc/net/if_inet6 contents, for tests. 1 when a match was
+ * found. */
+int mw_iface_ipv6_scan(const char *text, char *ifname, size_t name_cap,
+                       char *addr, size_t addr_cap);
+
 /* Netlink route monitor: link, address and route changes. The fd is
  * non-blocking and meant for the daemon's poll loop. */
 #define MW_NET_EVENT_LINK  1u

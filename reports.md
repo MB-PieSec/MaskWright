@@ -5717,3 +5717,112 @@ You spotted the Chromium segment pill drawn above its label in the Hardened laun
 **Proposed next task** M11.1 as before. (Not started; waiting for your confirmation of M10.7 revision 2.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M11.1: Leak self-test + kill switch drill — 2026-12-15 20:35 +0330 — awaiting your confirmation
+
+**What I did**
+Added the F13 self-test to the daemon and a `selftest` command to the CLI. The daemon compares seven facts it can actually see — the public IP it last observed against the kill switch's expected IP, global IPv6 addresses on physical vs tunnel interfaces, the local resolver and whether the system points at it, the system timezone against the matching profile's expectation, and the kill switch's state plus whether the configured firewall backend reports the rules that state needs — and answers with PASS / FAIL / WARN / SKIP, a plain explanation and a fix step. The browser-only facts (WebRTC ICE candidates, `Accept-Language`) are reported as SKIP with a pointer to the Leak test screen, because the daemon genuinely cannot see them; M11.2 delivers that screen and the in-browser checks. `maskwrightctl selftest --drill` additionally runs the real kill-switch state machine against a throwaway mock firewall backend: it feeds a synthetic IP change, requires `blocked-ip-changed` with the blocking ruleset installed, then feeds the real expected IP back and requires `armed-ok` with no rules. The real firewall is never touched by the drill, so it is safe with a live VPN. Each run writes one summary line to the event log.
+
+**Files changed**
+- `include/mw/leakcheck.h` — new API: input struct, one check result (`name`, `title`, `status`, `detail`, `fix`), `mw_leakcheck_run`, `mw_leakcheck_drill`.
+- `src/core/leakcheck.c` — the seven checks plus the mock-backend drill (synthetic address is the expected one with the last byte flipped; IPv4 and IPv6).
+- `src/net/netmon_linux.c` — `mw_iface_ipv6_scan` (pure `/proc/net/if_inet6` parser, global scope only, skips `lo`) and `mw_iface_public_ipv6` (reads the file).
+- `include/mw/netmon.h` — declarations and contract comments for those two.
+- `src/daemon/main.c` — gathers the input from daemon state (IP/tunnel, kill switch, DNS, timezone backend, matching profile, browser mode and extension last-seen), `reply_selftest`, dispatch of `"selftest"`, one log line per run.
+- `src/cli/main.c` — `selftest [--drill]` subcommand: pages through the checks (one per request, because the IPC JSON is flat and has an 18-member cap), prints PASS/FAIL/WARN/SKIP with detail and fix, prints a summary, exits 1 on any failure or an unreachable daemon, 0 otherwise; usage text.
+- `tests/test_leakcheck.c` — new: healthy run, expected-IP mismatch, IPv6 physical/tunnel, DNS off/requested-not-active, timezone mismatch/no-expectation, kill switch off/init/paused/blocked/armed, browser off/never-seen/stale, locale skip, drill for IPv4/IPv6/missing expectation/bad family, and the `/proc/net/if_inet6` parser.
+- `tests/test_daemon_controls.c` — pages through `selftest` over a real socket, checks names/statuses, out-of-range index is refused, and `--drill` appends a passing `drill` check.
+- `tests/CMakeLists.txt` — registers `test_leakcheck`.
+- `CMakeLists.txt` — builds `src/core/leakcheck.c` into `mw_common`.
+- `docs/LEAKCHECK.md` — new: the checks table, what SKIP means, how the drill works, and the limits.
+- `docs/THREAT_MODEL.md` — self-test entry: what it reads, what the drill proves, and what it does not (also corrected the M10.2 WebRTC note to point at M11.2).
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror` (two `-Wformat-truncation` warnings found and fixed by bounded precision).
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — **48/48 pass, 0 fail**; `integration_killswitch` skipped as designed (needs root and `MW_ALLOW_INTEGRATION=1`).
+- Live run: started the daemon on a temp socket with `--kill-switch --expect-ip 198.51.100.7 --fw-backend mock`, then `maskwrightctl selftest --drill` printed 8 checks (3 passed, 0 failed, 3 warnings, 2 skipped, exit 0), and the drill reported the simulated change `198.51.100.7` -> `198.51.100.248` installed the blocking rules and returning removed them.
+- `maskwrightctl --socket <missing> selftest` printed the "daemon socket not found" message and exited 1.
+
+**How YOU can verify it**
+Against your already-running daemon (restart it first so it has the new code):
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j
+sudo systemctl restart maskwright.service   # or however you start it
+./build/maskwrightctl selftest
+./build/maskwrightctl selftest --drill; echo "exit=$?"
+```
+Or fully standalone, without touching the real firewall (safe copy-paste, mock backend):
+```
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j
+d=/tmp/mw-selftest && rm -rf $d && mkdir -p $d
+./build/maskwright-daemon --socket $d/daemon.sock --log $d/events.log \
+  --profiles $d/profiles.conf --rules $d/rules.conf --apps $d/apps.conf \
+  --history $d/history.bin --config $d/settings.conf \
+  --kill-switch --expect-ip 198.51.100.7 --fw-backend mock & dp=$!
+sleep 1
+./build/maskwrightctl --socket $d/daemon.sock selftest --drill; echo "exit=$?"
+kill $dp
+```
+Read the PASS/WARN/SKIP lines and check they match what you expect on your machine; the drill must say the real firewall was not touched.
+
+**UI delivered**
+The CLI only in this task, by design: M11.2 ("UI: Leak test screen with a run button, PASS/FAIL per check, plain-language explanation and fix steps for each failure, and a safe kill switch drill button") is the exact later task that delivers the screen. It will use the same `selftest` requests, so no daemon rework is expected there.
+
+**Not tested / known gaps**
+- The `kill-switch` check reads what the configured backend reports; it does not prove that the host kernel accepted a real nftables ruleset. The drill deliberately uses the mock backend and never applies real rules.
+- The IPv6 check looks at addresses on interfaces (from `/proc/net/if_inet6`), not routes. It warns on a physical global address while the kill switch is healthy because the shipped rules drop IPv6 only in the blocking ruleset (M4.4).
+- WebRTC ICE candidates and `Accept-Language` are SKIP; they need the browser and are M11.2.
+- I ran the CLI against a mock-backend daemon on this host; I did not run it against your live nftables daemon or a real VPN.
+
+**Risks or decisions I made**
+- The reply is paged (one check per request, `index=N`) instead of one big object: the IPC JSON parser is flat with an 18-member cap, and 7-8 checks with 5 fields each would exceed it. This keeps the future UI screen simple too.
+- The event log gets one summary line per self-test run (first page only), not one line per check, to keep the log readable.
+- Warnings do not affect the exit code; only a FAIL (or an unreachable daemon) exits 1, so the command is usable in scripts without normal warnings breaking them.
+- The drill uses a synthetic address derived from the expected one so it works for both families, and resumes explicitly because auto-resume is off in the private state machine.
+
+**Proposed next task**
+M11.2: UI Leak test screen (run button, PASS/FAIL per check with the explanations and fix steps, and the safe drill button). Not started; waiting for your confirmation of M11.1.
+
+Confirmed by owner: 2026-12-15
+
+## Task M11.1 — revision 2: correct verification steps (no installed service) — 2026-12-15 20:38 +0330 — awaiting your confirmation
+
+**What I did**
+You ran my suggested `sudo systemctl restart maskwright.service` and got "Unit maskwright.service not found". That was my mistake: the systemd unit is only a template in `packaging/systemd/service.in` and installing it is M13.2 packaging, so there is no service to restart on this machine. The code is unchanged and still passes; only the verification instructions were wrong. I added a "Running it" note to `docs/LEAKCHECK.md` with the standalone command (throwaway socket, mock firewall backend, no root) and the `--socket` form for a dev daemon you start yourself. I re-ran that exact command from `./build` before writing this.
+
+**Files changed**
+- `docs/LEAKCHECK.md` — running instructions: no installed service yet, standalone mock-daemon command, `--socket` usage.
+
+**How I verified it**
+- Ran the exact block below from `./build` on this machine: 8 checks, "3 passed, 0 failed, 3 warnings, 2 skipped", exit 0, drill reported the mock block/restore and "The real firewall was not touched."
+- `./build/maskwrightctl --socket /tmp/mw-selftest/missing.sock selftest` exits 1 with the "not found" message (unchanged).
+- No source or test changes since the revision-1 build; the 48/48 `ctest` result still stands.
+
+**How YOU can verify it**
+Copy-paste from the repo root (no sudo, no service, works with your existing `./build`):
+```
+d=/tmp/mw-selftest && rm -rf $d && mkdir -p $d
+./build/maskwright-daemon --socket $d/daemon.sock --log $d/events.log \
+  --profiles $d/profiles.conf --rules $d/rules.conf --apps $d/apps.conf \
+  --history $d/history.bin --config $d/settings.conf \
+  --kill-switch --expect-ip 198.51.100.7 --fw-backend mock & dp=$!
+sleep 1
+./build/maskwrightctl --socket $d/daemon.sock selftest --drill; echo "exit=$?"
+kill $dp
+```
+Expect 8 checks and exit 0, with the drill line ending "The real firewall was not touched." If you have your own daemon running, use `./build/maskwrightctl --socket <its socket> selftest` instead.
+
+**UI delivered**
+Unchanged: M11.2 delivers the Leak test screen; this task is CLI-only.
+
+**Not tested / known gaps**
+Same as revision 1: the `kill-switch` check reads backend state, not kernel acceptance of a real ruleset; WebRTC and `Accept-Language` are SKIP until M11.2; not run against a live nftables daemon or real VPN.
+
+**Risks or decisions I made**
+None beyond the doc correction. The daemon you start with this block is a throwaway on `/tmp` with the mock backend, so it cannot block your machine's traffic.
+
+**Proposed next task**
+M11.2: UI Leak test screen (run button, PASS/FAIL per check with explanations and fix steps, safe drill button). Not started; waiting for your confirmation of M11.1.
+
+Confirmed by owner: 2026-12-15

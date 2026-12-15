@@ -37,6 +37,10 @@ add_executable(test_ipmon test_ipmon.c)
 target_link_libraries(test_ipmon PRIVATE mw_common mw_hardening)
 add_test(NAME ipmon COMMAND test_ipmon)
 
+add_executable(test_leakcheck test_leakcheck.c)
+target_link_libraries(test_leakcheck PRIVATE mw_common mw_hardening)
+add_test(NAME leakcheck COMMAND test_leakcheck)
+
 add_executable(test_eventlog test_eventlog.c)
 target_link_libraries(test_eventlog PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_eventlog PRIVATE

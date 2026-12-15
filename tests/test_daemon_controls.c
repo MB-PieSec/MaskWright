@@ -779,6 +779,76 @@ int main(void)
         MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 2);
     }
 
+    {
+        /* Leak self-test (M11.1): one check per request (the flat JSON
+         * parser has a member cap), so page through with index. The
+         * browser-only facts stay skips; the drill runs on the mock
+         * backend and never touches the host. */
+        uint64_t count = 0;
+        char request[128];
+        char names[9][24];
+        char states[9][16];
+        int n, k;
+
+        n = snprintf(request, sizeof request,
+                     "{\"id\":35,\"cmd\":\"selftest\",\"index\":0}");
+        MW_CHECK(n > 0 && (size_t)n < sizeof request);
+        MW_CHECK(send_json(socket_path, request, 35, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &count) && count == 7);
+        MW_CHECK(mw_json_uint(&reply, "index", &value) && value == 0);
+        MW_CHECK_STR(mw_json_str(&reply, "name"), "public-ip");
+        MW_CHECK_STR(mw_json_str(&reply, "status"), "warn");
+        MW_CHECK(mw_json_str(&reply, "detail") != NULL);
+        MW_CHECK(mw_json_str(&reply, "fix") != NULL);
+
+        memset(names, 0, sizeof names);
+        memset(states, 0, sizeof states);
+        for (k = 1; k < 7; k++) {
+            n = snprintf(request, sizeof request,
+                         "{\"id\":35,\"cmd\":\"selftest\",\"index\":%d}",
+                         k);
+            MW_CHECK(n > 0 && (size_t)n < sizeof request);
+            MW_CHECK(send_json(socket_path, request, 35, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "index", &value) &&
+                     value == (uint64_t)k);
+            (void)snprintf(names[k], sizeof names[k], "%s",
+                           mw_json_str(&reply, "name"));
+            (void)snprintf(states[k], sizeof states[k], "%s",
+                           mw_json_str(&reply, "status"));
+        }
+        MW_CHECK_STR(names[1], "ipv6");
+        MW_CHECK_STR(names[2], "dns");
+        MW_CHECK_STR(states[2], "skip");
+        MW_CHECK_STR(names[3], "timezone");
+        MW_CHECK_STR(states[3], "pass"); /* no profile expectation here */
+        MW_CHECK_STR(names[4], "kill-switch");
+        MW_CHECK_STR(states[4], "warn"); /* init, firewalled until first IP */
+        MW_CHECK_STR(names[5], "webrtc");
+        MW_CHECK_STR(states[5], "skip");
+        MW_CHECK_STR(names[6], "locale");
+        MW_CHECK_STR(states[6], "skip");
+
+        /* Out-of-range indexes are refused, not clamped. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":35,\"cmd\":\"selftest\",\"index\":7}",
+                           35, &reply) == -1);
+
+        /* The drill appends one check; it proves the mock block and restore. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":35,\"cmd\":\"selftest\",\"index\":0,"
+                           "\"drill\":1}",
+                           35, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &count) && count == 8);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":35,\"cmd\":\"selftest\",\"index\":7,"
+                           "\"drill\":1}",
+                           35, &reply) == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "name"), "drill");
+        MW_CHECK_STR(mw_json_str(&reply, "status"), "pass");
+        MW_CHECK(strstr(mw_json_str(&reply, "detail"),
+                        "real firewall was not touched") != NULL);
+    }
+
         /* launch-prep (M9.2) refuses an unknown profile (and a missing one)
          * before touching the cgroup tree; the success path needs a writable
          * cgroup root and is covered by the launcher test. */

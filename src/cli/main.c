@@ -33,10 +33,11 @@ static void usage(void)
             "       %sctl fw status\n"
             "       %sctl disarm\n"
             "       %sctl dns-restore [PATH]\n"
+            "       %sctl selftest [--drill]\n"
             "       %sctl events-export [FILE]\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
-            MW_PRODUCT_SLUG);
+            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
 }
 
 static int require_root(void)
@@ -400,6 +401,131 @@ static int disarm_cmd(int argc, char **argv)
     return 0;
 }
 
+/* Leak self-test (F13, M11.1): the daemon answers one check per request to
+ * stay inside the flat IPC JSON limits, so the CLI pages through them and
+ * prints each explanation and fix step. Exit 1 only when a check fails; a
+ * warning is a finding, not a leaked packet. --drill adds the safe simulated
+ * drop (mock backend, real firewall untouched). */
+static int selftest_fetch(const char *path, uint64_t index, int drill,
+                          mw_json_obj *obj, uint64_t *count)
+{
+    char request[96];
+    const void *body = NULL;
+    size_t len = 0;
+    mw_ipc_conn *conn = NULL;
+    uint64_t id = 0, ok = 0;
+    mw_err rc;
+    int n;
+
+    n = snprintf(request, sizeof request,
+                 "{\"id\":2,\"cmd\":\"selftest\",\"index\":%llu%s}",
+                 (unsigned long long)index, drill ? ",\"drill\":1" : "");
+    if (n < 0 || (size_t)n >= sizeof request) {
+        fprintf(stderr, "%sctl: request too large\n", MW_PRODUCT_SLUG);
+        return 0;
+    }
+    rc = mw_ipc_client_connect(path, &conn);
+    if (rc == MW_ERR_NOTFOUND) {
+        fprintf(stderr,
+                "%sctl: daemon socket %s not found (is the daemon running?)\n",
+                MW_PRODUCT_SLUG, path);
+        return 0;
+    }
+    if (rc != MW_OK) {
+        fprintf(stderr, "%sctl: cannot connect to %s: %s\n", MW_PRODUCT_SLUG,
+                path, mw_strerror(rc));
+        return 0;
+    }
+    rc = mw_ipc_conn_send(conn, request, strlen(request));
+    if (rc == MW_OK)
+        rc = mw_ipc_conn_recv(conn, &body, &len);
+    if (rc == MW_OK)
+        rc = mw_json_parse(body, len, obj);
+    mw_ipc_conn_close(conn);
+    if (rc != MW_OK || !mw_json_uint(obj, "id", &id) || id != 2 ||
+        !mw_json_uint(obj, "ok", &ok) || ok != 1) {
+        const char *error = mw_json_str(obj, "error");
+
+        fprintf(stderr, "%sctl: %s\n", MW_PRODUCT_SLUG,
+                error ? error : "request failed");
+        return 0;
+    }
+    if (!mw_json_uint(obj, "count", count) || *count == 0 || *count > 32) {
+        fprintf(stderr, "%sctl: unexpected reply from daemon\n",
+                MW_PRODUCT_SLUG);
+        return 0;
+    }
+    return 1;
+}
+
+static int selftest_cmd(const char *sock_opt, int drill)
+{
+    char default_sock[128];
+    const char *path;
+    static mw_json_obj obj;
+    uint64_t count = 0, passed = 0, failed = 0, warned = 0, skipped = 0;
+    uint64_t i, index = 0;
+
+    if (sock_opt) {
+        path = sock_opt;
+    } else {
+        if (mw_ipc_default_path(default_sock, sizeof default_sock) != MW_OK) {
+            fprintf(stderr, "%sctl: socket path too long\n",
+                    MW_PRODUCT_SLUG);
+            return 1;
+        }
+        path = default_sock;
+    }
+
+    for (i = 0; i == 0 || i < count; i++) {
+        const char *status, *title, *detail, *fix;
+        const char *label;
+
+        if (!selftest_fetch(path, i, drill, &obj, &count))
+            return 1;
+        if (!mw_json_uint(&obj, "index", &index) || index != i) {
+            fprintf(stderr, "%sctl: unexpected reply from daemon\n",
+                    MW_PRODUCT_SLUG);
+            return 1;
+        }
+        if (i == 0) {
+            printf("self-test: %llu check%s\n", (unsigned long long)count,
+                   count == 1 ? "" : "s");
+        }
+        status = mw_json_str(&obj, "status");
+        title = mw_json_str(&obj, "title");
+        detail = mw_json_str(&obj, "detail");
+        fix = mw_json_str(&obj, "fix");
+        if (!status || !title)
+            continue;
+        if (strcmp(status, "pass") == 0) {
+            label = "PASS";
+            passed++;
+        } else if (strcmp(status, "fail") == 0) {
+            label = "FAIL";
+            failed++;
+        } else if (strcmp(status, "warn") == 0) {
+            label = "WARN";
+            warned++;
+        } else {
+            label = "SKIP";
+            skipped++;
+        }
+        printf("\n%s  %s\n", label, title);
+        if (detail && detail[0])
+            printf("      %s\n", detail);
+        if (fix && fix[0])
+            printf("      fix: %s\n", fix);
+    }
+
+    printf("\nsummary: %llu passed, %llu failed, %llu warning%s, "
+           "%llu skipped\n",
+           (unsigned long long)passed, (unsigned long long)failed,
+           (unsigned long long)warned, warned == 1 ? "" : "s",
+           (unsigned long long)skipped);
+    return failed == 0 ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
     const char *sock_opt = NULL;
@@ -440,6 +566,7 @@ int main(int argc, char **argv)
     {
         const char *extra = NULL;
         int extra_count = 0;
+        int drill = 0;
 
         for (i = 1; i < argc; i++) {
             if (strcmp(argv[i], "--socket") == 0) {
@@ -448,6 +575,8 @@ int main(int argc, char **argv)
                     return 2;
                 }
                 sock_opt = argv[++i];
+            } else if (strcmp(argv[i], "--drill") == 0) {
+                drill = 1;
             } else if (strcmp(argv[i], "-h") == 0 ||
                        strcmp(argv[i], "--help") == 0) {
                 usage();
@@ -471,6 +600,17 @@ int main(int argc, char **argv)
                 return 2;
             }
             return events_export_cmd(extra_count, sub_argv, sock_opt);
+        }
+        if (strcmp(cmd, "selftest") == 0) {
+            if (extra_count) {
+                usage();
+                return 2;
+            }
+            return selftest_cmd(sock_opt, drill);
+        }
+        if (drill) {
+            usage();
+            return 2;
         }
         if (strcmp(cmd, "status") != 0) {
             fprintf(stderr, "%sctl: unknown command '%s'\n",

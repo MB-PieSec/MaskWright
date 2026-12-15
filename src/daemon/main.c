@@ -19,6 +19,7 @@
 #include <mw/json.h>
 #include <mw/ksctl.h>
 #include <mw/killswitch.h>
+#include <mw/leakcheck.h>
 #include <mw/log.h>
 #include <mw/mem.h>
 #include <mw/netmon.h>
@@ -1716,6 +1717,187 @@ static void handle_set_browser_mode(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(conn, id);
 }
 
+/* Self-test (F13, M11.1): gathers what this daemon can observe, turns it into
+ * checks with mw/leakcheck.h, and returns them as flat cN_* fields (the IPC
+ * JSON parser has no arrays). "drill":1 appends the safe simulated drop. */
+static void leak_expected_tz(struct daemon *d, const mw_profile **profile_out,
+                             char *tz, size_t cap)
+{
+    const mw_profile *p;
+
+    tz[0] = '\0';
+    p = mw_profile_match(&d->profiles,
+                         (d->state.flags & MW_IPSTATE_VALID) != 0
+                             ? d->state.ip.address
+                             : "",
+                         d->geo_valid ? d->geo.country : "");
+    if (profile_out)
+        *profile_out = p;
+    if (!d->tz_follow_profile || !p)
+        return;
+    if (p->tz_mode == MW_TZ_SYSTEM) {
+        if (d->tz.original[0])
+            (void)snprintf(tz, cap, "%s", d->tz.original);
+    } else if (p->tz_mode == MW_TZ_CUSTOM) {
+        (void)snprintf(tz, cap, "%s", p->tz);
+    } else if (d->geo_valid) {
+        (void)snprintf(tz, cap, "%s", d->geo.timezone);
+    }
+}
+
+static void reply_selftest(struct daemon *d, mw_ipc_conn *conn,
+                           const mw_json_obj *req, uint64_t id)
+{
+    mw_leak_input in;
+    mw_leak_check checks[MW_LEAK_MAX];
+    mw_leak_check one;
+    mw_public_ip none;
+    const mw_profile *profile = NULL;
+    const char *upstream;
+    char buf[4096];
+    char esc[MW_LEAK_FIX_MAX * 2 + 8];
+    size_t base = 0, i;
+    unsigned passed = 0, failed = 0, warned = 0, skipped = 0;
+    uint64_t drill = 0, index = 0, total;
+    int n;
+
+    memset(&in, 0, sizeof in);
+    memset(&none, 0, sizeof none);
+    in.ip_known = (d->state.flags & MW_IPSTATE_VALID) != 0;
+    if (in.ip_known) {
+        (void)snprintf(in.ip, sizeof in.ip, "%s", d->state.ip.address);
+        in.ip_family = (int)d->state.ip.family;
+    }
+    in.via_tunnel = d->state.tunnel;
+    if (d->ks_enabled)
+        (void)snprintf(in.expected, sizeof in.expected, "%s",
+                       mw_ksctl_expected(&d->ksctl)->address);
+
+    in.ipv6_found = mw_iface_public_ipv6(in.ipv6_iface,
+                                         sizeof in.ipv6_iface, in.ipv6_addr,
+                                         sizeof in.ipv6_addr);
+    if (in.ipv6_found)
+        in.ipv6_tunnel =
+            mw_iface_classify(in.ipv6_iface) == MW_IFACE_TUNNEL;
+
+    in.ks_enabled = d->ks_enabled;
+    in.ks_state = mw_ks_state_name(mw_ksctl_state(&d->ksctl));
+    if (d->fw) {
+        int armed = 0;
+
+        if (mw_fw_is_armed(d->fw, &armed) == MW_OK)
+            in.fw_armed = armed;
+    }
+
+    in.dns_up = d->dns != NULL;
+    in.dns_takeover_requested = d->dns_takeover;
+    in.dns_takeover_active = d->takeover_active;
+    upstream = d->dns_mode == 1 ? d->dns_doh_text
+               : d->dns_mode == 2 ? d->dns_dot_text
+                                  : d->dns_upstream_text;
+    (void)snprintf(in.dns_upstream, sizeof in.dns_upstream, "%s", upstream);
+
+    if (d->tz.backend && d->tz.backend->get)
+        (void)d->tz.backend->get(in.tz_current, sizeof in.tz_current);
+    leak_expected_tz(d, &profile, in.tz_expected, sizeof in.tz_expected);
+    if (profile) {
+        (void)snprintf(in.profile_name, sizeof in.profile_name, "%s",
+                       profile->name);
+        (void)snprintf(in.profile_locale, sizeof in.profile_locale, "%s",
+                       profile->locale);
+    }
+
+    in.browser_mode = d->browser_mode;
+    in.ext_last_seen = d->ext_last_seen;
+    in.now = wall_secs();
+
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &base);
+    (void)mw_json_uint(req, "drill", &drill);
+    total = base + (drill != 0 ? 1 : 0);
+    (void)mw_json_uint(req, "index", &index);
+    if (index >= total) {
+        reply_error(d, conn, id, "no such check");
+        return;
+    }
+    if (index < base) {
+        one = checks[index];
+    } else {
+        const mw_public_ip *expected =
+            d->ks_enabled ? mw_ksctl_expected(&d->ksctl) : &none;
+
+        mw_leakcheck_drill(&d->nft_cfg, expected, &one);
+    }
+
+    /* The run is visible in the event log once, on its first page. */
+    if (index == 0) {
+        for (i = 0; i < base; i++) {
+            switch (checks[i].status) {
+            case MW_LEAK_PASS:
+                passed++;
+                break;
+            case MW_LEAK_FAIL:
+                failed++;
+                break;
+            case MW_LEAK_WARN:
+                warned++;
+                break;
+            case MW_LEAK_SKIP:
+                skipped++;
+                break;
+            }
+        }
+        log_line(d, failed ? MW_LOG_WARN : MW_LOG_INFO,
+                 "self-test: %zu checks, %u passed, %u failed, %u warnings, "
+                 "%u skipped%s", base, passed, failed, warned, skipped,
+                 drill ? " (drill requested)" : "");
+    }
+
+    json_escape(esc, sizeof esc, one.name, strlen(one.name));
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"count\":%llu,\"index\":%llu,"
+                 "\"name\":\"%s\"",
+                 (unsigned long long)id, (unsigned long long)total,
+                 (unsigned long long)index, esc);
+    if (n < 0 || (size_t)n >= sizeof buf)
+        goto too_large;
+    {
+        size_t used = (size_t)n;
+
+        n = snprintf(buf + used, sizeof buf - used, ",\"status\":\"%s\"",
+                     mw_leak_status_name(one.status));
+        if (n < 0 || (size_t)n >= sizeof buf - used)
+            goto too_large;
+        used += (size_t)n;
+        json_escape(esc, sizeof esc, one.title, strlen(one.title));
+        n = snprintf(buf + used, sizeof buf - used, ",\"title\":\"%s\"",
+                     esc);
+        if (n < 0 || (size_t)n >= sizeof buf - used)
+            goto too_large;
+        used += (size_t)n;
+        json_escape(esc, sizeof esc, one.detail, strlen(one.detail));
+        n = snprintf(buf + used, sizeof buf - used, ",\"detail\":\"%s\"",
+                     esc);
+        if (n < 0 || (size_t)n >= sizeof buf - used)
+            goto too_large;
+        used += (size_t)n;
+        json_escape(esc, sizeof esc, one.fix, strlen(one.fix));
+        n = snprintf(buf + used, sizeof buf - used, ",\"fix\":\"%s\"", esc);
+        if (n < 0 || (size_t)n >= sizeof buf - used)
+            goto too_large;
+        used += (size_t)n;
+        if (used + 2 > sizeof buf)
+            goto too_large;
+        buf[used++] = '}';
+        buf[used] = '\0';
+        (void)mw_ipc_conn_send(conn, buf, used);
+    }
+    return;
+
+too_large:
+    log_line(d, MW_LOG_ERROR, "ipc: self-test reply buffer too small");
+    reply_error(d, conn, id, "self-test reply too large");
+}
+
 static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char buf[192];
@@ -2324,6 +2506,10 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "unsafe-periods") == 0) {
         reply_unsafe_periods(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "selftest") == 0) {
+        reply_selftest(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "settings") == 0) {
