@@ -66,7 +66,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M9.4  | UI: Apps screen (add/remove apps, assign profile, launch, show running apps and their profile)                                                  | confirmed     |
 | M10.1 | Native messaging host (C) + manifests for Firefox/Chromium                                                                                      | confirmed             |
 | M10.2 | Extension: WebRTC policy                                                                                                                        | confirmed             |
-| M10.3 | Extension: geolocation + timezone + locale overrides                                                                                            | pending   |
+| M10.3 | Extension: geolocation + timezone + locale overrides                                                                                            | confirmed             |
 | M10.4 | Extension: hostname reporting + interstitial page                                                                                               | pending   |
 | M10.5 | Hardened browser profile launcher                                                                                                               | pending   |
 | M10.6 | Fingerprint consistency (fixed per-profile seed)                                                                                                | pending   |

@@ -5,6 +5,12 @@
   "description": "@MW_PRODUCT_NAME@ browser extension: keeps WebRTC, time, place and language aligned with your current IP",
   "permissions": ["privacy"],
   "background": { "scripts": ["background.js"], "persistent": false },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_start" }
+  ],
+  "web_accessible_resources": [
+    { "resources": ["overrides.js"], "matches": ["<all_urls>"] }
+  ],
   "browser_specific_settings": {
     "gecko": { "id": "@MW_FIREFOX_EXTENSION_ID@" }
   }

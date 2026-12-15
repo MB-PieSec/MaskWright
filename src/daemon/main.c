@@ -1362,6 +1362,172 @@ static void handle_apps(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(conn, id);
 }
 
+static const mw_profile *profile_by_name(const mw_profile_set *set,
+                                         const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < set->count; i++) {
+        if (strcmp(set->items[i].name, name) == 0)
+            return &set->items[i];
+    }
+    return NULL;
+}
+
+/* Normalizes a hostname for rule matching: lower case, one trailing dot
+ * stripped. Returns 0 when the name is not a plausible DNS host name. */
+static int browser_host_ok(const char *in, char *out, size_t cap)
+{
+    size_t len = strlen(in);
+    size_t i;
+    int label_start = 1;
+
+    if (len == 0 || len >= cap)
+        return 0;
+    if (in[len - 1] == '.')
+        len--;
+    if (len == 0 || len > 253)
+        return 0;
+    for (i = 0; i < len; i++) {
+        char ch = in[i];
+
+        if (ch >= 'A' && ch <= 'Z')
+            ch = (char)(ch - 'A' + 'a');
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+              ch == '-' || ch == '.'))
+            return 0;
+        if (ch == '.') {
+            if (label_start)
+                return 0; /* leading dot or ".." */
+            label_start = 1;
+        } else if (ch == '-') {
+            if (label_start && i + 1 < len && in[i + 1] != '.')
+                return 0; /* label starting with '-' */
+            label_start = 0;
+        } else {
+            label_start = 0;
+        }
+        out[i] = ch;
+    }
+    if (label_start)
+        return 0; /* trailing dot (after strip) or trailing '-' label edge */
+    out[len] = '\0';
+    return 1;
+}
+
+/* Deterministic small jitter (F2: city-level, fixed per profile so a site
+ * sees one stable approximate location per identity). FNV-1a over the seed;
+ * offsets in [-0.030, 0.030] degrees. */
+static void geo_jitter(const char *seed, double *lat_off, double *lon_off)
+{
+    uint32_t h = 2166136261u;
+    const unsigned char *p = (const unsigned char *)seed;
+
+    while (*p) {
+        h ^= *p++;
+        h *= 16777619u;
+    }
+    *lat_off = (double)((int)(h % 61u) - 30) / 1000.0;
+    *lon_off = (double)((int)((h >> 8) % 61u) - 30) / 1000.0;
+}
+
+/* Browser context (M10.3): what the extension should present on one site.
+ * Profile selection mirrors the resolver's first-match order: a matching
+ * require-profile rule names the profile (a dangling target yields none);
+ * anything else falls back to the profile matching the current identity.
+ * Timezone follows the profile mode (custom / geo for follow-ip / none for
+ * system); coordinates are the geo fix plus per-profile jitter. Every
+ * field is a string (possibly empty) so the flat IPC shape carries it;
+ * empty means "no override", never a guess. */
+static void handle_browser_context(struct daemon *d, mw_ipc_conn *conn,
+                                   const mw_json_obj *req, uint64_t id)
+{
+    const char *host_in = mw_json_str(req, "host");
+    char host[254];
+    char profile_name[MW_PROFILE_NAME_MAX];
+    char tz[MW_TZ_ID_MAX];
+    char locale[MW_PROFILE_LOCALE_MAX];
+    char lat[24];
+    char lon[24];
+    const mw_profile *profile = NULL;
+    const mw_rule *rule;
+    const char *ip;
+    const char *country;
+    char e_profile[MW_PROFILE_NAME_MAX * 2];
+    char e_tz[MW_TZ_ID_MAX * 2];
+    char e_locale[MW_PROFILE_LOCALE_MAX * 2];
+    char e_country[8];
+    char buf[1024];
+    int n;
+
+    if (!host_in || !browser_host_ok(host_in, host, sizeof host)) {
+        reply_error(d, conn, id, "bad host");
+        return;
+    }
+    ip = (d->state.flags & MW_IPSTATE_VALID) != 0 ? d->state.ip.address : "";
+    country = d->geo_valid ? d->geo.country : "";
+
+    rule = mw_rules_site_match(&d->rules, host);
+    if (rule && rule->action == MW_RULE_REQUIRE_PROFILE)
+        profile = profile_by_name(&d->profiles, rule->target);
+    else
+        profile = mw_profile_match(&d->profiles, ip, country);
+
+    profile_name[0] = '\0';
+    tz[0] = '\0';
+    locale[0] = '\0';
+    if (profile) {
+        (void)snprintf(profile_name, sizeof profile_name, "%s", profile->name);
+        (void)snprintf(locale, sizeof locale, "%s", profile->locale);
+        if (profile->tz_mode == MW_TZ_CUSTOM)
+            (void)snprintf(tz, sizeof tz, "%s", profile->tz);
+        else if (profile->tz_mode == MW_TZ_FOLLOW_IP && d->geo_valid)
+            (void)snprintf(tz, sizeof tz, "%s", d->geo.timezone);
+        /* MW_TZ_SYSTEM: no override */
+    } else if (d->geo_valid) {
+        (void)snprintf(tz, sizeof tz, "%s", d->geo.timezone);
+    }
+    if (tz[0] && mw_tz_validate(tz) != MW_OK)
+        tz[0] = '\0';
+
+    lat[0] = '\0';
+    lon[0] = '\0';
+    if (d->geo_valid && d->geo.has_coords) {
+        double lat_off, lon_off, la, lo;
+        const char *seed = profile ? profile->name : d->geo.city;
+
+        geo_jitter(seed, &lat_off, &lon_off);
+        la = d->geo.lat + lat_off;
+        lo = d->geo.lon + lon_off;
+        if (la > 85.0)
+            la = 85.0;
+        if (la < -85.0)
+            la = -85.0;
+        if (lo > 180.0)
+            lo = 180.0;
+        if (lo < -180.0)
+            lo = -180.0;
+        (void)snprintf(lat, sizeof lat, "%.4f", la);
+        (void)snprintf(lon, sizeof lon, "%.4f", lo);
+    }
+
+    json_escape(e_profile, sizeof e_profile, profile_name, strlen(profile_name));
+    json_escape(e_tz, sizeof e_tz, tz, strlen(tz));
+    json_escape(e_locale, sizeof e_locale, locale, strlen(locale));
+    json_escape(e_country, sizeof e_country, country, strlen(country));
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"profile\":\"%s\",\"tz\":\"%s\","
+                 "\"locale\":\"%s\",\"lat\":\"%s\",\"lon\":\"%s\","
+                 "\"country\":\"%s\"}",
+                 (unsigned long long)id, e_profile, e_tz, e_locale, lat, lon,
+                 e_country);
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "browser context too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
 static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char buf[192];
@@ -1990,6 +2156,10 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "set-apps") == 0) {
         handle_apps(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "browser-context") == 0) {
+        handle_browser_context(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "history-status") == 0) {

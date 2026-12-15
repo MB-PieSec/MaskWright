@@ -112,4 +112,9 @@ mw_rules_dns_decision mw_rules_dns_decide(const mw_rule_set *set,
                                           const char *current_ip,
                                           const char *country);
 
+/* The first site/domain rule matching qname (already lower case), or NULL.
+ * The browser extension's context lookup (M10.3) uses the same first-match
+ * order as the resolver decision above. */
+const mw_rule *mw_rules_site_match(const mw_rule_set *set, const char *qname);
+
 #endif /* MW_RULES_H */

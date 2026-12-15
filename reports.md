@@ -5215,3 +5215,174 @@ None in this task: the policy has no in-app control yet. The browser-protection 
 M10.3: Extension geolocation + timezone + locale overrides. (Not started; waiting for your confirmation of M10.2.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M10.3: Extension geolocation + timezone + locale overrides — 2026-12-15 17:19 +0330 — awaiting your confirmation
+
+**What I did**
+Pages in the browser now present the timezone, locale, and approximate location of the profile assigned to the site. For each page, the extension asks the daemon (through the native host) for that host's "browser context": the profile named by the first matching site rule, or — with no matching rule — the profile matching the current IP/country. From it the daemon resolves the timezone (custom zone, geo-derived zone for follow-IP profiles, nothing for system profiles), the locale, and city-level coordinates with a small fixed jitter per profile, so a site sees one stable approximate place per identity. The extension injects these into the page at `document_start`: `navigator.geolocation` returns the approximate fix, `Date.now()`/`new Date()` and `Intl` defaults use the target timezone, and `navigator.language(s)` plus Intl locales follow the profile. Empty fields mean "no override" — nothing is guessed. Two bugs were caught by the new tests while building this: the timezone shift initially ignored the system zone's own offset, and the page-world code needed bare globals to behave identically in browsers and tests.
+
+**Files changed**
+- `src/daemon/main.c` — `browser-context` IPC: host validation/normalisation, profile selection (rule first-match, then identity match), timezone/locale resolution, per-profile coordinate jitter, all-string reply.
+- `include/mw/rules.h`, `src/core/rules.c` — exported `mw_rules_site_match` (first site/domain match), now also used by the resolver decision with identical semantics.
+- `extension/background.js.in` — generated background script (native-host name from the slug variable) plus the `browser-context` relay to content scripts.
+- `extension/content.js` (new) — isolated-world script: asks the background, picks provided fields, injects the page-world script.
+- `extension/overrides.js` (new) — main-world overrides: geolocation + Permissions, `Date` shift + Intl timezone default, language/Intl locale defaults.
+- `extension/manifest.chromium.json.in`, `extension/manifest.firefox.json.in` — `document_start` content script on all sites, `overrides.js` web-accessible resource, Chromium host permission.
+- `extension/README.md`, `docs/NATIVE_HOST.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md`.
+- `CMakeLists.txt` — generates `background.js` from the template; copies `content.js`/`overrides.js` into both extension folders.
+- `tests/test_extension_context.js` (new), `tests/test_extension_webrtc.js`, `tests/test_daemon_controls.c`, `tests/CMakeLists.txt`.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror`.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 45 pass; `integration_killswitch` skipped by design.
+- `test_daemon_controls`: `browser-context` for the rule-matched host returns profile `home` with its locale and empty tz/coords (no geo source configured in the test daemon); upper-case + trailing-dot hostnames get the same answer; an unmatched host returns all-empty; a malformed or missing host is refused.
+- `test_extension_context` (Node vm, stubbed APIs): the background forwards `{cmd:"browser-context",host}` to `*_native_host` and passes the reply through, disconnecting after; the content script embeds the parsed config (`lat` as a number) and injects one script; in a fake page world, `navigator.language` becomes `de-DE`, geolocation returns the configured fix at 5 km accuracy, `new Date()`'s hour equals the real Europe/Berlin hour (verified against the ambient clock), `Intl` defaults pick up the Berlin zone and a German locale, and an unknown zone id (`Mars/Olympus`) is refused instead of spoofing.
+- Generated manifests parse as JSON; the generated background script contains the slug-derived native-host name (no product-name literal in sources).
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all tests pass, including `extension_context` and `daemon_controls`.
+2. Load the built extension unpacked (steps in M10.2's report) with the daemon running and a geo source configured, then open a "what is my timezone/location" test page: time zone, language, and geolocation should match the current profile instead of the system ones. Requires the native-host manifest installed too (docs/NATIVE_HOST.md) — without it the extension applies nothing.
+
+**UI delivered**
+None in this task: overrides are automatic per site/profile. The browser-protection panel where this becomes visible/controllable is the named later task M10.7; the leak self-test that will verify the result end-to-end is M11.1/M11.2.
+
+**Not tested / known gaps**
+- No live browser on this machine: manifest acceptance (content-script + WAR shape in each browser), MV3 service-worker lifetime for the relay, Firefox event-page behaviour, the host-permission prompt, and real page-CSP interaction are all unverified live. Coverage is stubbed-API tests plus daemon IPC tests.
+- The async context round-trip can lose the race against fast page scripts on first load (real values briefly visible); locked-down page CSPs can block the injection `<script>` entirely.
+- Timezone spoofing covers "now" (`new Date()`/`Date.now()`) and `Intl` defaults; explicit timestamps formatted via `Date` getters still use the system zone.
+- The `Accept-Language` header is not aligned yet — needs `declarativeNetRequest` rules; assigned to fingerprint consistency, M10.6.
+- Coordinates need a geo source that has coordinates; with none configured nothing is spoofed (honest empty), and jitter is currently only exercised at the unit level (no geo in the daemon test).
+
+**Risks or decisions I made**
+- lat/lon travel as strings in the daemon reply so the flat IPC parser (and the native host's reply check) accepts them; the extension parses numbers and drops non-numeric pairs.
+- A matching require-profile rule never falls back to the identity profile — a dangling profile reference yields no profile overrides rather than silently using another identity.
+- Injection via a `<script>` element (one mechanism for both browsers) over Firefox-only `exportFunction` tricks; CSP-blocked sites simply keep real values.
+- Skipped: caching contexts across pages and any service-worker keep-alive tricks; the per-page round-trip is one local IPC exchange.
+- The diff is about 700 lines including tests and docs.
+
+**Proposed next task**
+M10.4: Extension hostname reporting + interstitial page. (Not started; waiting for your confirmation of M10.3.)
+
+## Task M10.3 — revision 2: extension folders loadable from the source tree — 2026-12-15 17:21 +0330 — awaiting your confirmation
+
+**What I did**
+You reported Brave rejecting "Load unpacked" on `~/MaskWright/extension` ("Manifest file is missing or unreadable"). That folder only holds the `.json.in` templates — the real manifests are generated. The working folders existed at `build/extension/chromium/` but that was not discoverable. CMake now also generates `extension/chromium/` and `extension/firefox/` in the source tree (gitignored, regenerated on every configure), and `extension/README.md` says exactly which subfolder to pick. I re-ran configure, so `extension/chromium/manifest.json` exists on this machine right now.
+
+**Files changed**
+- `CMakeLists.txt` — source-tree generation of both extension folders alongside the build-dir copies.
+- `.gitignore` — ignores the generated `extension/chromium/` and `extension/firefox/`.
+- `extension/README.md` — corrected loading instructions (pick the subfolder, not `extension/` itself).
+
+**How I verified it**
+- `cmake -S . -B build` — `extension/chromium/` and `extension/firefox/` now contain `manifest.json`, `background.js`, `content.js`, `overrides.js`; `git status` stays clean of them (ignored).
+- `ctest -R 'extension|daemon_controls'` — all pass.
+
+**How YOU can verify it**
+1. Brave → `brave://extensions` → Developer mode ON → **Load unpacked** → select `~/MaskWright/extension/chromium` (the subfolder, not `extension/`).
+2. The extension should load without the manifest error. (Daemon/natve-host are only needed for the timezone/location overrides, not for loading.)
+
+**UI delivered** Unchanged from the original M10.3 report.
+**Not tested / known gaps** Still no live-browser run by me; Brave accepting the folder is your test to report back.
+**Risks or decisions I made** Generated files now also live in the source tree; they are gitignored and regenerated by CMake, so templates remain the single source.
+**Proposed next task** M10.4 as before. (Not started; waiting for your confirmation of M10.3 revision 2.)
+
+## Task M10.3 — revision 3: nativeMessaging permission + visible failures — 2026-12-15 17:35 +0330 — awaiting your confirmation
+
+**What I did**
+Live test in Brave: extension loaded, daemon running with the `berlin` profile and the `example.com` rule, but the page still showed Asia/Tehran / en-US. I reproduced the bridge path by hand on this machine (framed JSON into `maskwright-native-host` against your running daemon) and got the correct context back (`tz Europe/Berlin`, `locale de_DE.UTF-8`), so the daemon + host + Brave manifest are fine; the break is extension-side. Chromium requires the `nativeMessaging` permission for `chrome.runtime.connectNative`, and our Chromium manifest only declared `privacy` — the connection was refused and the lookup silently degraded to "no overrides". Added `nativeMessaging` to the Chromium template (Firefox does not take that permission) and regenerated both extension folders. Also made failures visible: the background now logs connectNative/port failures, and the content script warns when no context arrives or when the injection appears CSP-blocked, instead of failing silently.
+
+**Files changed**
+- `extension/manifest.chromium.json.in` — `nativeMessaging` permission added; regenerated manifests in `build/` and source-tree folders verified.
+- `extension/background.js.in` — warnings on connectNative throw and on port disconnect (with `lastError`).
+- `extension/content.js` — warnings on lookup failure, empty context, and suspected CSP-blocked injection.
+- `tests/test_extension_context.js` — failure-path coverage: dead native host resolves `{ok:0}` with a warning; Chromium template carries the permission; CSP-detection warning verified.
+
+**How I verified it**
+- Manual bridge check against your live daemon: `{"id":1,"cmd":"browser-context","host":"example.com"}` framed into the native host returned profile/tz/locale correctly.
+- `node tests/test_extension_context.js && node tests/test_extension_webrtc.js` — pass.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 45 pass.
+
+**How YOU can verify it**
+1. `brave://extensions` → Maskwright → reload (⟳). If Brave asks to accept the new permission, allow it.
+2. Reload `https://example.com`, open the console, re-run: `Intl.DateTimeFormat().resolvedOptions().timeZone`, `navigator.language`, `new Date().toString()`.
+3. If values are still real, paste any `maskwright:` warnings from the page console (and the service-worker console under the extension card) — they now say which link failed.
+
+**UI delivered** Unchanged from the original M10.3 report.
+**Not tested / known gaps** The permission explanation is from Chromium's native-messaging requirements; Brave accepting the reloaded manifest is again your live test. If warnings appear, they will identify the next link.
+**Risks or decisions I made** Firefox manifest deliberately does not get `nativeMessaging` (not a Firefox permission). Also noticed two identical daemon processes running — harmless for this test (one owns the socket), but kill the spare.
+**Proposed next task** M10.4 as before. (Not started; waiting for your confirmation of M10.3 revision 3.)
+
+## Task M10.3 — revision 4: MAIN-world content script for Chromium/Brave — 2026-12-15 17:44 +0330 — awaiting your confirmation
+
+**What I did**
+Your console screenshots pinpointed it: the `nativeMessaging` fix worked (the context now reaches the content script), but example.com's CSP (`script-src 'self' …`) blocked the inline `<script>` injection, and the new warning fired exactly as designed. Chromium's answer is a declared MAIN-world content script: browser-injected extension scripts bypass page CSP. The Chromium manifest now declares `overrides-main.js` with `"world": "MAIN"` at `document_start`; that file (generated: shared overrides core + a small bridge) listens for an `mz:cfg` window event, and the isolated content script dispatches the config there when it sees the MAIN script registered. Firefox keeps the script-element injection (CSP permitting), since the MAIN-world declaration is Chromium-specific.
+
+**Files changed**
+- `extension/manifest.chromium.json.in` — MAIN-world `overrides-main.js` content-script entry.
+- `extension/content.js` — prefers the MAIN bridge (`__mzMainReady` → dispatch `mz:cfg`); script-element injection remains the fallback.
+- `CMakeLists.txt` — generates `overrides-main.js` (core + bridge) into both Chromium extension folders.
+- `extension/README.md` — per-browser delivery mechanism and CSP behaviour documented.
+- `tests/test_extension_context.js` — MAIN-bridge content case (event dispatched, no script element, no fetch) and execution of the generated `overrides-main.js` bridge in a vm sandbox.
+
+**How I verified it**
+- `node tests/test_extension_context.js` — pass, including applying a config delivered through the generated bridge listener.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 45 pass.
+- Generated `extension/chromium/overrides-main.js` inspected: core plus `__mzMainReady`/listener bridge; regenerated manifest shows the MAIN entry.
+
+**How YOU can verify it**
+1. `brave://extensions` → Maskwright → reload (⟳) — picks up the new manifest and `overrides-main.js`.
+2. Reload `https://example.com`, re-run in the console: `Intl.DateTimeFormat().resolvedOptions().timeZone` → expect `Europe/Berlin`; `navigator.language` → `de-DE`; `new Date().toString()` → Berlin time. The CSP error should be gone (MAIN-world scripts are not subject to it).
+
+**UI delivered** Unchanged from the original M10.3 report.
+**Not tested / known gaps** Still no live-browser run by me; Brave is the test. Firefox path retains the CSP limitation (documented). The async-arrival race on very fast pages remains.
+**Risks or decisions I made** One shared overrides core, two delivery mechanisms; the bridge event carries only the daemon-provided config.
+**Proposed next task** M10.4 as before. (Not started; waiting for your confirmation of M10.3 revision 4.)
+
+## Task M10.3 — revision 5: MAIN-world detection via DOM marker — 2026-12-15 17:47 +0330 — awaiting your confirmation
+
+**What I did**
+Second Brave test: the error moved to content.js:87 (new code loaded, so the reload worked), but the content script still took the inline-injection fallback and CSP blocked it again. Cause: my revision-4 detection read `window.__mzMainReady` from the isolated world — but JS globals are per-world, so a flag set by the MAIN-world script is invisible there. The MAIN bridge now also sets a `data-mz-main` attribute on `<html>` (the DOM is shared across worlds), and the content script checks that. The bridge execution test now asserts the marker is actually set.
+
+**Files changed**
+- `CMakeLists.txt` — bridge snippet sets the DOM marker (guarded).
+- `extension/content.js` — MAIN detection via DOM attribute (global check kept for same-world cases).
+- `tests/test_extension_context.js` — marker-based content case; bridge test asserts the attribute.
+
+**How I verified it**
+- `node tests/test_extension_context.js` — pass.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 45 pass.
+
+**How YOU can verify it**
+1. `brave://extensions` → Maskwright → reload (⟳).
+2. Reload `https://example.com`; in the console: `Intl.DateTimeFormat().resolvedOptions().timeZone` → `Europe/Berlin`, `navigator.language` → `de-DE`. No CSP error this time; if the old warning appears, paste it.
+
+**UI delivered** Unchanged.
+**Not tested / known gaps** Brave live run is still yours; the world-isolation behaviour is standard Chromium semantics, now covered by construction (DOM marker) rather than assumed globals.
+**Risks or decisions I made** Detection marker is a page-visible DOM attribute (`data-mz-main`) — harmless and fingerprint-obvious only to a page that looks for it; acceptable for M10.3, revisit under M10.6 fingerprint consistency if desired.
+**Proposed next task** M10.4 as before. (Not started; waiting for your confirmation of M10.3 revision 5.)
+
+## Task M10.3 — revision 6: virtual Date (no system-zone label leak) — 2026-12-15 17:52 +0330 — awaiting your confirmation
+
+**What I did**
+You spotted that `new Date().toString()` still carried the system zone's name (`GMT+0330 (Iran Standard Time)`) even though the digits were Berlin's — a real tell. Rather than defer a known leak in this task's deliverable, the overrides now virtualize `Date` properly: the stored instant stays real (so `toISOString()`/UTC getters are truthful — the old shift trick silently broke those), while local getters, `getTimezoneOffset()`, and the `toString`/`toDateString`/`toTimeString`/`toLocale*` family are computed in the target zone via one cached Intl formatter, so they cannot disagree. Explicit instants (`new Date(ts)`) are presented in the target zone too. Residuals, documented: `set*()` methods keep system-zone semantics, and a subclassed `Date` is visible to fingerprinting that looks for overrides (F17 honesty). Future milestones still have roles: M10.5's hardened-profile launch runs the browser itself under the profile's `TZ` (no JS layer at all), M10.6 owns the `Accept-Language` header and remaining fingerprint surface, and M11.1/M11.2's leak self-test verifies the result from inside the browser and FAILs visibly if anything still mismatches.
+
+**Files changed**
+- `extension/overrides.js` — virtual `FakeDate` (target-zone getters/offset/toString family from the real instant); ms-shift design removed.
+- `extension/README.md` — limits updated (no more system-zone getters; set* and detectability residuals named).
+- `tests/test_extension_context.js` — explicit-instant checks: Berlin hour/date/weekday, `getTimezoneOffset() === -60`, UTC/`toISOString()` unmoved, `toString()` shows `GMT+0100` with no system-zone name, explicit UTC option honoured, Invalid Date handling.
+
+**How I verified it**
+- `node tests/test_extension_context.js` — pass (including all pre-existing context/bridge checks).
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 45 pass.
+
+**How YOU can verify it**
+1. Reload the extension (⟳ in `brave://extensions`), reload example.com.
+2. `new Date().toString()` → should now read `… 15:xx:xx GMT+0100 (Central European Standard Time)` (no Iran label); `new Date().getTimezoneOffset()` → `-60` (Berlin winter) instead of `-210`.
+3. `new Date(Date.UTC(2026,0,15,12)).toString()` → 13:00 Berlin presentation with the instant itself unchanged.
+
+**UI delivered** Unchanged.
+**Not tested / known gaps** Brave live re-check is yours (one reload). `set*()` semantics and subclass detectability remain, by design/documentation above.
+**Risks or decisions I made** Fixed inside M10.3 rather than deferring to M10.6: the leak was in this task's feature, and the virtual-Date surface is contained (~120 lines, one formatter cache).
+**Proposed next task** M10.4 as before. (Not started; waiting for your confirmation of M10.3 revision 6.)
+
+Confirmed by owner: 2026-12-15

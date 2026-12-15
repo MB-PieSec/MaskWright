@@ -1,4 +1,4 @@
-/* WebRTC policy (M10.2): runs the real extension/background.js in a vm
+/* WebRTC policy (M10.2): runs the real extension/background.js.in in a vm
  * sandbox against stubbed browser/chrome privacy APIs and checks that it
  * sets webRTCIPHandlingPolicy to disable_non_proxied_udp and verifies the
  * value stuck. Run with node (registered in CTest when node is found). */
@@ -54,7 +54,7 @@ function loadExtension(namespace, setting, warnings) {
   };
   sandbox.globalThis = sandbox;
   const source = fs.readFileSync(
-    path.join(__dirname, "..", "extension", "background.js"), "utf8");
+    path.join(__dirname, "..", "extension", "background.js.in"), "utf8");
   vm.createContext(sandbox);
   vm.runInContext(source, sandbox, { filename: "background.js" });
   return listeners;

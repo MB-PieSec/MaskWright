@@ -513,32 +513,39 @@ static int identity_satisfied(const mw_rule *r,
     return current_ip[0] && strcmp(r->target, current_ip) == 0;
 }
 
+const mw_rule *mw_rules_site_match(const mw_rule_set *set, const char *qname)
+{
+    size_t i;
+
+    if (!set || !qname)
+        return NULL;
+    for (i = 0; i < set->count; i++) {
+        if (dns_name_match(&set->items[i], qname))
+            return &set->items[i];
+    }
+    return NULL;
+}
+
 mw_rules_dns_decision mw_rules_dns_decide(const mw_rule_set *set,
                                           const mw_profile_set *profiles,
                                           const char *qname,
                                           const char *current_ip,
                                           const char *country)
 {
-    size_t i;
+    const mw_rule *r;
 
-    if (!set || !qname)
-        return MW_RULES_DNS_ALLOW;
     if (!current_ip)
         current_ip = "";
     if (!country)
         country = "";
-    for (i = 0; i < set->count; i++) {
-        const mw_rule *r = &set->items[i];
-
-        if (!dns_name_match(r, qname))
-            continue;
-        if (r->action == MW_RULE_BLOCK)
-            return MW_RULES_DNS_REFUSE;
-        if (r->action == MW_RULE_DIRECT)
-            return MW_RULES_DNS_ALLOW;
-        return identity_satisfied(r, profiles, current_ip, country)
-                   ? MW_RULES_DNS_ALLOW
-                   : MW_RULES_DNS_REFUSE;
-    }
-    return MW_RULES_DNS_ALLOW;
+    r = mw_rules_site_match(set, qname);
+    if (!r)
+        return MW_RULES_DNS_ALLOW;
+    if (r->action == MW_RULE_BLOCK)
+        return MW_RULES_DNS_REFUSE;
+    if (r->action == MW_RULE_DIRECT)
+        return MW_RULES_DNS_ALLOW;
+    return identity_satisfied(r, profiles, current_ip, country)
+               ? MW_RULES_DNS_ALLOW
+               : MW_RULES_DNS_REFUSE;
 }

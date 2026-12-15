@@ -653,6 +653,47 @@ int main(void)
             }
         }
 
+    {
+        /* Browser context (M10.3): the site rule above (example.com ->
+         * home) names the profile; home follows the IP for its zone and
+         * this daemon has no geo source, so tz/coords stay empty while the
+         * locale still comes from the profile. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":32,\"cmd\":\"browser-context\","
+                           "\"host\":\"example.com\"}",
+                           32, &reply) == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "profile"), "home");
+        MW_CHECK_STR(mw_json_str(&reply, "locale"), "de_DE.UTF-8");
+        MW_CHECK_STR(mw_json_str(&reply, "tz"), "");
+        MW_CHECK_STR(mw_json_str(&reply, "lat"), "");
+        MW_CHECK_STR(mw_json_str(&reply, "lon"), "");
+
+        /* Case and a trailing dot do not change the answer. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":32,\"cmd\":\"browser-context\","
+                           "\"host\":\"EXAMPLE.COM.\"}",
+                           32, &reply) == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "profile"), "home");
+
+        /* No matching rule and no identity profile (unknown IP/country):
+         * empty means the extension applies no overrides. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":32,\"cmd\":\"browser-context\","
+                           "\"host\":\"other.example\"}",
+                           32, &reply) == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "profile"), "");
+        MW_CHECK_STR(mw_json_str(&reply, "tz"), "");
+        MW_CHECK_STR(mw_json_str(&reply, "locale"), "");
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":32,\"cmd\":\"browser-context\","
+                           "\"host\":\"bad_host!\"}",
+                           32, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":32,\"cmd\":\"browser-context\"}",
+                           32, &reply) == -1);
+    }
+
         /* launch-prep (M9.2) refuses an unknown profile (and a missing one)
          * before touching the cgroup tree; the success path needs a writable
          * cgroup root and is covered by the launcher test. */

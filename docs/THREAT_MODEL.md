@@ -140,6 +140,19 @@ public IP. It does not change the IP; it aligns everything around it.
   addresses at the browser layer -- whether candidates really are clean is
   verified by the leak self-test's ICE check (M11.1), not assumed here.
 
+- Browser overrides (M10.3): the extension fetches a per-host context
+  from the daemon (`browser-context`: rule-matched or identity-matched
+  profile, resolved timezone, locale, jittered city coordinates) through
+  the native host and injects overrides into the page (geolocation,
+  `Date`/`Intl` timezone defaults, `navigator.language(s)`, Intl locales).
+  Empty fields mean no override. What this does not cover: the async
+  round-trip can lose the race against fast page scripts, locked-down
+  page CSPs can block the injection script, explicit-instant `Date`
+  getters still use the system zone, and the `Accept-Language` header is
+  unchanged (M10.6). Advanced fingerprinting can still detect
+  script-level overrides; this aligns the common signals, it does not
+  promise invisibility (see F17).
+
 - The native messaging host (M10.1) is the browser extension's only bridge
   to the daemon. It validates framing and JSON shape, forwards to the
   daemon byte for byte, and checks the reply id; the daemon re-validates

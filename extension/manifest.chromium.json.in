@@ -3,6 +3,14 @@
   "name": "@MW_PRODUCT_NAME@",
   "version": "@PROJECT_VERSION@",
   "description": "@MW_PRODUCT_NAME@ browser extension: keeps WebRTC, time, place and language aligned with your current IP",
-  "permissions": ["privacy"],
-  "background": { "service_worker": "background.js" }
+  "permissions": ["privacy", "nativeMessaging"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_start" },
+    { "matches": ["<all_urls>"], "js": ["overrides-main.js"], "run_at": "document_start", "world": "MAIN" }
+  ],
+  "web_accessible_resources": [
+    { "resources": ["overrides.js"], "matches": ["<all_urls>"] }
+  ]
 }

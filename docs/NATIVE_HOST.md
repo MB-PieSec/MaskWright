@@ -52,9 +52,9 @@ the connection rather than talking to the wrong host.
 ## Limits (honest)
 
 - Request/response only: daemon push events are not forwarded yet; the
-  extension polls (M10.4 revisits this if needed). The extension itself
-  exists since M10.2 (`extension/`, WebRTC policy first); it does not use
-  the host yet -- first connection lands with M10.3/M10.4 features.
+  extension polls (M10.4 revisits this if needed). Since M10.3 the
+  extension uses the host for `browser-context` lookups (per-host
+  profile/timezone/locale/coordinates).
 - Messages are limited to the daemon parser's flat shape (≤18 members,
   string/uint values); nested payloads need a different encoding.
 - There is no extension yet, so nothing connects to this host in normal

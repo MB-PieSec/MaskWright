@@ -193,8 +193,71 @@ configure_file(
     extension/manifest.firefox.json.in
     ${CMAKE_BINARY_DIR}/extension/firefox/manifest.json)
 configure_file(
-    extension/background.js
-    ${CMAKE_BINARY_DIR}/extension/chromium/background.js COPYONLY)
+    extension/background.js.in
+    ${CMAKE_BINARY_DIR}/extension/chromium/background.js)
 configure_file(
-    extension/background.js
-    ${CMAKE_BINARY_DIR}/extension/firefox/background.js COPYONLY)
+    extension/background.js.in
+    ${CMAKE_BINARY_DIR}/extension/firefox/background.js)
+configure_file(
+    extension/content.js
+    ${CMAKE_BINARY_DIR}/extension/chromium/content.js COPYONLY)
+configure_file(
+    extension/content.js
+    ${CMAKE_BINARY_DIR}/extension/firefox/content.js COPYONLY)
+configure_file(
+    extension/overrides.js
+    ${CMAKE_BINARY_DIR}/extension/chromium/overrides.js COPYONLY)
+configure_file(
+    extension/overrides.js
+    ${CMAKE_BINARY_DIR}/extension/firefox/overrides.js COPYONLY)
+
+# Also generate into the source tree (gitignored) so the extension folders
+# are loadable unpacked straight from extension/{chromium,firefox} without
+# hunting through the build dir. The build-dir copies above stay canonical.
+configure_file(
+    extension/manifest.chromium.json.in
+    ${CMAKE_SOURCE_DIR}/extension/chromium/manifest.json)
+configure_file(
+    extension/manifest.firefox.json.in
+    ${CMAKE_SOURCE_DIR}/extension/firefox/manifest.json)
+configure_file(
+    extension/background.js.in
+    ${CMAKE_SOURCE_DIR}/extension/chromium/background.js)
+configure_file(
+    extension/background.js.in
+    ${CMAKE_SOURCE_DIR}/extension/firefox/background.js)
+configure_file(
+    extension/content.js
+    ${CMAKE_SOURCE_DIR}/extension/chromium/content.js COPYONLY)
+configure_file(
+    extension/content.js
+    ${CMAKE_SOURCE_DIR}/extension/firefox/content.js COPYONLY)
+configure_file(
+    extension/overrides.js
+    ${CMAKE_SOURCE_DIR}/extension/chromium/overrides.js COPYONLY)
+configure_file(
+    extension/overrides.js
+    ${CMAKE_SOURCE_DIR}/extension/firefox/overrides.js COPYONLY)
+
+# overrides-main.js (Chromium MAIN world, M10.3 revision 4): the shared
+# overrides core plus a small bridge that waits for the config event the
+# isolated content script dispatches. Generated, like background.js.
+file(READ ${CMAKE_BINARY_DIR}/extension/chromium/overrides.js MZ_OVERRIDES_CORE)
+set(MZ_OVERRIDES_MAIN_BRIDGE [=[
+;(function () {
+  window.__mzMainReady = true;
+  try {
+    document.documentElement.setAttribute("data-mz-main", "1");
+  } catch (err) {}
+  window.addEventListener("mz:cfg", function (e) {
+    try { window.__mzApply(e.detail); } catch (err) {}
+  });
+  if (window.__mzCfg) {
+    try { window.__mzApply(window.__mzCfg); } catch (err) {}
+  }
+})();
+]=])
+file(WRITE ${CMAKE_BINARY_DIR}/extension/chromium/overrides-main.js
+  "${MZ_OVERRIDES_CORE}${MZ_OVERRIDES_MAIN_BRIDGE}")
+file(WRITE ${CMAKE_SOURCE_DIR}/extension/chromium/overrides-main.js
+  "${MZ_OVERRIDES_CORE}${MZ_OVERRIDES_MAIN_BRIDGE}")

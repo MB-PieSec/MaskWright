@@ -13,6 +13,11 @@
  * Chromium MV3 the chrome.* namespace (also promise-returning); both are
  * handled by preferring `browser` when present.
  *
+ * Also relays browser-context lookups (M10.3) from content scripts to the
+ * daemon through the native messaging host: the content script asks for
+ * one host's profile/timezone/locale/coordinates, we forward it as a
+ * daemon-shaped message and hand the reply back. No deciding here.
+ *
  * Applied at load and re-applied on install/startup, because the setting
  * belongs to the browser profile and can be reset outside our control.
  * If another extension or enterprise policy controls it, we log that and
@@ -22,6 +27,7 @@
 
 const WEBRTC_POLICY = "disable_non_proxied_udp";
 const api = globalThis.browser || globalThis.chrome;
+const NATIVE_HOST_NAME = "@MW_PRODUCT_SLUG@_native_host";
 
 async function applyWebrtcPolicy() {
   const setting = api && api.privacy && api.privacy.network &&
@@ -52,6 +58,54 @@ async function applyWebrtcPolicy() {
     return false;
   }
   return true;
+}
+
+/* One browser-context lookup via the native host. Resolves with the
+ * daemon reply object, or {ok: 0} when the host/daemon cannot be reached:
+ * the content script then simply applies no overrides. */
+function fetchContext(host) {
+  return new Promise((resolve) => {
+    let port;
+    try {
+      port = api.runtime.connectNative(NATIVE_HOST_NAME);
+    } catch (err) {
+      console.warn("maskwright: connectNative failed", err);
+      resolve({ ok: 0 });
+      return;
+    }
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      try { port.disconnect(); } catch (err) { /* already gone */ }
+      resolve(value);
+    };
+    port.onMessage.addListener((reply) => done(reply));
+    port.onDisconnect.addListener(() => {
+      const err = api.runtime.lastError;
+      console.warn("maskwright: native host port closed",
+                   err ? err.message : "(no reason given)");
+      done({ ok: 0 });
+    });
+    port.postMessage({ id: 1, cmd: "browser-context", host });
+  });
+}
+
+if (api && api.runtime && api.runtime.onMessage) {
+  api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (!msg || msg.mz !== "context" ||
+        typeof msg.host !== "string" || !msg.host) {
+      return undefined;
+    }
+    const result = fetchContext(msg.host).then((ctx) => {
+      sendResponse(ctx);
+      return ctx;
+    });
+    // Chrome MV3 accepts the returned promise; the sendResponse call above
+    // covers callback-style receivers. Returning the promise is what
+    // Firefox requires.
+    return result;
+  });
 }
 
 if (api && api.runtime) {
