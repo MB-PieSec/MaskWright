@@ -162,6 +162,39 @@ static void fill_rules(dashboard_state *d, int count)
     r->action = MW_RULE_BLOCK;
 }
 
+static void fill_apps(dashboard_state *d, int count)
+{
+    mw_app *a;
+    unsigned i;
+
+    d->apps.ok = 1;
+    d->apps.loaded = 1;
+    d->apps.checked = 1;
+    d->apps.set.count = (size_t)count;
+    d->apps.next_id = (unsigned)count;
+    for (i = 0; i < (unsigned)count; i++)
+        d->apps.row_id[i] = i;
+    if (count < 1)
+        return;
+    a = &d->apps.set.items[0];
+    (void)snprintf(a->name, sizeof a->name, "%s", "browser");
+    (void)snprintf(a->command, sizeof a->command, "%s", "/usr/bin/firefox");
+    (void)snprintf(a->args, sizeof a->args, "%s", "--new-instance");
+    (void)snprintf(a->profile, sizeof a->profile, "%s", "netherlands");
+    a->netns = 0;
+    /* Shown as running under its profile; no real child is spawned in demo. */
+    d->apps.running[0] = 1;
+    (void)snprintf(d->apps.running_profile[0],
+                   sizeof d->apps.running_profile[0], "%s", "netherlands");
+    if (count < 2)
+        return;
+    a = &d->apps.set.items[1];
+    (void)snprintf(a->name, sizeof a->name, "%s", "terminal");
+    (void)snprintf(a->command, sizeof a->command, "%s", "/usr/bin/kitty");
+    (void)snprintf(a->profile, sizeof a->profile, "%s", "united-states");
+    a->netns = 1;
+}
+
 /* Fills d from scratch for the named state; 1 when the name was known. */
 int demo_apply(dashboard_state *d, const char *name)
 {
@@ -176,6 +209,7 @@ int demo_apply(dashboard_state *d, const char *name)
     fill_profiles(d, 2);
     d->rules.checked = 1;
     fill_rules(d, 2);
+    fill_apps(d, 2);
     /* Site history starts locked (M7.1), so that is the demo default too. */
     d->history.ok = 1;
     d->history.checked = 1;
@@ -342,6 +376,25 @@ int demo_apply(dashboard_state *d, const char *name)
     if (strcmp(name, "rules-unsaved") == 0) {
         d->tab = 4;
         d->rules.dirty = 1;
+        return 1;
+    }
+    if (strcmp(name, "apps") == 0) {
+        d->tab = 6;
+        return 1;
+    }
+    if (strcmp(name, "apps-loading") == 0) {
+        d->tab = 6;
+        d->apps.checked = 0;
+        return 1;
+    }
+    if (strcmp(name, "apps-empty") == 0) {
+        d->tab = 6;
+        fill_apps(d, 0);
+        return 1;
+    }
+    if (strcmp(name, "apps-unsaved") == 0) {
+        d->tab = 6;
+        d->apps.dirty = 1;
         return 1;
     }
     if (strcmp(name, "history") == 0) {

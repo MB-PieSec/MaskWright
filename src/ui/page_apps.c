@@ -1,0 +1,318 @@
+#include <mw/branding.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include "daemon_client.h"
+#include "palette.h"
+#include "ui.h"
+
+/* The launcher is built next to this binary; the test can point at a stub. */
+#ifndef MW_RUN_BINARY
+#define MW_RUN_BINARY MW_PRODUCT_SLUG "-run"
+#endif
+
+static void apps_add(apps_state *apps)
+{
+    mw_app *a;
+    unsigned n = 1;
+    int i;
+
+    if (apps->set.count >= MW_APP_MAX)
+        return;
+    a = &apps->set.items[apps->set.count];
+    memset(a, 0, sizeof *a);
+    for (;;) {
+        (void)snprintf(a->name, sizeof a->name, "app%u", n);
+        for (i = 0; i < (int)apps->set.count; i++) {
+            if (strcmp(apps->set.items[i].name, a->name) == 0)
+                break;
+        }
+        if (i == (int)apps->set.count)
+            break;
+        n++;
+    }
+    apps->row_id[apps->set.count] = apps->next_id++;
+    apps->pid[apps->set.count] = 0;
+    apps->running[apps->set.count] = 0;
+    apps->running_profile[apps->set.count][0] = '\0';
+    apps->set.count++;
+    apps->dirty = 1;
+}
+
+static void apps_remove(apps_state *apps, size_t index)
+{
+    size_t i;
+
+    if (index >= apps->set.count || apps->running[index])
+        return;
+    for (i = index; i + 1 < apps->set.count; i++) {
+        apps->set.items[i] = apps->set.items[i + 1];
+        apps->row_id[i] = apps->row_id[i + 1];
+        apps->pid[i] = apps->pid[i + 1];
+        apps->running[i] = apps->running[i + 1];
+        memcpy(apps->running_profile[i], apps->running_profile[i + 1],
+               sizeof apps->running_profile[i]);
+    }
+    apps->set.count--;
+    apps->pid[apps->set.count] = 0;
+    apps->running[apps->set.count] = 0;
+    apps->running_profile[apps->set.count][0] = '\0';
+    apps->dirty = 1;
+}
+
+/* First read of the app list (DESIGN 7). */
+static void apps_loading(cui_ctx *ui)
+{
+    cui_card(ui, .id = "apps-loading", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        cui_skeleton_group(ui, .dither = true) {
+            cui_skeleton(ui, CUI_PCT(30), 20);
+            cui_skeleton(ui, CUI_FILL, 12);
+            cui_skeleton(ui, CUI_FILL, 36);
+            cui_skeleton(ui, CUI_FILL, 36);
+        }
+        cui_secondary(ui, text.loading);
+    }
+}
+
+/* Reaps finished launcher processes. The running flag is separate from the
+ * pid so demo screenshots can show a running row without a real child. */
+void apps_reap(apps_state *apps)
+{
+    size_t i;
+
+    for (i = 0; i < MW_APP_MAX; i++) {
+        int status;
+        pid_t r;
+
+        if (!apps->running[i] || apps->pid[i] <= 0)
+            continue;
+        r = waitpid(apps->pid[i], &status, WNOHANG);
+        if (r == apps->pid[i] || (r < 0 && errno == ECHILD)) {
+            apps->running[i] = 0;
+            apps->pid[i] = 0;
+            apps->running_profile[i][0] = '\0';
+        }
+    }
+}
+
+/* Starts the launcher for one row: exec of the argument array only, never a
+ * shell. The daemon gives the launcher the profile's environment and group. */
+static void apps_launch(cui_ctx *ui, const char *socket_path,
+                        dashboard_state *dashboard, size_t index)
+{
+    apps_state *apps = &dashboard->apps;
+    mw_app *a;
+    char argbuf[MW_APP_ARGS_MAX];
+    char *argv[MW_APP_MAX_ARGS + 10];
+    char line[128];
+    int argc = 0;
+    size_t ntok;
+    pid_t pid;
+
+    if (index >= apps->set.count || apps->running[index])
+        return;
+    apps->notice = NULL;
+    a = &apps->set.items[index];
+    if (!dashboard->connected) {
+        apps->notice = text.apps_launch_unreachable;
+        apps->notice_tone = CUI_TONE_DANGER;
+        return;
+    }
+    if (!a->command[0] || !a->profile[0]) {
+        apps->notice = text.apps_launch_invalid;
+        apps->notice_tone = CUI_TONE_DANGER;
+        return;
+    }
+    (void)snprintf(argbuf, sizeof argbuf, "%s", a->args);
+    argv[argc++] = (char *)MW_RUN_BINARY;
+    argv[argc++] = (char *)"--socket";
+    argv[argc++] = (char *)socket_path;
+    if (a->netns)
+        argv[argc++] = (char *)"--netns";
+    argv[argc++] = a->profile;
+    argv[argc++] = (char *)"--";
+    argv[argc++] = a->command;
+    ntok = mw_app_split_args(argbuf, &argv[argc], MW_APP_MAX_ARGS);
+    if (ntok == (size_t)-1) {
+        apps->notice = text.apps_launch_invalid;
+        apps->notice_tone = CUI_TONE_DANGER;
+        return;
+    }
+    argc += (int)ntok;
+    argv[argc] = NULL;
+    if (access(MW_RUN_BINARY, X_OK) != 0) {
+        apps->notice = text.apps_launch_failed;
+        apps->notice_tone = CUI_TONE_DANGER;
+        return;
+    }
+    pid = fork();
+    if (pid == 0) {
+        execv(MW_RUN_BINARY, argv);
+        _exit(127);
+    }
+    if (pid < 0) {
+        apps->notice = text.apps_launch_failed;
+        apps->notice_tone = CUI_TONE_DANGER;
+        return;
+    }
+    apps->pid[index] = pid;
+    apps->running[index] = 1;
+    (void)snprintf(apps->running_profile[index],
+                   sizeof apps->running_profile[index], "%s", a->profile);
+    (void)snprintf(line, sizeof line, text.apps_launched_format, a->name,
+                   a->profile);
+    cui_toast(ui, line, .tone = CUI_TONE_SUCCESS);
+}
+
+void draw_apps(cui_ctx *ui, const char *socket_path,
+               dashboard_state *dashboard)
+{
+    apps_state *apps = &dashboard->apps;
+    size_t delete_at = SIZE_MAX;
+    size_t launch_at = SIZE_MAX;
+    size_t i;
+
+    apps_reap(apps);
+
+    cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
+               .width = CUI_FILL) {
+        cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_3,
+                .align = CUI_ALIGN_CENTER) {
+            cui_heading(ui, text.apps, 2);
+            if (apps->dirty)
+                cui_badge(ui, text.unsaved, .tone = CUI_TONE_WARNING);
+            cui_spacer(ui);
+            /* The empty state carries its own Add button; hide this one so
+             * there are never two buttons with the same label on screen. */
+            if (apps->ok && apps->set.count > 0) {
+                if (cui_button(ui, text.apps_add,
+                               .variant = CUI_BUTTON_SECONDARY,
+                               .disabled = apps->set.count >= MW_APP_MAX))
+                    apps_add(apps);
+            }
+        }
+        cui_secondary(ui, text.apps_description);
+
+        if (!apps->checked) {
+            apps_loading(ui);
+        } else if (!apps->ok) {
+            cui_alert(ui, text.apps_unavailable, .tone = CUI_TONE_DANGER);
+        } else {
+            if (apps->set.count == 0 &&
+                cui_empty_state(ui, text.apps_empty,
+                                .icon = CUI_ICON_GRID_3X3,
+                                .action = text.apps_add))
+                apps_add(apps);
+
+            for (i = 0; i < apps->set.count; i++) {
+                mw_app *a = &apps->set.items[i];
+                unsigned rid = apps->row_id[i];
+                char card[24];
+                char id[64];
+                char badge[64];
+                bool netns = a->netns != 0;
+
+                (void)snprintf(card, sizeof card, "app-%u", rid);
+                cui_card(ui, .id = card, .pad = MW_UI_SPACE_4,
+                         .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+                    cui_row(ui, .width = CUI_FILL, .gap = MW_UI_SPACE_2,
+                            .align = CUI_ALIGN_CENTER) {
+                        cui_heading(ui, a->name[0] ? a->name
+                                                   : text.apps_unnamed,
+                                    3);
+                        if (apps->running[i]) {
+                            (void)snprintf(badge, sizeof badge,
+                                           text.apps_running_format,
+                                           apps->running_profile[i]);
+                            cui_badge(ui, badge, .tone = CUI_TONE_SUCCESS,
+                                      .dot = true);
+                        }
+                        cui_spacer(ui);
+                        (void)snprintf(id, sizeof id, "%s###launch-%u",
+                                       text.apps_launch, rid);
+                        if (cui_button(ui, id,
+                                       .variant = CUI_BUTTON_SECONDARY,
+                                       .disabled = apps->running[i]))
+                            launch_at = i;
+                        (void)snprintf(id, sizeof id, "%s###app-%u",
+                                       text.apps_remove, rid);
+                        if (cui_button(ui, id,
+                                       .variant = CUI_BUTTON_OUTLINE,
+                                       .disabled = apps->running[i]))
+                            delete_at = i;
+                    }
+                    cui_box(ui, .dir = CUI_GRID, .columns = 2,
+                            .min_column_width = 300, .gap = MW_UI_SPACE_3,
+                            .width = CUI_FILL) {
+                        (void)snprintf(id, sizeof id, "a%u_name", rid);
+                        if (cui_input(ui, id, a->name, sizeof a->name,
+                                      .label = text.apps_name) &
+                            CUI_CHANGED)
+                            apps->dirty = 1;
+                        (void)snprintf(id, sizeof id, "a%u_profile", rid);
+                        if (cui_input(ui, id, a->profile,
+                                      sizeof a->profile,
+                                      .label = text.apps_profile) &
+                            CUI_CHANGED)
+                            apps->dirty = 1;
+                        (void)snprintf(id, sizeof id, "a%u_cmd", rid);
+                        if (cui_input(ui, id, a->command,
+                                      sizeof a->command,
+                                      .label = text.apps_command,
+                                      .placeholder = "/usr/bin/firefox") &
+                            CUI_CHANGED)
+                            apps->dirty = 1;
+                        (void)snprintf(id, sizeof id, "a%u_args", rid);
+                        if (cui_input(ui, id, a->args, sizeof a->args,
+                                      .label = text.apps_args,
+                                      .placeholder = "--new-instance") &
+                            CUI_CHANGED)
+                            apps->dirty = 1;
+                    }
+                    (void)snprintf(id, sizeof id, "%s###apps-netns-%u",
+                                   text.apps_netns, rid);
+                    if (cui_switch(ui, id, &netns,
+                                   .description = text.apps_netns_hint)) {
+                        a->netns = netns ? 1 : 0;
+                        apps->dirty = 1;
+                    }
+                }
+            }
+
+            if (apps->notice)
+                cui_alert(ui, apps->notice, .tone = apps->notice_tone);
+            if (apps->set.count > 0 || apps->dirty) {
+                cui_row(ui, .justify = CUI_JUSTIFY_END) {
+                    if (cui_button(ui, text.apps_save,
+                                   .variant = CUI_BUTTON_PRIMARY,
+                                   .disabled = !apps->dirty)) {
+                        int rc = write_apps(socket_path, &apps->set);
+
+                        if (rc == 1) {
+                            cui_toast(ui, text.apps_saved,
+                                      .tone = CUI_TONE_SUCCESS);
+                            apps->dirty = 0;
+                            apps->notice = NULL;
+                            (void)read_apps(socket_path, apps);
+                        } else {
+                            apps->notice =
+                                rc < 0 ? text.apps_invalid
+                                       : text.apps_unavailable;
+                            apps->notice_tone = CUI_TONE_DANGER;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* Outside the CUI blocks: launch and removal mutate the list mid-frame. */
+    if (launch_at != SIZE_MAX)
+        apps_launch(ui, socket_path, dashboard, launch_at);
+    if (delete_at != SIZE_MAX)
+        apps_remove(apps, delete_at);
+}

@@ -4,6 +4,7 @@
  * the main loop. */
 #define _GNU_SOURCE
 
+#include <mw/apps.h>
 #include <mw/branding.h>
 #include <mw/config.h>
 #include <mw/dns.h>
@@ -138,6 +139,10 @@ struct daemon {
     const char *profiles_path;
     mw_rule_set rules;
     const char *rules_path;
+    /* Launchable apps (M9.4): stored here, edited over IPC, started by the UI
+     * through the launcher. Profiles referenced by name must exist. */
+    mw_app_set apps;
+    const char *apps_path;
     /* Encrypted site memory (M7.1). Always starts locked; the passphrase never
      * reaches the disk, only the key it derives, and only while unlocked. */
     mw_history history;
@@ -201,7 +206,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: %s-daemon [--socket PATH] [--log PATH] [--profiles PATH] "
-            "[--rules PATH] [--history PATH] "
+            "[--rules PATH] [--apps PATH] [--history PATH] "
             "[--endpoint URL]... [--interval SECONDS] [--geo-url URL] "
             "[--geo-db PATH]\n"
             "       %s-daemon --kill-switch --expect-ip IP "
@@ -236,6 +241,8 @@ static void usage(void)
             ".conf);\n  the UI writes it over IPC.\n"
             "  --rules is the rule file (default /var/lib/%s/rules.conf);\n"
             "  the UI writes it over IPC.\n"
+            "  --apps is the launchable app file (default /var/lib/%s/apps"
+            ".conf);\n  the Apps screen writes it over IPC.\n"
             "  --history is the encrypted site history file (default\n"
             "  /var/lib/%s/history.bin); it starts locked and site checks stay"
             " off\n  until the UI unlocks it.\n"
@@ -247,7 +254,8 @@ static void usage(void)
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_ENDPOINT_MAX, MW_POLL_MIN_S, MW_POLL_MAX_S,
             MW_CHECK_INTERVAL_MS / 1000, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
-            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
+            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
+            MW_PRODUCT_SLUG);
 }
 
 static int64_t mono_ms(void)
@@ -1294,6 +1302,66 @@ static void handle_rules(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(conn, id);
 }
 
+static void reply_apps(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    char text[MW_APP_TEXT_MAX];
+    char escaped[MW_APP_TEXT_MAX * 2];
+    char buf[MW_APP_TEXT_MAX * 2 + 64];
+    size_t used = 0;
+    int n;
+
+    if (mw_apps_format(&d->apps, text, sizeof text, &used) != MW_OK) {
+        reply_error(d, conn, id, "cannot format apps");
+        return;
+    }
+    json_escape(escaped, sizeof escaped, text, used);
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"count\":%zu,\"apps\":\"%s\"}",
+                 (unsigned long long)id, d->apps.count, escaped);
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "apps reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+/* Replaces the whole set like profiles do. Every app names a profile that
+ * must exist, or the UI would save one the launcher cannot resolve. */
+static void handle_apps(struct daemon *d, mw_ipc_conn *conn,
+                        const mw_json_obj *req, uint64_t id)
+{
+    const char *text = mw_json_str(req, "apps");
+    mw_app_set set;
+    size_t i;
+    mw_err rc;
+
+    if (!text) {
+        reply_error(d, conn, id, "missing apps");
+        return;
+    }
+    rc = mw_apps_parse(&set, text, strlen(text));
+    if (rc != MW_OK) {
+        reply_error(d, conn, id, "bad app list");
+        return;
+    }
+    for (i = 0; i < set.count; i++) {
+        if (!profile_exists(&d->profiles, set.items[i].profile)) {
+            reply_error(d, conn, id, "app names an unknown profile");
+            return;
+        }
+    }
+    rc = mw_apps_save(d->apps_path, &set);
+    if (rc != MW_OK) {
+        log_line(d, MW_LOG_ERROR, "cannot save apps to %s: %s",
+                 d->apps_path, mw_strerror(rc));
+        reply_error(d, conn, id, "cannot save apps");
+        return;
+    }
+    d->apps = set;
+    log_line(d, MW_LOG_INFO, "apps changed over ipc: %zu app(s)", set.count);
+    reply_ok(conn, id);
+}
+
 static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char buf[192];
@@ -1914,6 +1982,14 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "set-rules") == 0) {
         handle_rules(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "apps") == 0) {
+        reply_apps(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "set-apps") == 0) {
+        handle_apps(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "history-status") == 0) {
@@ -2934,12 +3010,14 @@ int main(int argc, char **argv)
     char default_log[128];
     char default_profiles[128];
     char default_rules[128];
+    char default_apps[128];
     char default_history[128];
     char default_config[128];
     const char *socket_path = NULL;
     const char *log_path = NULL;
     const char *profiles_path = NULL;
     const char *rules_path = NULL;
+    const char *apps_path = NULL;
     const char *history_path = NULL;
     const char *config_path = NULL;
     int flags_interval = 0;
@@ -2966,6 +3044,8 @@ int main(int argc, char **argv)
             profiles_path = argv[++i];
         } else if (strcmp(argv[i], "--rules") == 0 && i + 1 < argc) {
             rules_path = argv[++i];
+        } else if (strcmp(argv[i], "--apps") == 0 && i + 1 < argc) {
+            apps_path = argv[++i];
         } else if (strcmp(argv[i], "--history") == 0 && i + 1 < argc) {
             history_path = argv[++i];
         } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
@@ -3289,6 +3369,27 @@ int main(int argc, char **argv)
         log_line(&d, MW_LOG_ERROR,
                  "cannot load profiles from %s: %s; starting with none",
                  profiles_path, mw_strerror(rc));
+    }
+
+    if (!apps_path) {
+        if (snprintf(default_apps, sizeof default_apps,
+                     "/var/lib/%s/apps.conf", MW_PRODUCT_SLUG) < 0) {
+            fprintf(stderr, "%s-daemon: app path too long\n",
+                    MW_PRODUCT_SLUG);
+            mw_eventlog_close(d.events);
+            return EXIT_FAILURE;
+        }
+        apps_path = default_apps;
+    }
+    d.apps_path = apps_path;
+    /* Same policy as profiles: a broken app list is logged, not fatal, so the
+     * kill switch can still start. */
+    rc = mw_apps_load(apps_path, &d.apps);
+    if (rc != MW_OK) {
+        d.apps.count = 0;
+        log_line(&d, MW_LOG_ERROR,
+                 "cannot load apps from %s: %s; starting with none",
+                 apps_path, mw_strerror(rc));
     }
 
     if (!rules_path) {

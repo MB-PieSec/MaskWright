@@ -129,6 +129,12 @@ target_compile_definitions(test_profile PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME profile COMMAND test_profile)
 
+add_executable(test_apps test_apps.c)
+target_link_libraries(test_apps PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_apps PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME apps COMMAND test_apps)
+
 add_executable(test_psl test_psl.c)
 target_link_libraries(test_psl PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_psl PRIVATE
@@ -160,6 +166,14 @@ add_test(NAME history_ui COMMAND test_history_ui)
 add_executable(test_profiles_ui test_profiles_ui.c)
 target_link_libraries(test_profiles_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME profiles_ui COMMAND test_profiles_ui)
+
+add_executable(test_fake_run fake_run.c)
+add_executable(test_apps_ui test_apps_ui.c)
+target_link_libraries(test_apps_ui PRIVATE mw_common mw_hardening cui::cui)
+target_compile_definitions(test_apps_ui PRIVATE
+    MW_RUN_BINARY="$<TARGET_FILE:test_fake_run>")
+add_dependencies(test_apps_ui test_fake_run)
+add_test(NAME apps_ui COMMAND test_apps_ui)
 
 add_executable(test_rules_ui test_rules_ui.c)
 target_link_libraries(test_rules_ui PRIVATE mw_common mw_hardening cui::cui)

@@ -120,7 +120,14 @@ public IP. It does not change the IP; it aligns everything around it.
   grouping is best effort (denied preparation warns and launches anyway), and
   Tier 2 applies only to commands launched this way. The optional `--netns`
   mode (M9.3) isolates the child in a loopback-only network namespace; it
-  grants no connectivity, to the host or anywhere else.
+  grants no connectivity, to the host or anywhere else. The Apps screen
+  (M9.4) launches through the same launcher with an argument array and never
+  a shell; the daemon validates that every stored app names an existing
+  profile. What this does not cover: the stored command is whatever the
+  local user typed (the screen runs as that user, so it grants nothing new),
+  and running-state badges are tracked only in the UI process's memory --
+  restarting the UI or launching from the command line leaves apps running
+  untracked on screen.
 
 ## Update policy
 

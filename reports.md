@@ -5081,3 +5081,52 @@ None new: `--netns` is a launcher flag in M9.3; the Apps screen (M9.4) is where 
 M9.4: UI Apps screen — add/remove launchable apps, assign a profile to each, launch them via maskwright-run, show which are running under which profile. (Not started; waiting for your confirmation of M9.3.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M9.4: UI Apps screen — 2026-12-15 17:00 +0330 — awaiting your confirmation
+
+**What I did**
+The Apps screen now exists under Tools in the sidebar. You can add and delete launchable apps, and each card edits a name, a command, space-separated arguments (no quoting), its profile, and a loopback-only network-namespace switch. The list is stored by the daemon in its own file (`--apps`, default `/var/lib/<slug>/apps.conf`, mode 0600), and the daemon refuses any app whose profile does not exist, so the screen cannot save something the launcher would reject. **Launch** starts the real `maskwright-run` with an argument array — never a shell — using the card's profile, arguments, and netns switch; while that launcher is alive the card shows a green "Running as <profile>" badge (the profile was snapshotted at launch) and Launch/Delete are disabled. Apply is gated on edits like the other screens, and a running app cannot be deleted. All 41 demo states were re-rendered (the sidebar gained the Apps entry, so every screenshot changed), giving 16 new app images.
+
+**Files changed**
+- `include/mw/apps.h`, `src/core/apps.c` (new) — app model, line format `name|command|args|profile|netns`, parse/format/load/atomic save (0600), and the space-split helper for launch arguments.
+- `src/daemon/main.c` — `--apps` flag, startup load, and `apps`/`set-apps` IPC (id 30/31), validating profiles exist before saving.
+- `src/ui/page_apps.c` (new), `src/ui/state.h`, `src/ui/daemon_client.c/.h`, `src/ui/strings.c`, `src/ui/ui.h` — the screen, its state (including per-row pid/running/profile), the IPC client, and all its strings.
+- `src/ui/shell.c/.h`, `src/ui/main.c` — Apps page in the Tools section, refresh-on-open, and reaping finished launcher children every frame on every tab.
+- `src/ui/demo.c`, `scripts/ui_shots.sh`, `docs/screenshots/` — four demo states and all regenerated captures.
+- `CMakeLists.txt` — apps.c in the common library, the page, and `MW_RUN_BINARY` (the sibling launcher's real path) for the UI and its test.
+- `tests/test_apps.c`, `tests/test_apps_ui.c`, `tests/fake_run.c` (new), `tests/test_daemon_controls.c`, `tests/test_shell_ui.c`, `tests/CMakeLists.txt` — coverage below.
+- `docs/LAUNCHER.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md`, `docs/screenshots/README.md`.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror` (ASan/UBSan debug build).
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 42 pass; `integration_killswitch` skipped by design.
+- `test_apps`: parses the good set (comments, CRLF, empty args), rejects bad field counts, empty name/command/profile, bad netns, quotes/backslashes, duplicate names, and too many apps — each rejection leaving the previous set untouched; arg splitting; save/load round-trip with 0600 mode; oversized and broken files.
+- `test_daemon_controls`: `apps` starts empty, `set-apps` stores two apps and writes the file, unknown-profile / malformed / missing-field requests are refused unchanged, and after a daemon restart the saved list is loaded back.
+- `test_apps_ui` (drives the real drawing code with synthetic clicks against a stub launcher): add/delete with stable row ids, empty command/profile refused before forking, launch refused while the daemon is unreachable, a real launch shows running under its profile and cannot be re-launched or deleted, killing the stub clears the badge, and Apply reports the invalid row then the dead daemon inline.
+- `test_shell_ui`: page count 7, all page ids present. Screenshots regenerated with `scripts/ui_shots.sh` (rc=0) and the apps capture inspected by eye.
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all tests pass.
+2. Run the daemon and the UI, open **Tools → Apps**: Add app, set a name, `/usr/bin/firefox` (or any program), a profile that exists, then Apply. Launch should start it with that profile's timezone/locale; a running card shows "Running as <profile>" until the program exits.
+3. Toggle "Isolate network (loopback only)" on an app and Launch it — it should have no network at all.
+
+**UI delivered**
+The Apps screen itself (this task): add/remove cards, name/command/arguments/profile fields, netns switch, Launch, running badge with profile, dirty-gated Apply, loading/empty/unreachable states, and inline error notices.
+
+**Not tested / known gaps**
+- Launch was tested against a stub launcher, not a real browser: the real `maskwright-run` path (profile env, cgroup, netns) is covered by `test_launcher` from M9.1–M9.3, but no live browser/profile combination was run here.
+- Running tracking is UI-memory only: restarting the UI loses the badges while the apps keep running, and apps started from the command line never appear as running. Documented in LAUNCHER.md/THREAT_MODEL.md.
+- `test_apps_ui` counts on the stub launcher staying alive 5 s and being SIGTERM-able; on a heavily loaded machine the reap loop still polls for ~0.5 s after the kill.
+- App-match firewall rules remain unenforced (carried gap from M9.2): cgroup rules compile and groups are prepared, but `app|...` rules do not yet reach the firewall.
+
+**Risks or decisions I made**
+- The daemon (not just the UI) rejects apps naming unknown profiles, mirroring rules; a profile deleted later can leave stored apps that fail the next save until fixed.
+- Args split on plain spaces with no quoting (documented on the card): an argument containing a space cannot be passed from this screen; use the command line for that.
+- The whole screenshot set was re-rendered because the sidebar changed; that is most of the diff lines but no code changed for the old states.
+- Skipped: a profile dropdown (the profile is a text field, like Rules), because profiles are read per-screen elsewhere too and a picker needs the profiles list loaded on this page.
+- The diff is about 410 changed lines of code/tests plus the regenerated screenshots.
+
+**Proposed next task**
+M10.1: Native messaging host (C) + manifests for Firefox/Chromium. (Not started; waiting for your confirmation of M9.4.)
+
+Confirmed by owner: 2026-12-15

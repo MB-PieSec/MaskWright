@@ -40,6 +40,8 @@ int write_appearance_settings(const char *socket_path,
                               const appearance_settings_state *s);
 int read_profiles(const char *socket_path, profiles_state *profiles);
 int write_profiles(const char *socket_path, const mw_profile_set *set);
+int read_apps(const char *socket_path, apps_state *apps);
+int write_apps(const char *socket_path, const mw_app_set *set);
 int read_rules(const char *socket_path, rules_state *rules);
 int write_rules(const char *socket_path, const mw_rule_set *set);
 /* Site history (M7.1). read_history returns 1 on success. The three actions

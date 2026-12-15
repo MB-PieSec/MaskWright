@@ -4,6 +4,8 @@
 #include <cui/cui.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <sys/types.h>
+#include <mw/apps.h>
 #include <mw/geo.h>
 #include <mw/history.h>
 #include <mw/ipcheck.h>
@@ -127,6 +129,26 @@ typedef struct rules_state {
     const char *notice;
 } rules_state;
 
+typedef struct apps_state {
+    mw_app_set set;
+    /* Stable widget ids, one per row: never the list index, so deleting a
+     * card does not hand its widget state to the next one. */
+    unsigned row_id[MW_APP_MAX];
+    unsigned next_id;
+    /* Launches the UI started: pid and running flag per row slot, plus the
+     * profile snapshotted at launch so the badge stays honest if the field is
+     * edited while the app is still running. */
+    pid_t pid[MW_APP_MAX];
+    int running[MW_APP_MAX];
+    char running_profile[MW_APP_MAX][MW_APP_PROFILE_MAX];
+    int ok;
+    int loaded;  /* the form was filled from this daemon instance */
+    int checked; /* a read was attempted since the page was opened */
+    int dirty;   /* edited since the last load or successful save */
+    cui_tone notice_tone;
+    const char *notice;
+} apps_state;
+
 typedef struct site_mismatch {
     unsigned long long seq; /* 0 = the daemon reported none yet */
     char site[MW_HISTORY_HOST_MAX];
@@ -170,6 +192,7 @@ typedef struct dashboard_state {
     tz_state tz;
     profiles_state profiles;
     rules_state rules;
+    apps_state apps;
     history_state history;
     int connected;
     int events_ok;

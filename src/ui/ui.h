@@ -289,6 +289,28 @@ typedef struct ui_strings {
     const char *tz_restored_toast;
     const char *tz_saved_toast;
     const char *rule_tz_format;
+    const char *apps;
+    const char *apps_description;
+    const char *apps_empty;
+    const char *apps_add;
+    const char *apps_remove;
+    const char *apps_launch;
+    const char *apps_save;
+    const char *apps_saved;
+    const char *apps_invalid;
+    const char *apps_unavailable;
+    const char *apps_unnamed;
+    const char *apps_name;
+    const char *apps_command;
+    const char *apps_args;
+    const char *apps_profile;
+    const char *apps_netns;
+    const char *apps_netns_hint;
+    const char *apps_running_format;
+    const char *apps_launched_format;
+    const char *apps_launch_failed;
+    const char *apps_launch_invalid;
+    const char *apps_launch_unreachable;
 } ui_strings;
 
 extern const ui_strings text;
@@ -308,6 +330,10 @@ void draw_rules(cui_ctx *ui, const char *socket_path,
                 dashboard_state *dashboard);
 void draw_history(cui_ctx *ui, const char *socket_path,
                   dashboard_state *dashboard);
+void draw_apps(cui_ctx *ui, const char *socket_path,
+               dashboard_state *dashboard);
+/* Reaps launcher children that finished; safe to call on every frame. */
+void apps_reap(apps_state *apps);
 /* The site-mismatch dialog (M7.3), drawn on every frame regardless of tab: it
  * explains a request the resolver refused and closes on its own flag. */
 void draw_mismatch_dialog(cui_ctx *ui, const char *socket_path,

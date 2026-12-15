@@ -103,6 +103,10 @@ states=(
     rules-empty
     rules-loading
     rules-unsaved
+    apps
+    apps-empty
+    apps-loading
+    apps-unsaved
     history
     history-empty
     history-loading

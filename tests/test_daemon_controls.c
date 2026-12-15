@@ -36,6 +36,7 @@ static pid_t start_daemon_with_config(const char *socket_path,
                                       const char *log_path,
                                       const char *profiles_path,
                                       const char *rules_path,
+                                      const char *apps_path,
                                       const char *history_path,
                                       const char *config_path)
 {
@@ -46,13 +47,13 @@ static pid_t start_daemon_with_config(const char *socket_path,
     if (config_path)
         execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
               log_path, "--profiles", profiles_path, "--rules", rules_path,
-              "--history", history_path, "--config", config_path,
-              "--kill-switch", "--expect-ip", "198.51.100.7",
+              "--apps", apps_path, "--history", history_path, "--config",
+              config_path, "--kill-switch", "--expect-ip", "198.51.100.7",
               "--auto-resume", "30", "--fw-backend", "mock", (char *)NULL);
     else
         execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
               log_path, "--profiles", profiles_path, "--rules", rules_path,
-              "--history", history_path, "--kill-switch",
+              "--apps", apps_path, "--history", history_path, "--kill-switch",
               "--expect-ip", "198.51.100.7", "--auto-resume", "30",
               "--fw-backend", "mock", (char *)NULL);
     _exit(127);
@@ -163,6 +164,7 @@ int main(void)
     char dir[] = MW_TEST_TMP_DIR "/daemon-controls-XXXXXX";
     char socket_path[256], log_path[256], profiles_path[256];
     char rules_path[256];
+    char apps_path[256];
     char history_path[256];
     char config_path[256];
     char saved[1024];
@@ -185,6 +187,9 @@ int main(void)
         return 1;
     n = snprintf(rules_path, sizeof rules_path, "%s/rules.conf", dir);
     if (n < 0 || (size_t)n >= sizeof rules_path)
+        return 1;
+    n = snprintf(apps_path, sizeof apps_path, "%s/apps.conf", dir);
+    if (n < 0 || (size_t)n >= sizeof apps_path)
         return 1;
     n = snprintf(history_path, sizeof history_path, "%s/history.bin", dir);
     if (n < 0 || (size_t)n >= sizeof history_path)
@@ -210,7 +215,8 @@ int main(void)
 
     /* The settings file starts absent, so the daemon keeps its defaults. */
     pid = start_daemon_with_config(socket_path, log_path, profiles_path,
-                                   rules_path, history_path, config_path);
+                                   rules_path, apps_path, history_path,
+                                   config_path);
     MW_CHECK(pid > 0);
     if (pid <= 0)
         return 1;
@@ -360,6 +366,54 @@ int main(void)
                            "\"profiles\":\"broken\\n\"}",
                            5, &reply) == -1);
         MW_CHECK(profiles(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+    }
+
+    {
+        uint64_t value;
+        struct stat st;
+        long len;
+
+        /* Apps (M9.4): stored as the line format, validates the profile
+         * exists, persists to the file, and refuses bad sets unchanged. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":31,\"cmd\":\"apps\"}",
+                           31, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 0);
+        MW_CHECK_STR(mw_json_str(&reply, "apps"), "");
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":30,\"cmd\":\"set-apps\",\"apps\":"
+                           "\"browser|/usr/bin/firefox|--new-instance|home|0\\n"
+                           "terminal|/bin/sh||work|1\\n\"}",
+                           30, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":31,\"cmd\":\"apps\"}",
+                           31, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+        MW_CHECK_STR(mw_json_str(&reply, "apps"),
+                     "browser|/usr/bin/firefox|--new-instance|home|0\n"
+                     "terminal|/bin/sh||work|1\n");
+        MW_CHECK(stat(apps_path, &st) == 0 && (st.st_mode & 0777) == 0600);
+        len = read_file(apps_path, saved, sizeof saved);
+        MW_CHECK(len > 0);
+        if (len > 0)
+            MW_CHECK(strstr(saved, "terminal|/bin/sh||work|1") != NULL);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":30,\"cmd\":\"set-apps\",\"apps\":"
+                           "\"x|/bin/true||no-such-profile|0\\n\"}",
+                           30, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":30,\"cmd\":\"set-apps\",\"apps\":"
+                           "\"broken\\n\"}",
+                           30, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":30,\"cmd\":\"set-apps\"}",
+                           30, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":31,\"cmd\":\"apps\"}",
+                           31, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
     }
 
@@ -1034,7 +1088,8 @@ int main(void)
         }
 
         pid = start_daemon_with_config(socket_path, log_path, profiles_path,
-                                       rules_path, history_path, config_path);
+                                       rules_path, apps_path, history_path,
+                                       config_path);
         MW_CHECK(pid > 0);
         if (pid <= 0)
             return 1;
@@ -1058,6 +1113,15 @@ int main(void)
         MW_CHECK(mw_json_uint(&reply, "theme", &value) && value == 0);
         MW_CHECK(mw_json_uint(&reply, "accent", &value) && value == 4);
         MW_CHECK(mw_json_uint(&reply, "reduce_motion", &value) && value == 1);
+
+        /* The saved app list was loaded from its file at startup. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":31,\"cmd\":\"apps\"}",
+                           31, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+        stored = mw_json_str(&reply, "apps");
+        MW_CHECK(stored && strstr(stored, "browser|/usr/bin/firefox|") != NULL);
+        MW_CHECK(stored && strstr(stored, "terminal|/bin/sh||work|1\n") != NULL);
 
         /* The remembered site comes back over the paged list (M7.4), an
          * offset past the end is an empty page, and Forget removes it. */

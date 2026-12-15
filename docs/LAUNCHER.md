@@ -37,7 +37,23 @@ not use it. If the namespace cannot be created the launcher exits 125
 instead of launching connected. Named namespaces owned by root are out of
 scope.
 
+## Apps screen (M9.4)
+
+The Apps screen (Tools section) stores up to eight launchable apps in the
+daemon (`--apps`, default `/var/lib/<slug>/apps.conf`, one
+`name|command|args|profile|netns` line per app; the daemon refuses an app
+whose profile does not exist). Args are split on spaces with no quoting.
+Each card has a **Launch** button: the UI execs this launcher with an
+argument array (never a shell), passing `--netns` when the card's switch is
+on. While the launcher child is alive the card shows a "Running as <profile>"
+badge (the profile snapshotted at launch) and Launch/Delete are disabled;
+editing a card while it runs does not change what is already running.
+
 Honest limits: Tier 2 applies **only** to commands launched this way. Apps
 started any other way get Tier 1 (network) protection only. `TZ`/`LANG` are
-honoured by most, not all, programs. The Apps screen that drives this is
-M9.4.
+honoured by most, not all, programs. Running tracking lives in the UI
+process's memory only: restarting the UI loses the badges (the apps keep
+running untracked), and apps started from the command line never show as
+running here. Deleting a card removes its stored entry; a still-running
+child is not killed (Delete is disabled while running, so this only matters
+after a UI restart).

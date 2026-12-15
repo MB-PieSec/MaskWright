@@ -79,6 +79,7 @@ add_library(mw_common STATIC
     src/core/ksctl.c
     src/core/profile.c
     src/core/rules.c
+    src/core/apps.c
     src/core/psl.c
     src/core/history.c
     src/core/tz.c
@@ -126,6 +127,7 @@ add_executable(${MW_PRODUCT_SLUG}
     src/ui/page_profiles.c
     src/ui/page_rules.c
     src/ui/page_history.c
+    src/ui/page_apps.c
     src/ui/demo.c
     src/ui/palette.c
     src/ui/shell.c)
@@ -147,6 +149,10 @@ target_include_directories(${MW_PRODUCT_SLUG}ctl PRIVATE ${cui_SOURCE_DIR}/inclu
 # Per-app launcher (Tier 2, M9.1): a small standalone client, no UI code.
 add_executable(${MW_PRODUCT_SLUG}-run src/launcher/main.c)
 target_link_libraries(${MW_PRODUCT_SLUG}-run PRIVATE mw_common mw_hardening)
+# The Apps screen launches the sibling launcher binary; pass its real path.
+target_compile_definitions(${MW_PRODUCT_SLUG} PRIVATE
+    MW_RUN_BINARY="$<TARGET_FILE:${MW_PRODUCT_SLUG}-run>")
+add_dependencies(${MW_PRODUCT_SLUG} ${MW_PRODUCT_SLUG}-run)
 
 # Generated for reference; not installed or enabled yet (see M3.5 / M13.2).
 include(GNUInstallDirs)

@@ -116,6 +116,7 @@ int main(void)
             dashboard.settings_checked = 0;
             dashboard.profiles.checked = 0;
             dashboard.rules.checked = 0;
+            dashboard.apps.checked = 0;
             dashboard.history.checked = 0;
         }
 
@@ -188,6 +189,17 @@ int main(void)
                     dashboard.profiles.loaded = 0;
                     dashboard.profiles.checked = 0;
                 }
+                if (dashboard.tab == MW_PAGE_APPS) {
+                    if (!dashboard.apps.loaded) {
+                        dashboard.apps.ok =
+                            read_apps(socket_path, &dashboard.apps);
+                        dashboard.apps.loaded = dashboard.apps.ok;
+                        dashboard.apps.checked = 1;
+                    }
+                } else {
+                    dashboard.apps.loaded = 0;
+                    dashboard.apps.checked = 0;
+                }
                 if (dashboard.tab == 4) {
                     if (!dashboard.rules.loaded) {
                         dashboard.rules.ok =
@@ -243,6 +255,8 @@ int main(void)
 
         apply_appearance(app, ui, &dashboard.appearance, &applied_theme,
                          &applied_accent, &applied_motion);
+        /* Reap finished launcher children on every tab, not only on Apps. */
+        apps_reap(&dashboard.apps);
         draw_content(ui, pages, page_count, socket_path, &dashboard);
         cui_request_wakeup(ui, 1.0f);
     }
