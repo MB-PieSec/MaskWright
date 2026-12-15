@@ -77,49 +77,77 @@ static int run_launcher(char *const argv[], char *out, size_t cap)
     return -1;
 }
 
+/* 1 when this host lets an unprivileged process create a user+net namespace
+ * (some distros turn that off; the netns checks then skip instead of fail). */
+static int netns_available(void)
+{
+    pid_t pid = fork();
+    int status = 0;
+
+    if (pid == 0)
+        _exit(unshare(CLONE_NEWUSER | CLONE_NEWNET) == 0 ? 0 : 1);
+    if (pid < 0)
+        return 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
 int main(void)
 {
     /* Argument parsing. */
     {
         const char *socket_path, *cgroup_root, *profile;
-        int cmd_at;
+        int cmd_at, netns;
         char *ok1[] = { "run", "work", "--", "/bin/true", NULL };
         char *ok2[] = { "run", "--socket", "/tmp/s.sock", "work", "--",
                         "cmd", "-x", NULL };
         char *ok3[] = { "run", "--cgroup-root", "/tmp/cg", "--socket",
                         "/tmp/s.sock", "work", "--", "cmd", NULL };
+        char *ok4[] = { "run", "--netns", "work", "--", "cmd", NULL };
         char *bad_opt[] = { "run", "work", "--socket", "/tmp/s.sock", NULL };
+        char *ns_late[] = { "run", "work", "--", "--netns", NULL };
 
-        MW_CHECK(parse_run_args(5, ok1, &socket_path, &cgroup_root, &profile,
-                                &cmd_at));
-        MW_CHECK(socket_path == NULL && cgroup_root == NULL &&
+        MW_CHECK(parse_run_args(5, ok1, &socket_path, &cgroup_root, &netns,
+                                &profile, &cmd_at));
+        MW_CHECK(socket_path == NULL && cgroup_root == NULL && !netns &&
                  strcmp(profile, "work") == 0 && cmd_at == 3);
-        MW_CHECK(parse_run_args(7, ok2, &socket_path, &cgroup_root, &profile,
-                                &cmd_at));
+        MW_CHECK(parse_run_args(7, ok2, &socket_path, &cgroup_root, &netns,
+                                &profile, &cmd_at));
         MW_CHECK(strcmp(socket_path, "/tmp/s.sock") == 0 && cmd_at == 5);
-        MW_CHECK(parse_run_args(9, ok3, &socket_path, &cgroup_root, &profile,
-                                &cmd_at));
+        MW_CHECK(parse_run_args(9, ok3, &socket_path, &cgroup_root, &netns,
+                                &profile, &cmd_at));
         MW_CHECK(strcmp(cgroup_root, "/tmp/cg") == 0 && cmd_at == 7);
-        MW_CHECK(!parse_run_args(1, ok1, &socket_path, &cgroup_root, &profile,
-                                 &cmd_at));
-        MW_CHECK(!parse_run_args(3, ok1, &socket_path, &cgroup_root, &profile,
-                                 &cmd_at));
-        MW_CHECK(!parse_run_args(5, bad_opt, &socket_path, &cgroup_root,
+        MW_CHECK(parse_run_args(6, ok4, &socket_path, &cgroup_root, &netns,
+                                &profile, &cmd_at));
+        MW_CHECK(netns && cmd_at == 4);
+        /* After --, --netns is the command, not our flag. */
+        MW_CHECK(parse_run_args(5, ns_late, &socket_path, &cgroup_root,
+                                &netns, &profile, &cmd_at));
+        MW_CHECK(!netns && cmd_at == 3);
+        MW_CHECK(!parse_run_args(1, ok1, &socket_path, &cgroup_root, &netns,
                                  &profile, &cmd_at));
+        MW_CHECK(!parse_run_args(3, ok1, &socket_path, &cgroup_root, &netns,
+                                 &profile, &cmd_at));
+        MW_CHECK(!parse_run_args(5, bad_opt, &socket_path, &cgroup_root,
+                                 &netns, &profile, &cmd_at));
         {
             char *no_dash[] = { "run", "work", "/bin/true", NULL };
             char *no_cmd[] = { "run", "work", "--", NULL };
             char *empty_cmd[] = { "run", "work", "--", "", NULL };
             char *sock_no_val[] = { "run", "--socket", NULL };
+            char *ns_no_profile[] = { "run", "--netns", NULL };
 
             MW_CHECK(!parse_run_args(3, no_dash, &socket_path, &cgroup_root,
-                                     &profile, &cmd_at));
+                                     &netns, &profile, &cmd_at));
             MW_CHECK(!parse_run_args(3, no_cmd, &socket_path, &cgroup_root,
-                                     &profile, &cmd_at));
+                                     &netns, &profile, &cmd_at));
             MW_CHECK(!parse_run_args(4, empty_cmd, &socket_path, &cgroup_root,
-                                     &profile, &cmd_at));
+                                     &netns, &profile, &cmd_at));
             MW_CHECK(!parse_run_args(2, sock_no_val, &socket_path,
-                                     &cgroup_root, &profile, &cmd_at));
+                                     &cgroup_root, &netns, &profile, &cmd_at));
+            MW_CHECK(!parse_run_args(2, ns_no_profile, &socket_path,
+                                     &cgroup_root, &netns, &profile, &cmd_at));
         }
     }
 
@@ -234,6 +262,32 @@ int main(void)
             MW_CHECK(run_launcher(argv, out, sizeof out) == 1);
             MW_CHECK(run_launcher(argv2, out, sizeof out) == 1);
             MW_CHECK(run_launcher(argv3, out, sizeof out) == 127);
+        }
+        /* Network namespace mode (M9.3): the profile environment still
+         * applies, and the child can reach nothing (loopback only). */
+        if (netns_available()) {
+            char *argv[] = { MW_RUN_PATH, "--socket", socket_path,
+                             "--cgroup-root", cgroup_root, "--netns", "work",
+                             "--", "/usr/bin/env", NULL };
+            char *argv_iso[] = {
+                MW_RUN_PATH, "--socket", socket_path, "--netns", "work", "--",
+                "python3", "-c",
+                "import socket,sys\n"
+                "s=socket.socket(socket.AF_INET,socket.SOCK_DGRAM)\n"
+                "try:\n"
+                " s.sendto(b'x',('1.1.1.1',53))\n"
+                "except OSError:\n"
+                " sys.exit(0)\n"
+                "sys.exit(1)\n",
+                NULL
+            };
+
+            rc = run_launcher(argv, out, sizeof out);
+            MW_CHECK(rc == 0);
+            MW_CHECK(strstr(out, "\nTZ=Europe/Berlin\n") != NULL);
+            MW_CHECK(run_launcher(argv_iso, out, sizeof out) == 0);
+        } else {
+            printf("launcher: netns unavailable on this host, skipped\n");
         }
 
         (void)kill(pid, SIGTERM);

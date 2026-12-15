@@ -62,7 +62,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M8.4  | UI: system-wide timezone toggle, original vs current timezone, instant revert, per-profile mode selector, per-site timezone in the rules screen | confirmed |
 | M9.1  | cgroup v2 launcher + env (TZ, LANG)                                                                                                             | confirmed |
 | M9.2  | Per-app firewall rules via cgroup match                                                                                                         | confirmed |
-| M9.3  | Optional network namespace mode                                                                                                                 | pending   |
+| M9.3  | Optional network namespace mode                                                                                                                 | confirmed |
 | M9.4  | UI: Apps screen (add/remove apps, assign profile, launch, show running apps and their profile)                                                  | pending   |
 | M10.1 | Native messaging host (C) + manifests for Firefox/Chromium                                                                                      | pending   |
 | M10.2 | Extension: WebRTC policy                                                                                                                        | pending   |

@@ -5,9 +5,11 @@
  * variables and joins the profile's cgroup group, which the daemon prepares
  * and hands to the calling user (M9.2, launch-prep). Nothing here needs
  * root: where the group cannot be prepared or joined the command still
- * launches with the profile environment and a warning says so. The Apps
- * screen that drives this is M9.4. */
-#define _POSIX_C_SOURCE 200809L
+ * launches with the profile environment and a warning says so. With --netns
+ * (M9.3) the child additionally gets a private network namespace with only
+ * loopback up — fully isolated, no external connectivity. The Apps screen
+ * that drives this is M9.4. */
+#define _GNU_SOURCE
 
 #include <mw/branding.h>
 #include <mw/ipc.h>
@@ -15,9 +17,13 @@
 #include <mw/profile.h>
 #include <mw/tz.h>
 #include <errno.h>
+#include <net/if.h>
+#include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -74,31 +80,40 @@ static int profile_tz(const mw_profile *profile, const char *geo_tz,
     return 1;
 }
 
-/* Parses [--socket PATH] [--cgroup-root PATH] <profile> -- <cmd>... in any
- * option order. On success the two option outputs are NULL when not given,
- * profile_out the profile name and cmd_at the first command argument (the
- * rest of argv belongs to the command). Returns 0 on error. */
+/* Parses [--socket PATH] [--cgroup-root PATH] [--netns] <profile> -- <cmd>...
+ * in any option order. On success the two path options are NULL when not
+ * given, netns_out is 0/1, profile_out the profile name and cmd_at the first
+ * command argument (the rest of argv belongs to the command). 0 on error. */
 static int parse_run_args(int argc, char **argv, const char **socket_path,
-                          const char **cgroup_root, const char **profile,
-                          int *cmd_at)
+                          const char **cgroup_root, int *netns_out,
+                          const char **profile, int *cmd_at)
 {
     int i = 1;
 
     *socket_path = NULL;
     *cgroup_root = NULL;
+    *netns_out = 0;
     *profile = NULL;
     *cmd_at = -1;
-    while (i + 1 < argc && (strcmp(argv[i], "--socket") == 0 ||
-                            strcmp(argv[i], "--cgroup-root") == 0)) {
-        if (strcmp(argv[i], "--socket") == 0)
-            *socket_path = argv[i + 1];
-        else
-            *cgroup_root = argv[i + 1];
-        i += 2;
+    while (i < argc) {
+        if (strcmp(argv[i], "--socket") == 0 ||
+            strcmp(argv[i], "--cgroup-root") == 0) {
+            if (i + 1 >= argc)
+                return 0;
+            if (strcmp(argv[i], "--socket") == 0)
+                *socket_path = argv[i + 1];
+            else
+                *cgroup_root = argv[i + 1];
+            i += 2;
+        } else if (strcmp(argv[i], "--netns") == 0) {
+            *netns_out = 1;
+            i++;
+        } else {
+            break;
+        }
     }
-    if (i >= argc || strcmp(argv[i], "--socket") == 0 ||
-        strcmp(argv[i], "--cgroup-root") == 0)
-        return 0; /* an option without its value */
+    if (i >= argc)
+        return 0;
     *profile = argv[i++];
     if (i >= argc || strcmp(argv[i], "--") != 0)
         return 0;
@@ -109,14 +124,84 @@ static int parse_run_args(int argc, char **argv, const char **socket_path,
     return 1;
 }
 
+/* Writes text to a proc file the child owns after unshare. */
+static int write_proc(const char *path, const char *text)
+{
+    FILE *fp = fopen(path, "w");
+
+    if (!fp)
+        return -1;
+    if (fputs(text, fp) == EOF) {
+        (void)fclose(fp);
+        return -1;
+    }
+    return fclose(fp) == 0 ? 0 : -1;
+}
+
+/* Creates a private user+network namespace and brings loopback up, so the
+ * command has no route anywhere (M9.3). Runs in the child after fork, after
+ * the cgroup join (which needs host credentials). 0 on success; on failure
+ * the caller exits rather than launching connected behind the user's back. */
+static int enter_netns(void)
+{
+    char text[64];
+    uid_t uid = getuid(); /* before unshare: afterwards this reads 65534 */
+    gid_t gid = getgid();
+    int fd;
+
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0) {
+        (void)dprintf(2, "%s-run: cannot create network namespace: %s\n",
+                      MW_PRODUCT_SLUG, strerror(errno));
+        return -1;
+    }
+    /* Map only our own uid/gid inside: the one mapping an unprivileged user
+     * is allowed, and enough for the command to run as itself. */
+    if (write_proc("/proc/self/setgroups", "deny") != 0 ||
+        snprintf(text, sizeof text, "%d %d 1\n", (int)uid, (int)uid) >=
+            (int)sizeof text ||
+        write_proc("/proc/self/uid_map", text) != 0 ||
+        snprintf(text, sizeof text, "%d %d 1\n", (int)gid, (int)gid) >=
+            (int)sizeof text ||
+        write_proc("/proc/self/gid_map", text) != 0) {
+        (void)dprintf(2, "%s-run: cannot map ids in network namespace: %s\n",
+                      MW_PRODUCT_SLUG, strerror(errno));
+        return -1;
+    }
+    (void)setgid(gid);
+    (void)setuid(uid);
+
+    fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        (void)dprintf(2, "%s-run: cannot open socket for loopback: %s\n",
+                      MW_PRODUCT_SLUG, strerror(errno));
+        return -1;
+    }
+    {
+        struct ifreq req;
+
+        memset(&req, 0, sizeof req);
+        (void)snprintf(req.ifr_name, sizeof req.ifr_name, "%s", "lo");
+        req.ifr_flags = IFF_UP | IFF_RUNNING;
+        if (ioctl(fd, SIOCSIFFLAGS, &req) != 0) {
+            (void)dprintf(2, "%s-run: cannot bring loopback up: %s\n",
+                          MW_PRODUCT_SLUG, strerror(errno));
+            (void)close(fd);
+            return -1;
+        }
+    }
+    (void)close(fd);
+    return 0;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: %s-run [--socket PATH] [--cgroup-root PATH] <profile>"
-            " -- <command> [args...]\n"
+            "usage: %s-run [--socket PATH] [--cgroup-root PATH] [--netns]"
+            " <profile> -- <command> [args...]\n"
             "  Runs the command with the profile's timezone and locale in its\n"
             "  environment, in the profile's cgroup group when the daemon\n"
-            "  prepared one.\n",
+            "  prepared one. --netns isolates it in a private network\n"
+            "  namespace with loopback only (no external connectivity).\n",
             MW_PRODUCT_SLUG);
 }
 
@@ -165,11 +250,11 @@ int main(int argc, char **argv)
     const mw_profile *profile = NULL;
     const char *text;
     const char *cgroup_root;
-    int cmd_at, have_tz, status = 0;
+    int cmd_at, have_tz, netns = 0, status = 0;
     size_t i;
     pid_t pid;
 
-    if (!parse_run_args(argc, argv, &socket_opt, &cgroup_root_opt,
+    if (!parse_run_args(argc, argv, &socket_opt, &cgroup_root_opt, &netns,
                         &profile_name, &cmd_at)) {
         usage();
         return 2;
@@ -281,6 +366,8 @@ int main(int argc, char **argv)
     }
     if (pid == 0) {
         join_cgroup(group_abs);
+        if (netns && enter_netns() != 0)
+            _exit(125);
         if (have_tz)
             (void)setenv("TZ", tz_value, 1);
         else

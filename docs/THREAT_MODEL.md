@@ -118,7 +118,9 @@ public IP. It does not change the IP; it aligns everything around it.
   of their profile group, so the match is a policy convenience for the user's
   own apps, not a boundary against that same user. What this does not cover:
   grouping is best effort (denied preparation warns and launches anyway), and
-  Tier 2 applies only to commands launched this way.
+  Tier 2 applies only to commands launched this way. The optional `--netns`
+  mode (M9.3) isolates the child in a loopback-only network namespace; it
+  grants no connectivity, to the host or anywhere else.
 
 ## Update policy
 

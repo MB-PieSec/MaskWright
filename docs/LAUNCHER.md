@@ -1,7 +1,7 @@
 # Per-app launcher (Tier 2, M9.1)
 
 ```
-maskwright-run [--socket PATH] <profile> -- <command> [args...]
+maskwright-run [--socket PATH] [--cgroup-root PATH] [--netns] <profile> -- <command> [args...]
 ```
 
 `maskwright-run` starts one command under a named profile. It asks the daemon
@@ -26,6 +26,16 @@ for the profile list (the daemon is the authority), then:
 The exit status is the command's (128+signal when killed). The command is run
 with `execvp` and an argument array — never through a shell — so arguments
 can contain spaces and metacharacters safely.
+
+## Network namespace mode (M9.3)
+
+`--netns` puts the child in a private user+network namespace (created
+unprivileged; the child maps only its own uid/gid inside) with loopback up
+and no other interface: the command can reach nothing on any network. That
+is deliberate isolation, not connectivity — apps that need the network must
+not use it. If the namespace cannot be created the launcher exits 125
+instead of launching connected. Named namespaces owned by root are out of
+scope.
 
 Honest limits: Tier 2 applies **only** to commands launched this way. Apps
 started any other way get Tier 1 (network) protection only. `TZ`/`LANG` are
