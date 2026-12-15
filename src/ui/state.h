@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <mw/geo.h>
+#include <mw/history.h>
 #include <mw/ipcheck.h>
 #include <mw/json.h>
 #include <mw/nft_rules.h>
@@ -106,6 +107,17 @@ typedef struct rules_state {
     const char *notice;
 } rules_state;
 
+typedef struct history_state {
+    int ok;
+    int checked;  /* a read was attempted since the page was opened */
+    int locked;
+    int exists;   /* a history file exists */
+    size_t count; /* remembered sites, 0 while locked */
+    char passphrase[MW_HISTORY_PASS_MAX + 1];
+    cui_tone notice_tone;
+    const char *notice;
+} history_state;
+
 typedef struct dashboard_state {
     mw_json_obj status;
     char events[MW_JSON_STR_MAX];
@@ -118,6 +130,7 @@ typedef struct dashboard_state {
     appearance_settings_state appearance;
     profiles_state profiles;
     rules_state rules;
+    history_state history;
     int connected;
     int events_ok;
     int unsafe_ok;

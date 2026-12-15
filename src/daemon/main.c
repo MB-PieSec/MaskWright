@@ -11,6 +11,7 @@
 #include <mw/fw.h>
 #include <mw/geo.h>
 #include <mw/geodb.h>
+#include <mw/history.h>
 #include <mw/ipcheck.h>
 #include <mw/ipmon.h>
 #include <mw/ipc.h>
@@ -18,6 +19,7 @@
 #include <mw/ksctl.h>
 #include <mw/killswitch.h>
 #include <mw/log.h>
+#include <mw/mem.h>
 #include <mw/netmon.h>
 #include <mw/nft_rules.h>
 #include <mw/profile.h>
@@ -133,6 +135,9 @@ struct daemon {
     const char *profiles_path;
     mw_rule_set rules;
     const char *rules_path;
+    /* Encrypted site memory (M7.1). Always starts locked; the passphrase never
+     * reaches the disk, only the key it derives, and only while unlocked. */
+    mw_history history;
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -158,7 +163,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: %s-daemon [--socket PATH] [--log PATH] [--profiles PATH] "
-            "[--rules PATH] "
+            "[--rules PATH] [--history PATH] "
             "[--endpoint URL]... [--interval SECONDS] [--geo-url URL] "
             "[--geo-db PATH]\n"
             "       %s-daemon --kill-switch --expect-ip IP "
@@ -193,13 +198,16 @@ static void usage(void)
             ".conf);\n  the UI writes it over IPC.\n"
             "  --rules is the rule file (default /var/lib/%s/rules.conf);\n"
             "  the UI writes it over IPC.\n"
+            "  --history is the encrypted site history file (default\n"
+            "  /var/lib/%s/history.bin); it starts locked and site checks stay"
+            " off\n  until the UI unlocks it.\n"
             "  --config is the settings file (default /var/lib/%s/settings"
             ".conf); it is loaded at startup and rewritten on every settings"
             " save.\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_ENDPOINT_MAX, MW_POLL_MIN_S, MW_POLL_MAX_S,
             MW_CHECK_INTERVAL_MS / 1000, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
-            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
+            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
 }
 
 static int64_t mono_ms(void)
@@ -876,7 +884,11 @@ static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
 /* Pushes the current rule set to both enforcement planes (M6.4): the cgroup
  * block/direct statements into the kill-switch controller (firewall), and
  * the site/domain policy plus current identity into the DNS forwarder.
- * Safe to call when either plane is off; each side keeps its last state. */
+ * Safe to call when either plane is off; each side keeps its last state.
+ * A locked site history turns the resolver plane off (F6, M7.1): with no
+ * identity store there are no site checks, so queries are forwarded as if no
+ * policy existed. The firewall plane stays on: the kill switch must never
+ * depend on whether the history is unlocked. */
 static void apply_rules(struct daemon *d)
 {
     char compiled[MW_RULE_TEXT_MAX];
@@ -899,9 +911,11 @@ static void apply_rules(struct daemon *d)
                              ? d->state.ip.address
                              : "";
         const char *country = d->geo_valid ? d->geo.country : "";
+        const mw_rule_set *rules =
+            mw_history_unlocked(&d->history) ? &d->rules : NULL;
 
-        if (mw_dns_set_rules(d->dns, &d->rules, &d->profiles, ip,
-                             country) != MW_OK)
+        if (mw_dns_set_rules(d->dns, rules, &d->profiles, ip, country) !=
+            MW_OK)
             log_line(d, MW_LOG_WARN, "rules: cannot apply resolver rules");
     }
 }
@@ -1037,6 +1051,101 @@ static void handle_rules(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(conn, id);
 }
 
+static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    char buf[192];
+    int n = snprintf(buf, sizeof buf,
+                     "{\"id\":%llu,\"ok\":1,\"locked\":%d,\"exists\":%d,"
+                     "\"count\":%zu}",
+                     (unsigned long long)id, d->history.locked,
+                     d->history.exists, mw_history_count(&d->history));
+
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "history reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+/* The passphrase is hex-encoded on the wire: it then needs no JSON escaping
+ * and every printable byte (quotes and backslashes included) survives
+ * unchanged. Both ends bound it (MW_HISTORY_PASS_MAX); control bytes are
+ * refused so a passphrase is always text. */
+static int decode_passphrase(const char *hex, char *out, size_t cap)
+{
+    size_t len, i;
+
+    if (!hex)
+        return 0;
+    len = strlen(hex);
+    if (len == 0 || len % 2 != 0 || len / 2 >= cap)
+        return 0;
+    for (i = 0; i < len; i += 2) {
+        int hi = hex_nibble(hex[i]);
+        int lo = hex_nibble(hex[i + 1]);
+        int value;
+
+        if (hi < 0 || lo < 0)
+            return 0;
+        value = (hi << 4) | lo;
+        if (value < 0x20)
+            return 0;
+        out[i / 2] = (char)value;
+    }
+    out[len / 2] = '\0';
+    return 1;
+}
+
+/* Unlock or create the encrypted site history (M7.1). The daemon keeps no
+ * copy of the passphrase, only the key Argon2id derives from it, and only
+ * while the store is unlocked. A failed attempt changes nothing. */
+static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
+                                const mw_json_obj *req, uint64_t id, int create)
+{
+    char pass[MW_HISTORY_PASS_MAX + 1];
+    mw_err rc;
+
+    if (!decode_passphrase(mw_json_str(req, "passphrase_hex"), pass,
+                           sizeof pass)) {
+        reply_error(d, conn, id, "bad passphrase encoding");
+        return;
+    }
+    rc = create ? mw_history_create(&d->history, pass)
+                : mw_history_unlock(&d->history, pass);
+    mw_memzero(pass, sizeof pass);
+    if (rc != MW_OK) {
+        log_line(d, MW_LOG_WARN, "history: %s failed: %s",
+                 create ? "create" : "unlock", mw_strerror(rc));
+        reply_error(d, conn, id, create ? "cannot create history"
+                                        : "wrong passphrase");
+        return;
+    }
+    apply_rules(d); /* the resolver plane returns with the unlock */
+    log_line(d, MW_LOG_INFO, "site history %s over ipc: %zu site(s)",
+             create ? "created" : "unlocked", mw_history_count(&d->history));
+    reply_ok(conn, id);
+}
+
+static void handle_history_lock(struct daemon *d, mw_ipc_conn *conn,
+                                uint64_t id)
+{
+    (void)mw_history_lock(&d->history);
+    apply_rules(d);
+    log_line(d, MW_LOG_INFO, "site history locked; site checks off");
+    reply_ok(conn, id);
+}
+
 /* Returns 1 when the connection must stay open (a subscriber). */
 static void reply_dns_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id);
 static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -1126,6 +1235,22 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "set-rules") == 0) {
         handle_rules(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "history-status") == 0) {
+        reply_history(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "unlock-history") == 0) {
+        handle_history_pass(d, conn, &req, id, 0);
+        return 0;
+    }
+    if (strcmp(cmd, "create-history") == 0) {
+        handle_history_pass(d, conn, &req, id, 1);
+        return 0;
+    }
+    if (strcmp(cmd, "lock-history") == 0) {
+        handle_history_lock(d, conn, id);
         return 0;
     }
     if (strcmp(cmd, "dns-settings") == 0) {
@@ -2055,11 +2180,13 @@ int main(int argc, char **argv)
     char default_log[128];
     char default_profiles[128];
     char default_rules[128];
+    char default_history[128];
     char default_config[128];
     const char *socket_path = NULL;
     const char *log_path = NULL;
     const char *profiles_path = NULL;
     const char *rules_path = NULL;
+    const char *history_path = NULL;
     const char *config_path = NULL;
     int flags_interval = 0;
     sigset_t stop_set;
@@ -2083,6 +2210,8 @@ int main(int argc, char **argv)
             profiles_path = argv[++i];
         } else if (strcmp(argv[i], "--rules") == 0 && i + 1 < argc) {
             rules_path = argv[++i];
+        } else if (strcmp(argv[i], "--history") == 0 && i + 1 < argc) {
+            history_path = argv[++i];
         } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
             config_path = argv[++i];
         } else if (strcmp(argv[i], "--endpoint") == 0 && i + 1 < argc) {
@@ -2419,8 +2548,26 @@ int main(int argc, char **argv)
                  "cannot load rules from %s: %s; starting with none",
                  rules_path, mw_strerror(rc));
     }
-    apply_rules(&d); /* rules loaded after ksctl/DNS setup: push them now */
-
+    if (!history_path) {
+        if (snprintf(default_history, sizeof default_history,
+                     "/var/lib/%s/history.bin", MW_PRODUCT_SLUG) < 0) {
+            fprintf(stderr, "%s-daemon: history path too long\n",
+                    MW_PRODUCT_SLUG);
+            mw_eventlog_close(d.events);
+            return EXIT_FAILURE;
+        }
+        history_path = default_history;
+    }
+    if (mw_history_open(&d.history, history_path) != MW_OK) {
+        /* Fail closed: without a usable store site checks stay off. */
+        d.history.locked = 1;
+        log_line(&d, MW_LOG_ERROR, "history: cannot use %s", history_path);
+    } else {
+        log_line(&d, MW_LOG_INFO, "site history at %s: %s", history_path,
+                 d.history.exists ? "locked, site checks off"
+                                  : "no file yet; create one from the UI");
+    }
+    apply_rules(&d); /* rules and history loaded: push the resolver policy */
     sigemptyset(&stop_set);
     sigaddset(&stop_set, SIGINT);
     sigaddset(&stop_set, SIGTERM);
@@ -2664,6 +2811,7 @@ int main(int argc, char **argv)
     if (d.fw)
         mw_fw_close(d.fw);
     close(signal_fd);
+    (void)mw_history_lock(&d.history); /* wipe the key before the process ends */
     log_line(&d, MW_LOG_INFO, "stopped");
     mw_eventlog_close(d.events);
     return exit_code;

@@ -116,6 +116,7 @@ int main(void)
             dashboard.settings_checked = 0;
             dashboard.profiles.checked = 0;
             dashboard.rules.checked = 0;
+            dashboard.history.checked = 0;
         }
 
         if (fetch_wait > 0) {
@@ -190,6 +191,11 @@ int main(void)
                     dashboard.rules.loaded = 0;
                     dashboard.rules.checked = 0;
                 }
+                /* Read on every tab: the dashboard shows the locked banner too,
+                 * and a lock/unlock changes what the resolver enforces. */
+                dashboard.history.ok =
+                    read_history(socket_path, &dashboard.history);
+                dashboard.history.checked = 1;
             }
             dashboard.refresh_now = 0;
             refresh_at = now + 1.0;

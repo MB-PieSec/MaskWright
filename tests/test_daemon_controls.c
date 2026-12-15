@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -33,6 +34,7 @@ static pid_t start_daemon_with_config(const char *socket_path,
                                       const char *log_path,
                                       const char *profiles_path,
                                       const char *rules_path,
+                                      const char *history_path,
                                       const char *config_path)
 {
     pid_t pid = fork();
@@ -42,13 +44,13 @@ static pid_t start_daemon_with_config(const char *socket_path,
     if (config_path)
         execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
               log_path, "--profiles", profiles_path, "--rules", rules_path,
-              "--config", config_path,
+              "--history", history_path, "--config", config_path,
               "--kill-switch", "--expect-ip", "198.51.100.7",
               "--auto-resume", "30", "--fw-backend", "mock", (char *)NULL);
     else
         execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
               log_path, "--profiles", profiles_path, "--rules", rules_path,
-              "--kill-switch",
+              "--history", history_path, "--kill-switch",
               "--expect-ip", "198.51.100.7", "--auto-resume", "30",
               "--fw-backend", "mock", (char *)NULL);
     _exit(127);
@@ -134,6 +136,12 @@ static int rules(const char *socket_path, mw_json_obj *reply)
                      reply);
 }
 
+static int history_status(const char *socket_path, mw_json_obj *reply)
+{
+    return send_json(socket_path,
+                     "{\"id\":13,\"cmd\":\"history-status\"}", 13, reply);
+}
+
 /* Reads a whole small file; returns its length or -1. */
 static long read_file(const char *path, char *buf, size_t cap)
 {
@@ -153,6 +161,7 @@ int main(void)
     char dir[] = MW_TEST_TMP_DIR "/daemon-controls-XXXXXX";
     char socket_path[256], log_path[256], profiles_path[256];
     char rules_path[256];
+    char history_path[256];
     char config_path[256];
     char saved[1024];
     mw_json_obj reply;
@@ -175,6 +184,9 @@ int main(void)
     n = snprintf(rules_path, sizeof rules_path, "%s/rules.conf", dir);
     if (n < 0 || (size_t)n >= sizeof rules_path)
         return 1;
+    n = snprintf(history_path, sizeof history_path, "%s/history.bin", dir);
+    if (n < 0 || (size_t)n >= sizeof history_path)
+        return 1;
     n = snprintf(config_path, sizeof config_path, "%s/settings.conf", dir);
     if (n < 0 || (size_t)n >= sizeof config_path)
         return 1;
@@ -196,7 +208,7 @@ int main(void)
 
     /* The settings file starts absent, so the daemon keeps its defaults. */
     pid = start_daemon_with_config(socket_path, log_path, profiles_path,
-                                   rules_path, config_path);
+                                   rules_path, history_path, config_path);
     MW_CHECK(pid > 0);
     if (pid <= 0)
         return 1;
@@ -393,6 +405,71 @@ int main(void)
                            12, &reply) == -1);
         MW_CHECK(rules(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+    }
+
+    {
+        uint64_t value;
+        struct stat st;
+        /* The two passphrases below are "test passphrase" and a
+         * one-letter-different variant, hex-encoded. */
+
+        MW_CHECK(history_status(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "exists", &value) && value == 0);
+
+        /* Nothing to unlock before the file exists. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":14,\"cmd\":\"unlock-history\","
+                           "\"passphrase_hex\":\"746573742070617373706872617365\"}",
+                           14, &reply) == -1);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":15,\"cmd\":\"create-history\","
+                           "\"passphrase_hex\":\"746573742070617373706872617365\"}",
+                           15, &reply) == 1);
+        MW_CHECK(history_status(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, "exists", &value) && value == 1);
+        MW_CHECK(stat(history_path, &st) == 0 &&
+                 (st.st_mode & 0777) == 0600);
+
+        /* Creating a second time is refused; the file stays as it is. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":15,\"cmd\":\"create-history\","
+                           "\"passphrase_hex\":\"746573742070617373706872617365\"}",
+                           15, &reply) == -1);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":16,\"cmd\":\"lock-history\"}",
+                           16, &reply) == 1);
+        MW_CHECK(history_status(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "exists", &value) && value == 1);
+
+        /* A wrong passphrase is rejected and leaves the store locked. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":14,\"cmd\":\"unlock-history\","
+                           "\"passphrase_hex\":\"746573742070617373706872617366\"}",
+                           14, &reply) == -1);
+        MW_CHECK(history_status(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 1);
+
+        /* Malformed hex is rejected before any decryption. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":14,\"cmd\":\"unlock-history\","
+                           "\"passphrase_hex\":\"abc\"}",
+                           14, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":14,\"cmd\":\"unlock-history\"}",
+                           14, &reply) == -1);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":14,\"cmd\":\"unlock-history\","
+                           "\"passphrase_hex\":\"746573742070617373706872617365\"}",
+                           14, &reply) == 1);
+        MW_CHECK(history_status(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 0);
     }
 
     {
@@ -707,7 +784,7 @@ int main(void)
         MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
 
         pid = start_daemon_with_config(socket_path, log_path, profiles_path,
-                                       rules_path, config_path);
+                                       rules_path, history_path, config_path);
         MW_CHECK(pid > 0);
         if (pid <= 0)
             return 1;

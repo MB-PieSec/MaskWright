@@ -17,6 +17,8 @@ int shell_pages(page *out, int max)
           MW_PAGE_PROFILES, draw_profiles },
         { text.rules, CUI_ICON_FILTER, text.section_protection,
           MW_PAGE_RULES, draw_rules },
+        { text.history, CUI_ICON_HISTORY, text.section_protection,
+          MW_PAGE_HISTORY, draw_history },
         { text.event_log, CUI_ICON_LIST, text.section_tools,
           MW_PAGE_EVENT_LOG, draw_event_log },
         { text.settings, CUI_ICON_SETTINGS, text.section_system,

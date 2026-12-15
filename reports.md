@@ -4580,3 +4580,54 @@ Yes in substance: the Rules page already existed (M6.3); this task updates its s
 M7.1: Encrypted history file (libsodium) + unlock flow. (Not started; waiting for your confirmation of M6.4.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M7.1: Encrypted history file (libsodium) + unlock flow — 2026-12-15 12:33 — awaiting your confirmation
+
+**What I did**
+Added the encrypted site memory and its lock/unlock flow. The daemon now owns a history file (default `/var/lib/<product>/history.bin`, `--history PATH`) that is written as one XChaCha20-Poly1305 secretstream message; the key comes from the user's passphrase through Argon2id, with the salt and cost parameters stored in the file and the passphrase never written anywhere. The daemon always starts locked, and a new Site history screen lets you create the file, unlock it, and lock it again. Per your decisions: passphrase only (no OS keyring), and while locked the resolver enforces no site rules while the kill switch and cgroup firewall rules are unaffected. The browsable site list, wipe/export/forget, and mismatch recording stay in M7.3/M7.4 as already split.
+
+**Files changed**
+- `include/mw/history.h`, `src/core/history.c` (new): file format, Argon2id + secretstream encrypt/decrypt, atomic 0600 save, record add/find, lock wipes key and records.
+- `src/daemon/main.c`: `--history` option, store at startup (locked), IPC `history-status` / `unlock-history` / `create-history` / `lock-history`, passphrases hex-encoded on the wire, lock at shutdown, and the resolver gate in `apply_rules()`.
+- `src/ui/page_history.c` (new): Site history page — locked banner, passphrase form, unlock/create, Lock now, loading/error/unreachable states.
+- `src/ui/state.h`, `ui.h`, `strings.c`, `shell.c/.h`, `main.c`, `demo.c`, `page_dashboard.c`, `daemon_client.c/.h`: history state, one-second read, new nav entry (page 5), strings, a locked banner on the dashboard, and the client calls.
+- `CMakeLists.txt`: libsodium discovery (fails with an install hint) and linking; new source files.
+- `tests/test_history.c`, `tests/test_history_ui.c` (new), `tests/CMakeLists.txt`, `tests/test_daemon_controls.c`, `tests/test_shell_ui.c`: crypto round-trip, wrong passphrase, tamper, truncation, file mode, lock wiping, the UI flow, and the daemon IPC flow.
+- `docs/THREAT_MODEL.md`: what the encrypted file protects and what it does not.
+- `docs/PROGRESS.md`: M7.1 status, D3 recorded as decided.
+- `docs/screenshots/*`: regenerated (the sidebar gained the Site history entry, so every page changed), plus new `history*` shots.
+- `scripts/ui_shots.sh`: the new demo states.
+
+**How I verified it**
+The host is missing the libsodium, OpenSSL and MaxMind `-dev` headers, so I extracted those packages into `/tmp/opencode` (nothing installed system-wide) and built in a scratch directory:
+`cmake -S . -B /tmp/opencode/build-mw -DCMAKE_BUILD_TYPE=Debug -DMW_SODIUM_INCLUDE=... -DMW_SODIUM_LIBRARY=... -DOPENSSL_INCLUDE_DIR=... -DOPENSSL_CRYPTO_LIBRARY=... -DOPENSSL_SSL_LIBRARY=...` then `cmake --build /tmp/opencode/build-mw -j` → clean under `-Werror`, ASan+UBSan.
+`ctest --test-dir /tmp/opencode/build-mw --output-on-failure` → 100% of 37 pass; `integration_killswitch` skipped by design (`MW_ALLOW_INTEGRATION=1` not set).
+New tests: `history` (create, save, lock, reopen, unlock, wrong passphrase, one flipped ciphertext byte, truncated file, 0600 mode, key zeroed after lock, empty store), `history_ui` (typing, unlock/create/lock with an unreachable daemon, passphrase wiped), plus the daemon IPC flow in `daemon_controls` (create → locked status → lock → wrong passphrase rejected → unlock → malformed hex rejected).
+Screenshots rendered with `scripts/ui_shots.sh /tmp/opencode/build-mw`; I reviewed `history.png`, `history-empty.png`, `history-unlocked.png`, `history-min.png` and `dashboard-protected.png` (banner).
+
+**How YOU can verify it**
+1. Install the dev headers once: `sudo apt install libsodium-dev libssl-dev libmaxminddb-dev` (libcurl is already present).
+2. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` — if `build/` still holds my scratch paths, delete `build/CMakeCache.txt` first.
+3. Run the daemon with a scratch history file: `build/maskwright-daemon --socket /tmp/mw.sock --log /tmp/mw.log --profiles /tmp/p.conf --rules /tmp/r.conf --history /tmp/h.bin` and check `/tmp/mw.log` says `site history at /tmp/h.bin: no file yet; create one from the UI`. Stop it with Ctrl-C.
+4. To try the real screen, `sudo mkdir -p /run/maskwright && sudo chown $USER /run/maskwright`, start the daemon with its default socket (or as root for the kill switch), then open `build/maskwright` → Site history → type a passphrase (8+ characters) → Create history → Lock now → unlock again with the same passphrase (and with a wrong one) and watch the dashboard banner appear/disappear.
+5. `file /tmp/h.bin` / `xxd /tmp/h.bin | head` shows the `MWHIST01` magic with no readable hostnames.
+
+**UI delivered**
+New "Site history" page (Protection section) with loading, locked banner, passphrase form, create flow, unlock, lock, wrong-passphrase and daemon-unreachable states, plus a locked-history banner on the Dashboard (F6). Recorded in the screenshots above.
+
+**Not tested / known gaps**
+- The UI was not driven against a live daemon: it always uses `/run/maskwright/daemon.sock`, and creating that directory needs root here. UI drawing and the daemon IPC flow are covered separately by `history_ui` and `daemon_controls`.
+- No end-to-end proof that a locked history actually makes the daemon's resolver forward a query it would otherwise refuse; the gate is `mw_history_unlocked() ? &d->rules : NULL` and the NULL-clears-policy path is unit-tested in `test_dns`, but the daemon-level query path has no test yet.
+- Unlocking runs Argon2id (~0.1 s) inside the daemon's single-threaded loop; a slow passphrase attempt briefly delays other IPC. Acceptable for a user-triggered action, not measured on a busy daemon.
+- The passphrase's hex encoding still sits in the IPC layer's receive buffer until that connection closes (one request per connection), and the UI-side request buffer is wiped. Nothing is logged.
+
+**Risks or decisions I made**
+- Passphrase minimum is 8 characters, enforced in `mw_history_create` and shown in the hint; no strength meter.
+- A wrong passphrase and a damaged file return the same error on purpose; the UI says "Wrong passphrase, or the history file is damaged."
+- Window/diff size is larger than the ~300-line target (new crypto module, page, tests, screenshots). It splits naturally into the file/crypto part and the UI part if you want it smaller.
+- Adding the page changed the sidebar, so all screenshots were regenerated rather than only the new ones.
+
+**Proposed next task**
+M7.2: PSL domain extraction. (Not started; waiting for your confirmation of M7.1.)
+
+Confirmed by owner: 2026-12-15

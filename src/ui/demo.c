@@ -176,6 +176,11 @@ int demo_apply(dashboard_state *d, const char *name)
     fill_profiles(d, 2);
     d->rules.checked = 1;
     fill_rules(d, 2);
+    /* Site history starts locked (M7.1), so that is the demo default too. */
+    d->history.ok = 1;
+    d->history.checked = 1;
+    d->history.locked = 1;
+    d->history.exists = 1;
     (void)snprintf(d->events, sizeof d->events, "%s", events_text);
     fill_status_protected();
     (void)parse_status(d, status_protected);
@@ -320,6 +325,32 @@ int demo_apply(dashboard_state *d, const char *name)
     if (strcmp(name, "rules-unsaved") == 0) {
         d->tab = 4;
         d->rules.dirty = 1;
+        return 1;
+    }
+    if (strcmp(name, "history") == 0) {
+        d->tab = 5; /* locked, file exists: the unlock form */
+        return 1;
+    }
+    if (strcmp(name, "history-empty") == 0) {
+        d->tab = 5;
+        d->history.exists = 0; /* no file yet: the create form */
+        return 1;
+    }
+    if (strcmp(name, "history-loading") == 0) {
+        d->tab = 5;
+        d->history.checked = 0;
+        return 1;
+    }
+    if (strcmp(name, "history-unlocked") == 0) {
+        d->tab = 5;
+        d->history.locked = 0;
+        d->history.count = 3;
+        return 1;
+    }
+    if (strcmp(name, "history-unreachable") == 0) {
+        d->tab = 5;
+        d->connected = 0;
+        d->history.ok = 0;
         return 1;
     }
     return 0;

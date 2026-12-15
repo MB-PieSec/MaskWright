@@ -1,0 +1,191 @@
+/* Encrypted site history (M7.1): round trip, wrong passphrase, tampering,
+ * atomic file mode, and locking wiping the key and the records. */
+#define _POSIX_C_SOURCE 200809L
+
+#include "mw_test.h"
+#include <mw/history.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define TEST_FILE MW_TEST_TMP_DIR "/history_test.bin"
+
+static const char passphrase[] = "correct horse battery staple";
+static const char wrong[] = "incorrect horse battery staple";
+
+static size_t file_size(const char *path)
+{
+    struct stat st;
+
+    if (stat(path, &st) != 0)
+        return 0;
+    return (size_t)st.st_size;
+}
+
+/* Flips the last byte of the ciphertext, which breaks the whole
+ * secretstream message but leaves the magic readable. */
+static void corrupt_byte(const char *path)
+{
+    unsigned char byte = 0;
+    int fd = open(path, O_RDWR | O_CLOEXEC);
+
+    if (fd < 0)
+        return;
+    if (lseek(fd, -1, SEEK_END) >= 0 && read(fd, &byte, 1) == 1) {
+        byte ^= 0x01;
+        (void)lseek(fd, -1, SEEK_END);
+        (void)write(fd, &byte, 1);
+    }
+    (void)close(fd);
+}
+
+static void copy_file(const char *from, const char *to)
+{
+    char buf[4096];
+    int in = open(from, O_RDONLY | O_CLOEXEC);
+    int out = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    ssize_t n;
+
+    if (in < 0 || out < 0)
+        return;
+    while ((n = read(in, buf, sizeof buf)) > 0)
+        (void)write(out, buf, (size_t)n);
+    (void)close(in);
+    (void)close(out);
+}
+
+int main(void)
+{
+    mw_history h;
+    const mw_history_site *site;
+    struct stat st;
+    int i;
+
+    (void)unlink(TEST_FILE);
+
+    /* A missing file is not an error until an unlock is attempted. */
+    MW_CHECK(mw_history_open(&h, TEST_FILE) == MW_OK);
+    MW_CHECK(h.locked == 1 && h.exists == 0 && h.count == 0);
+    MW_CHECK(!mw_history_unlocked(&h));
+    MW_CHECK(mw_history_count(&h) == 0);
+    MW_CHECK(mw_history_unlock(&h, passphrase) == MW_ERR_NOTFOUND);
+    MW_CHECK(mw_history_save(&h) == MW_ERR_INVALID); /* nothing to encrypt */
+    MW_CHECK(mw_history_put(&h, "example.com", "203.0.113.7") ==
+             MW_ERR_INVALID); /* locked */
+
+    /* Creating needs a real passphrase (MW_HISTORY_PASS_MIN). */
+    MW_CHECK(mw_history_create(&h, "short") == MW_ERR_INVALID);
+    MW_CHECK(mw_history_create(&h, passphrase) == MW_OK);
+    MW_CHECK(mw_history_unlocked(&h));
+    MW_CHECK(file_size(TEST_FILE) > 0);
+
+    /* The file is private, regardless of the umask. */
+    MW_CHECK(stat(TEST_FILE, &st) == 0 && (st.st_mode & 0777) == 0600);
+
+    MW_CHECK(mw_history_put(&h, "example.com", "203.0.113.7") == MW_OK);
+    MW_CHECK(mw_history_put(&h, "bank.example", "203.0.113.7") == MW_OK);
+    /* Same host updates its IP instead of adding a second record. */
+    MW_CHECK(mw_history_put(&h, "example.com", "198.51.100.4") == MW_OK);
+    MW_CHECK(mw_history_count(&h) == 2);
+    site = mw_history_find(&h, "example.com");
+    MW_CHECK(site != NULL);
+    if (site)
+        MW_CHECK_STR(site->ip, "198.51.100.4");
+    MW_CHECK(mw_history_find(&h, "unknown.example") == NULL);
+
+    /* Line breaks and control bytes would break the record format. */
+    MW_CHECK(mw_history_put(&h, "bad\nhost", "") == MW_ERR_INVALID);
+    MW_CHECK(mw_history_put(&h, "bad\thost", "") == MW_ERR_INVALID);
+    MW_CHECK(mw_history_put(&h, "", "") == MW_ERR_INVALID);
+
+    MW_CHECK(mw_history_save(&h) == MW_OK);
+
+    /* A saved store survives lock/reopen/unlock with the same records, and
+     * locking wipes the key and drops the records from memory. */
+    MW_CHECK(mw_history_lock(&h) == MW_OK);
+    MW_CHECK(!mw_history_unlocked(&h));
+    MW_CHECK(mw_history_count(&h) == 0);
+    MW_CHECK(h.key[0] == 0 && h.salt[0] == 0);
+    for (i = 0; i < MW_HISTORY_KEY_MAX && h.key[i] == 0; i++)
+        ;
+    MW_CHECK(i == MW_HISTORY_KEY_MAX); /* whole key is zero */
+
+    /* An empty store round-trips too: create a second file with no records. */
+    {
+        char empty[256];
+
+        (void)snprintf(empty, sizeof empty, "%s.empty", TEST_FILE);
+        (void)unlink(empty);
+        MW_CHECK(mw_history_lock(&h) == MW_OK);
+        MW_CHECK(mw_history_open(&h, empty) == MW_OK);
+        MW_CHECK(mw_history_create(&h, passphrase) == MW_OK);
+        MW_CHECK(mw_history_lock(&h) == MW_OK);
+        MW_CHECK(mw_history_open(&h, empty) == MW_OK);
+        MW_CHECK(mw_history_unlock(&h, passphrase) == MW_OK);
+        MW_CHECK(mw_history_count(&h) == 0);
+        MW_CHECK(mw_history_save(&h) == MW_OK); /* still writable */
+        MW_CHECK(mw_history_lock(&h) == MW_OK);
+        (void)unlink(empty);
+    }
+
+    MW_CHECK(mw_history_open(&h, TEST_FILE) == MW_OK);
+    MW_CHECK(h.exists == 1);
+    MW_CHECK(mw_history_unlock(&h, wrong) == MW_ERR_INVALID);
+    MW_CHECK(!mw_history_unlocked(&h));
+    MW_CHECK(mw_history_unlock(&h, passphrase) == MW_OK);
+    MW_CHECK(mw_history_count(&h) == 2);
+    site = mw_history_find(&h, "bank.example");
+    MW_CHECK(site != NULL);
+    if (site)
+        MW_CHECK_STR(site->ip, "203.0.113.7");
+
+    /* One flipped byte anywhere fails the tag check. */
+    {
+        char corrupt[256];
+
+        (void)snprintf(corrupt, sizeof corrupt, "%s.bad", TEST_FILE);
+        copy_file(TEST_FILE, corrupt);
+        corrupt_byte(corrupt);
+        MW_CHECK(mw_history_lock(&h) == MW_OK);
+        MW_CHECK(mw_history_open(&h, corrupt) == MW_OK);
+        MW_CHECK(mw_history_unlock(&h, passphrase) == MW_ERR_INVALID);
+        MW_CHECK(!mw_history_unlocked(&h));
+        (void)unlink(corrupt);
+    }
+
+    /* Truncation and a wrong magic are rejected before any decryption. */
+    {
+        char cut[256];
+        int fd;
+
+        (void)snprintf(cut, sizeof cut, "%s.cut", TEST_FILE);
+        copy_file(TEST_FILE, cut);
+        fd = open(cut, O_WRONLY | O_TRUNC | O_CLOEXEC);
+        if (fd >= 0)
+            (void)close(fd);
+        MW_CHECK(mw_history_lock(&h) == MW_OK);
+        MW_CHECK(mw_history_open(&h, cut) == MW_OK);
+        MW_CHECK(mw_history_unlock(&h, passphrase) == MW_ERR_PARSE);
+        (void)unlink(cut);
+    }
+
+    /* A second create is refused: only an unlock can open an existing file. */
+    MW_CHECK(mw_history_lock(&h) == MW_OK);
+    MW_CHECK(mw_history_open(&h, TEST_FILE) == MW_OK);
+    MW_CHECK(mw_history_create(&h, passphrase) == MW_ERR_INVALID);
+
+    /* Creating where the file could not be written leaves the store locked. */
+    MW_CHECK(mw_history_lock(&h) == MW_OK);
+    MW_CHECK(mw_history_open(&h, MW_TEST_TMP_DIR "/no-such-dir/x.bin") ==
+             MW_OK);
+    MW_CHECK(mw_history_create(&h, passphrase) == MW_ERR_IO);
+    MW_CHECK(!mw_history_unlocked(&h));
+
+    (void)unlink(TEST_FILE);
+    if (mw_test_failures)
+        fprintf(stderr, "%d failure(s)\n", mw_test_failures);
+    else
+        printf("history: all checks passed\n");
+    return mw_test_failures != 0;
+}

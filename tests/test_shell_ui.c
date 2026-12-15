@@ -10,6 +10,7 @@
 #include "../src/ui/page_settings.c"
 #include "../src/ui/page_profiles.c"
 #include "../src/ui/page_rules.c"
+#include "../src/ui/page_history.c"
 #undef main
 
 #include <cui/cui_render.h>
@@ -85,14 +86,16 @@ int main(void)
     d.settings_checked = 1;
     d.profiles.checked = 1;
     d.rules.checked = 1;
+    d.history.checked = 1;
     cui_set_viewport(ui, 1100, 720, 1);
     cui_set_reduced_motion(ui, true);
 
     count = shell_pages(pages, MW_PAGE_COUNT);
-    CHECK(count == 5);
+    CHECK(count == 6);
     for (i = 0; i < count; i++)
         seen |= 1 << pages[i].id;
-    CHECK(seen == 0x1f); /* dashboard, event log, settings, profiles, rules */
+    CHECK(seen == 0x3f); /* dashboard, event log, settings, profiles, rules,
+                            history */
     CHECK(strcmp(pages[0].label, text.dashboard) == 0);
 
     frames(ui, pages, count, &d, 3);

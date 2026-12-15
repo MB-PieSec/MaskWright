@@ -102,6 +102,11 @@ states=(
     rules-empty
     rules-loading
     rules-unsaved
+    history
+    history-empty
+    history-loading
+    history-unlocked
+    history-unreachable
 )
 
 sizes=("1280x800" "900x600")

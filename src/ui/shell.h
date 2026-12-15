@@ -23,7 +23,8 @@ enum {
     MW_PAGE_SETTINGS = 2,
     MW_PAGE_PROFILES = 3,
     MW_PAGE_RULES = 4,
-    MW_PAGE_COUNT = 5
+    MW_PAGE_HISTORY = 5,
+    MW_PAGE_COUNT = 6
 };
 
 /* Fills out with the pages in navigation order; returns how many. */

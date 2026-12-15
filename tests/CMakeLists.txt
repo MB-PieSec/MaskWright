@@ -124,6 +124,16 @@ target_compile_definitions(test_rules PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME rules COMMAND test_rules)
 
+add_executable(test_history test_history.c)
+target_link_libraries(test_history PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_history PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME history COMMAND test_history)
+
+add_executable(test_history_ui test_history_ui.c)
+target_link_libraries(test_history_ui PRIVATE mw_common mw_hardening cui::cui)
+add_test(NAME history_ui COMMAND test_history_ui)
+
 add_executable(test_profiles_ui test_profiles_ui.c)
 target_link_libraries(test_profiles_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME profiles_ui COMMAND test_profiles_ui)

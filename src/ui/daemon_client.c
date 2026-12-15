@@ -2,6 +2,7 @@
  * opens one, sends one request and closes. */
 #include <mw/ipc.h>
 #include <mw/killswitch.h>
+#include <mw/mem.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -718,4 +719,74 @@ int write_rules(const char *socket_path, const mw_rule_set *set)
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
     return send_control(socket_path, request, 12);
+}
+
+int read_history(const char *socket_path, history_state *history)
+{
+    static const char request[] = "{\"id\":13,\"cmd\":\"history-status\"}";
+    mw_json_obj reply;
+    uint64_t locked, exists, count;
+
+    if (call_daemon(socket_path, request, 13, &reply) != 1 ||
+        !mw_json_uint(&reply, "locked", &locked) ||
+        !mw_json_uint(&reply, "exists", &exists) ||
+        !mw_json_uint(&reply, "count", &count))
+        return 0;
+    history->locked = locked != 0;
+    history->exists = exists != 0;
+    history->count = (size_t)count;
+    return 1;
+}
+
+/* The passphrase is hex-encoded, matching the daemon's decoder, so it needs
+ * no JSON escaping and any printable byte survives the trip. */
+static int history_call(const char *socket_path, const char *cmd,
+                        const char *passphrase, uint64_t id)
+{
+    static const char digits[] = "0123456789abcdef";
+    char hex[2 * MW_HISTORY_PASS_MAX + 1];
+    char request[2 * MW_HISTORY_PASS_MAX + 96];
+    size_t len, i;
+    int n;
+
+    if (!passphrase)
+        return -1;
+    len = strlen(passphrase);
+    if (len == 0 || len > MW_HISTORY_PASS_MAX)
+        return -1;
+    for (i = 0; i < len; i++) {
+        unsigned char ch = (unsigned char)passphrase[i];
+
+        hex[2 * i] = digits[ch >> 4];
+        hex[2 * i + 1] = digits[ch & 0x0f];
+    }
+    hex[2 * len] = '\0';
+    n = snprintf(request, sizeof request,
+                 "{\"id\":%llu,\"cmd\":\"%s\",\"passphrase_hex\":\"%s\"}",
+                 (unsigned long long)id, cmd, hex);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    n = send_control(socket_path, request, id);
+    /* The encoded passphrase is still on this stack frame; do not leave it
+     * behind for a core dump or a later reuse of the memory. */
+    mw_memzero(request, sizeof request);
+    mw_memzero(hex, sizeof hex);
+    return n;
+}
+
+int history_unlock(const char *socket_path, const char *passphrase)
+{
+    return history_call(socket_path, "unlock-history", passphrase, 14);
+}
+
+int history_create(const char *socket_path, const char *passphrase)
+{
+    return history_call(socket_path, "create-history", passphrase, 15);
+}
+
+int history_lock(const char *socket_path)
+{
+    static const char request[] = "{\"id\":16,\"cmd\":\"lock-history\"}";
+
+    return send_control(socket_path, request, 16);
 }

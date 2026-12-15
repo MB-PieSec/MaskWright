@@ -52,8 +52,8 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M6.2  | Rule model + compiler + golden tests                                                                                                            | confirmed |
 | M6.3  | Rules UI                                                                                                                                        | confirmed |
 | M6.4  | Apply rules to firewall/resolver                                                                                                                | confirmed |
-| M7.1  | Encrypted history file (libsodium) + unlock flow                                                                                                | pending   |
-| M7.2  | PSL domain extraction                                                                                                                           | pending   |
+| M7.1  | Encrypted history file (libsodium) + unlock flow                                                                                                | confirmed |
+| M7.2  | PSL domain extraction                                                                                                                           | in-progress |
 | M7.3  | Mismatch detection in the resolver (halt) + UI dialog with descriptive message                                                                  | pending   |
 | M7.4  | Allow once / remember / block actions, wipe/export/forget                                                                                       | pending   |
 | M8.1  | TZ backend (Linux timedate1 D-Bus), store/revert original                                                                                       | pending   |
@@ -113,7 +113,7 @@ These are owner decisions; the agent must not guess them (AGENTS.md §15).
 |---|---|---|
 | D1 | Geo data source — decided: both, user-selectable. Online first (M2.4a). Offline = user-supplied GeoLite2-City MMDB read by libmaxminddb (Apache-2.0, approved), read-only, never bundled (license forbids redistribution). Language mapping deferred to the locale work. | done |
 | D2 | CUI release tag to pin — decided: v1.5.0 | M0.2 |
-| D3 | History key storage (passphrase only vs OS keyring) | M7.1 |
+| D3 | History key storage — decided: passphrase only, Argon2id key in memory while unlocked, no OS keyring. Locked history means site checks are off (queries forward); the kill switch and cgroup firewall rules stay on. | done (M7.1) |
 | D4 | Preferred IP-check endpoints / own server — decided: no defaults; ship suggestions and allow own HTTPS endpoints | M2.2 |
 | D5 | Fuzzing tool (libFuzzer vs AFL) — decided: libFuzzer (Clang) | M1.3 |
 | D6 | Final product name | M13.3 |

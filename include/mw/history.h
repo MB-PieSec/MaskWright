@@ -1,0 +1,86 @@
+#ifndef MW_HISTORY_H
+#define MW_HISTORY_H
+
+#include <mw/err.h>
+#include <stddef.h>
+
+/* Encrypted site memory (F6). One record per registrable domain: the hostname
+ * and the public IP it was last visited with. Nothing else is stored — no
+ * paths, no query strings, no timestamps yet.
+ *
+ * The whole file is one XChaCha20-Poly1305 secretstream message. The key comes
+ * from the user's passphrase with Argon2id (salt and cost parameters in the
+ * file), so a copy of the file is useless without it. The store always starts
+ * locked: no key material exists until mw_history_unlock(). While locked the
+ * daemon's resolver keeps site checks off (F6); the kill switch is unaffected.
+ *
+ * File layout (little-endian integers, fixed widths):
+ *     8   magic "MWHIST01"
+ *    16   Argon2id salt
+ *     8   opslimit
+ *     8   memlimit
+ *    24   secretstream header
+ *     n   one secretstream message, tag FINAL
+ * The plaintext is one "host<TAB>ip\n" line per site (ip may be empty).
+ */
+
+#define MW_HISTORY_MAX        1024
+#define MW_HISTORY_HOST_MAX   128
+#define MW_HISTORY_IP_MAX     64
+#define MW_HISTORY_PASS_MIN   8
+#define MW_HISTORY_PASS_MAX   256
+#define MW_HISTORY_KEY_MAX    32
+#define MW_HISTORY_PATH_MAX   512
+
+typedef struct mw_history_site {
+    char host[MW_HISTORY_HOST_MAX];
+    char ip[MW_HISTORY_IP_MAX];
+} mw_history_site;
+
+typedef struct mw_history {
+    char path[MW_HISTORY_PATH_MAX];
+    int locked;  /* 1 until a successful unlock or create */
+    int exists;  /* the file was found (or written) */
+    unsigned char key[MW_HISTORY_KEY_MAX];
+    unsigned char salt[16];
+    unsigned long long opslimit;
+    unsigned long long memlimit;
+    mw_history_site *sites; /* NULL while locked */
+    size_t count;
+    size_t capacity;
+} mw_history;
+
+/* Prepares an empty, locked store for path. Expects unused or already locked
+ * storage (lock first to drop an open store's records). The file is not read
+ * here; that happens on unlock, so a wrong passphrase costs nothing at
+ * startup. */
+mw_err mw_history_open(mw_history *h, const char *path);
+
+/* Derives a fresh key from passphrase (at least MW_HISTORY_PASS_MIN bytes) and
+ * writes an empty history. MW_ERR_INVALID when the file already exists. */
+mw_err mw_history_create(mw_history *h, const char *passphrase);
+
+/* Reads and decrypts path. MW_ERR_NOTFOUND when there is no file,
+ * MW_ERR_INVALID for a wrong passphrase or a modified file (the two are
+ * deliberately indistinguishable). */
+mw_err mw_history_unlock(mw_history *h, const char *passphrase);
+
+/* Wipes the key and every record. Safe on an already locked store. */
+mw_err mw_history_lock(mw_history *h);
+
+/* Re-encrypts and writes the store atomically (mode 0600). Fails while
+ * locked: there is no key to encrypt with. */
+mw_err mw_history_save(mw_history *h);
+
+/* Adds host or replaces its IP when it is already known. The host is stored
+ * as given; it must be 1..MW_HISTORY_HOST_MAX-1 printable ASCII bytes without
+ * tabs or line breaks, and ip 0..MW_HISTORY_IP_MAX-1 of the same kind. */
+mw_err mw_history_put(mw_history *h, const char *host, const char *ip);
+
+/* The record for host, or NULL when it is unknown or the store is locked. */
+const mw_history_site *mw_history_find(const mw_history *h, const char *host);
+
+int mw_history_unlocked(const mw_history *h);
+size_t mw_history_count(const mw_history *h);
+
+#endif /* MW_HISTORY_H */

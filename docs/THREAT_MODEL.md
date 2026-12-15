@@ -62,6 +62,18 @@ public IP. It does not change the IP; it aligns everything around it.
   own DNS afterwards (M4.2c), and a resolvectl that hangs would stall the
   daemon, so there is no timeout yet.
 
+- The site history file (M7.1) is one XChaCha20-Poly1305 secretstream
+  message. Its key comes from the user's passphrase with Argon2id; the salt and
+  cost parameters are stored in the file, the passphrase never is. A stolen
+  copy of the file is useless without the passphrase, and only hostnames and
+  the IP they were seen with are stored, never paths or queries. While locked
+  no key material exists in the daemon and the resolver enforces no site
+  policy. What this does not cover: the passphrase travels hex-encoded over the
+  local IPC socket (peer-credential checked, mode 0660) and the daemon holds
+  the derived key in memory until it locks, so a privileged attacker on the
+  host, or one who can read the daemon's memory, is outside its protection. A
+  forgotten passphrase means the history cannot be recovered.
+
 ## Update policy
 
 Update this file whenever the architecture changes.

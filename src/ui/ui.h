@@ -206,6 +206,22 @@ typedef struct ui_strings {
     const char *rule_target_profile_hint;
     const char *rule_target_ip_hint;
     const char *rules_enforced_hint;
+    const char *history;
+    const char *history_description;
+    const char *history_unavailable;
+    const char *history_locked_banner;
+    const char *history_create_hint;
+    const char *history_create;
+    const char *history_passphrase;
+    const char *history_passphrase_hint;
+    const char *history_unlock;
+    const char *history_lock;
+    const char *history_wrong_passphrase;
+    const char *history_create_failed;
+    const char *history_locked_toast;
+    const char *history_unlocked_toast;
+    const char *history_created_toast;
+    const char *history_sites_format;
     const char *loading;
     const char *status_checking;
     const char *no_events_description;
@@ -241,6 +257,8 @@ void draw_profiles(cui_ctx *ui, const char *socket_path,
                    dashboard_state *dashboard);
 void draw_rules(cui_ctx *ui, const char *socket_path,
                 dashboard_state *dashboard);
+void draw_history(cui_ctx *ui, const char *socket_path,
+                  dashboard_state *dashboard);
 
 /* Fills d with a fixed state from MW_UI_DEMO_STATE (demo.c). 1 when the name
  * was known. Only the screenshot harness sets that variable. */

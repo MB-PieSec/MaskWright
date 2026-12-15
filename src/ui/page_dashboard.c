@@ -350,6 +350,13 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
             }
         }
 
+        /* F6: a locked site history means the resolver enforces no site
+         * policy. That must be visible without opening the history page. */
+        if (dashboard->connected && dashboard->history.ok &&
+            dashboard->history.locked)
+            cui_alert(ui, text.history_locked_banner,
+                      .tone = CUI_TONE_WARNING);
+
         if (dashboard->connected) {
             (void)mw_json_uint(status, "tunnel", &tunnel);
             (void)mw_json_uint(status, "since", &since);

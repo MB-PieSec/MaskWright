@@ -26,6 +26,14 @@ if(NOT MW_MAXMINDDB_INCLUDE OR NOT MW_MAXMINDDB_LIBRARY)
         "libmaxminddb not found; install libmaxminddb-dev (Ubuntu/Debian)")
 endif()
 
+# Encrypts the site history (F6/M7.1). libsodium, owner-approved in AGENTS.md §3.
+find_path(MW_SODIUM_INCLUDE sodium.h)
+find_library(MW_SODIUM_LIBRARY sodium)
+if(NOT MW_SODIUM_INCLUDE OR NOT MW_SODIUM_LIBRARY)
+    message(FATAL_ERROR
+        "libsodium not found; install libsodium-dev (Ubuntu/Debian)")
+endif()
+
 # AGENTS.md §8 hardening. An INTERFACE target keeps these on our code only:
 # third-party code (CUI) must not inherit -Werror or -Wpedantic.
 add_library(mw_hardening INTERFACE)
@@ -70,6 +78,7 @@ add_library(mw_common STATIC
     src/core/ksctl.c
     src/core/profile.c
     src/core/rules.c
+    src/core/history.c
     src/fw/fw.c
     src/fw/fw_mock.c
     src/fw/fw_nft.c
@@ -81,9 +90,11 @@ target_include_directories(mw_common
         ${CMAKE_SOURCE_DIR}/include
     PRIVATE
         ${MW_MAXMINDDB_INCLUDE}
+        ${MW_SODIUM_INCLUDE}
 )
 target_link_libraries(mw_common PRIVATE mw_hardening CURL::libcurl
-    OpenSSL::SSL OpenSSL::Crypto ${MW_MAXMINDDB_LIBRARY})
+    OpenSSL::SSL OpenSSL::Crypto ${MW_MAXMINDDB_LIBRARY}
+    ${MW_SODIUM_LIBRARY})
 
 include(CTest)
 if(BUILD_TESTING)
@@ -111,6 +122,7 @@ add_executable(${MW_PRODUCT_SLUG}
     src/ui/page_settings.c
     src/ui/page_profiles.c
     src/ui/page_rules.c
+    src/ui/page_history.c
     src/ui/demo.c
     src/ui/palette.c
     src/ui/shell.c)

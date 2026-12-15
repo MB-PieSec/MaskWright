@@ -42,5 +42,12 @@ int read_profiles(const char *socket_path, profiles_state *profiles);
 int write_profiles(const char *socket_path, const mw_profile_set *set);
 int read_rules(const char *socket_path, rules_state *rules);
 int write_rules(const char *socket_path, const mw_rule_set *set);
+/* Site history (M7.1). read_history returns 1 on success. The three actions
+ * return 1 when the daemon accepted, -1 when it refused (wrong passphrase on
+ * unlock, existing file on create), 0 when it could not be reached. */
+int read_history(const char *socket_path, history_state *history);
+int history_unlock(const char *socket_path, const char *passphrase);
+int history_create(const char *socket_path, const char *passphrase);
+int history_lock(const char *socket_path);
 
 #endif /* MW_UI_DAEMON_CLIENT_H */
