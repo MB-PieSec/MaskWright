@@ -1289,6 +1289,85 @@ int main(void)
 
     {
         uint64_t value;
+
+        /* IP reputation (M11.4 revision 2): off by default, sources are
+         * owner-edited templates. The mock daemon knows no public IP, so a
+         * run is refused; verdict parsing is covered by test_reputation. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"reputation-settings\"}",
+                           37, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 0);
+        MW_CHECK_STR(mw_json_str(&reply, "result"), "off");
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "\"enabled\":1,\"count\":2,"
+                           "\"url0\":\"https://127.0.0.1:9/ip-lookup/{ip}\","
+                           "\"url1\":\"https://127.0.0.1:9/ip/{ip}\"}",
+                           37, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"reputation-settings\"}",
+                           37, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+        MW_CHECK_STR(mw_json_str(&reply, "url0"),
+                     "https://127.0.0.1:9/ip-lookup/{ip}");
+        MW_CHECK_STR(mw_json_str(&reply, "url1"),
+                     "https://127.0.0.1:9/ip/{ip}");
+        MW_CHECK_STR(mw_json_str(&reply, "result"), "unknown");
+        MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 0);
+
+        /* Status carries the verdict for the dashboard banner. */
+        MW_CHECK(status(socket_path, &reply) == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "reputation"), "unknown");
+
+        /* No known IP yet: the run is refused, not reported as unknown. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"reputation-run\"}",
+                           37, &reply) == -1);
+
+        /* Enabling without valid sources is refused. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "\"enabled\":1,\"count\":0}", 37, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "\"enabled\":1,\"count\":1,"
+                           "\"url0\":\"http://127.0.0.1:9/{ip}\"}",
+                           37, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "\"enabled\":1,\"count\":1,"
+                           "\"url0\":\"https://127.0.0.1:9/no-ip\"}",
+                           37, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "\"enabled\":1,\"count\":5,"
+                           "\"url0\":\"https://127.0.0.1:9/{ip}\"}",
+                           37, &reply) == -1);
+
+        /* Off keeps the sources for later and reports off in status. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "\"enabled\":0,\"count\":2,"
+                           "\"url0\":\"https://127.0.0.1:9/ip-lookup/{ip}\","
+                           "\"url1\":\"https://127.0.0.1:9/ip/{ip}\"}",
+                           37, &reply) == 1);
+        MW_CHECK(status(socket_path, &reply) == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "reputation"), "off");
+
+        /* Leave distinctive sources for the restart check below. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "\"enabled\":1,\"count\":2,"
+                           "\"url0\":\"https://127.0.0.1:9/lookup/{ip}\","
+                           "\"url1\":\"https://127.0.0.1:9/reputation/{ip}\"}",
+                           37, &reply) == 1);
+    }
+
+    {
+        uint64_t value;
         const char *stored;
         long len;
 
@@ -1331,6 +1410,11 @@ int main(void)
             MW_CHECK(strstr(saved, "ks_pin1 = [2001:db8::5]:443") != NULL);
             MW_CHECK(strstr(saved, "reconnect_enabled = 1") != NULL);
             MW_CHECK(strstr(saved, "reconnect_arg1 = wg-test") != NULL);
+            MW_CHECK(strstr(saved, "reputation_enabled = 1") != NULL);
+            MW_CHECK(strstr(saved, "reputation_count = 2") != NULL);
+            MW_CHECK(strstr(saved,
+                            "reputation_url1 = https://127.0.0.1:9/"
+                            "reputation/{ip}") != NULL);
         }
 
         (void)kill(pid, SIGTERM);
@@ -1393,6 +1477,20 @@ int main(void)
         MW_CHECK(mw_json_uint(&reply, "pin_count", &value) && value == 2);
         MW_CHECK_STR(mw_json_str(&reply, "pin0"), "198.51.100.1:51820");
         MW_CHECK_STR(mw_json_str(&reply, "pin1"), "[2001:db8::5]:443");
+
+        /* The reputation sources survived the restart; the verdict did
+         * not (it is memory-only) and starts unknown again. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":37,\"cmd\":\"reputation-settings\"}",
+                           37, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+        MW_CHECK_STR(mw_json_str(&reply, "url0"),
+                     "https://127.0.0.1:9/lookup/{ip}");
+        MW_CHECK_STR(mw_json_str(&reply, "url1"),
+                     "https://127.0.0.1:9/reputation/{ip}");
+        MW_CHECK_STR(mw_json_str(&reply, "result"), "unknown");
+        MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 0);
 
         /* The saved app list was loaded from its file at startup. */
         MW_CHECK(send_json(socket_path,

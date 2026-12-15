@@ -161,6 +161,12 @@ int main(void)
                     dashboard.geo.ok =
                         read_geo_settings(socket_path, &dashboard.geo,
                                           !dashboard.geo.loaded);
+                    /* While a check is in flight the form reloads each
+                     * refresh so the verdict lands as soon as it does. */
+                    dashboard.reputation.ok = read_reputation_settings(
+                        socket_path, &dashboard.reputation,
+                        !dashboard.reputation.loaded ||
+                            dashboard.reputation.checking);
                     dashboard.tz.ok =
                         read_tz_status(socket_path, &dashboard.tz,
                                        !dashboard.tz.loaded);
@@ -174,6 +180,8 @@ int main(void)
                         dashboard.dns.loaded = 1;
                     if (dashboard.geo.ok)
                         dashboard.geo.loaded = 1;
+                    if (dashboard.reputation.ok)
+                        dashboard.reputation.loaded = 1;
                     if (dashboard.tz.ok)
                         dashboard.tz.loaded = 1;
                     dashboard.settings_checked = 1;
@@ -184,6 +192,7 @@ int main(void)
                     dashboard.reconnect.loaded = 0;
                     dashboard.dns.loaded = 0;
                     dashboard.geo.loaded = 0;
+                    dashboard.reputation.loaded = 0;
                     dashboard.tz.loaded = 0;
                     dashboard.appearance.loaded = 0;
                     dashboard.settings_checked = 0;

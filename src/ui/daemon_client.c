@@ -742,6 +742,130 @@ int write_geo_settings(const char *socket_path,
     return send_control(socket_path, request, 8);
 }
 
+static int reputation_state_from_name(const char *name)
+{
+    if (!name)
+        return -1;
+    if (strcmp(name, "off") == 0)
+        return MW_REPUTATION_OFF;
+    if (strcmp(name, "unknown") == 0)
+        return MW_REPUTATION_UNKNOWN;
+    if (strcmp(name, "clean") == 0)
+        return MW_REPUTATION_CLEAN;
+    if (strcmp(name, "flagged") == 0)
+        return MW_REPUTATION_FLAGGED;
+    return -1;
+}
+
+int read_reputation_settings(const char *socket_path,
+                             reputation_settings_state *s, int load_form)
+{
+    static const char request[] =
+        "{\"id\":37,\"cmd\":\"reputation-settings\"}";
+    mw_json_obj parsed;
+    uint64_t enabled, checked, age, at, count, i;
+    const char *value;
+    int result;
+
+    if (!s)
+        return 0;
+    if (call_daemon(socket_path, request, 37, &parsed) != 1 ||
+        !mw_json_uint(&parsed, "enabled", &enabled) || enabled > 1 ||
+        !mw_json_uint(&parsed, "count", &count) ||
+        count > MW_REPUTATION_SOURCES_MAX ||
+        !mw_json_uint(&parsed, "checked", &checked) || checked > 1 ||
+        !mw_json_uint(&parsed, "age", &age) ||
+        !mw_json_uint(&parsed, "at", &at) ||
+        (result = reputation_state_from_name(
+                      mw_json_str(&parsed, "result"))) < 0)
+        return 0;
+    s->ok = 1;
+    if (!load_form)
+        return 1;
+    s->enabled = (int)enabled;
+    s->result = (mw_reputation_state)result;
+    s->checked = (int)checked;
+    s->last_age = age;
+    s->at = at;
+    s->sources[0] = '\0';
+    for (i = 0; i < count; i++) {
+        char key[24];
+        size_t used = strlen(s->sources);
+        int n;
+
+        (void)snprintf(key, sizeof key, "url%llu", (unsigned long long)i);
+        value = mw_json_str(&parsed, key);
+        if (!value)
+            return 0;
+        n = snprintf(s->sources + used, sizeof s->sources - used, "%s%s",
+                     i == 0 ? "" : "\n", value);
+        if (n < 0 || (size_t)n >= sizeof s->sources - used)
+            return 0;
+    }
+    value = mw_json_str(&parsed, "detail");
+    if (!value || snprintf(s->detail, sizeof s->detail, "%s", value) < 0)
+        return 0;
+    value = mw_json_str(&parsed, "ip");
+    if (!value || snprintf(s->ip, sizeof s->ip, "%s", value) < 0)
+        return 0;
+    return 1;
+}
+
+int write_reputation_settings(const char *socket_path,
+                              const reputation_settings_state *s)
+{
+    char text[sizeof s->sources];
+    char request[2048];
+    char *args[MW_REPUTATION_SOURCES_MAX];
+    size_t used, i;
+    int count, n;
+
+    if (!s || strlen(s->sources) >= sizeof text)
+        return -1;
+    memcpy(text, s->sources, strlen(s->sources) + 1);
+    count = split_args(text, args, MW_REPUTATION_SOURCES_MAX);
+    if (count < 0 || (s->enabled && count == 0))
+        return -1;
+    for (i = 0; i < (size_t)count; i++) {
+        if (!mw_reputation_url_valid(args[i]))
+            return -1;
+    }
+    n = snprintf(request, sizeof request,
+                 "{\"id\":37,\"cmd\":\"set-reputation\",\"enabled\":%d,"
+                 "\"count\":%d",
+                 s->enabled, count);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    used = (size_t)n;
+    for (i = 0; i < (size_t)count; i++) {
+        n = snprintf(request + used, sizeof request - used,
+                     ",\"url%zu\":\"%s\"", i, args[i]);
+        if (n < 0 || (size_t)n >= sizeof request - used)
+            return 0;
+        used += (size_t)n;
+    }
+    if (used + 2 > sizeof request)
+        return 0;
+    request[used++] = '}';
+    request[used] = '\0';
+    return send_control(socket_path, request, 37);
+}
+
+int run_reputation_check(const char *socket_path)
+{
+    static const char request[] = "{\"id\":37,\"cmd\":\"reputation-run\"}";
+    mw_json_obj reply;
+    const char *result;
+
+    /* The daemon answers "started" immediately and fetches afterwards; the
+     * verdict arrives through the regular settings refresh, so the window
+     * never waits on the network. */
+    if (call_daemon(socket_path, request, 37, &reply) != 1)
+        return -1;
+    result = mw_json_str(&reply, "result");
+    return result && strcmp(result, "started") == 0 ? 1 : -1;
+}
+
 int read_appearance_settings(const char *socket_path,
                              appearance_settings_state *s, int load_form)
 {

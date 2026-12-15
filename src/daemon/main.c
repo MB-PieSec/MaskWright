@@ -27,6 +27,7 @@
 #include <mw/profile.h>
 #include <mw/psl.h>
 #include <mw/reconnect.h>
+#include <mw/reputation.h>
 #include <mw/rules.h>
 #include <mw/resolvconf.h>
 #include <mw/resolved.h>
@@ -121,6 +122,12 @@ struct daemon {
     /* VPN reconnect command (M11.3): owner-supplied argv, run when the kill
      * switch blocks and auto-reconnect is on. Never a shell string. */
     mw_reconnect reconnect;
+    /* IP reputation (M11.4): off by default, no built-in service. The result
+     * is memory-only: a restart starts from unknown, with the setting kept. */
+    int reputation_enabled;
+    char reputation_urls[MW_REPUTATION_SOURCES_MAX][MW_REPUTATION_URL_MAX];
+    size_t reputation_count;
+    mw_reputation_result reputation;
     const char *dns_listen;
     const char *dns_upstream;
     const char *dns_doh;
@@ -655,6 +662,17 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     (void)mw_ipc_conn_send(conn, buf, used);
 }
 
+/* The stored verdict is OFF (the zero value) until the first check runs, so
+ * an enabled daemon that has not checked yet reports unknown, not off. */
+static const char *reputation_name(const struct daemon *d)
+{
+    if (!d->reputation_enabled)
+        return "off";
+    if (d->reputation.state == MW_REPUTATION_OFF)
+        return mw_reputation_state_name(MW_REPUTATION_UNKNOWN);
+    return mw_reputation_state_name(d->reputation.state);
+}
+
 static void reply_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
                                      uint64_t id)
 {
@@ -718,7 +736,7 @@ static void handle_reconnect_run(struct daemon *d, mw_ipc_conn *conn,
 
 static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
-    char buf[1024];
+    char buf[2048];
     char loc[MW_GEO_LOC_MAX];
     const mw_geo *geo = d->geo_valid ? &d->geo : NULL;
     size_t used;
@@ -800,6 +818,37 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                 }
                 used += (size_t)n;
             }
+        }
+    }
+
+    /* Reputation rides along so the dashboard can warn about a flagged IP
+     * without another round trip. The detail is the server's first line,
+     * already sanitized when stored; it is escaped again here. */
+    {
+        const char *state = reputation_name(d);
+
+        n = snprintf(buf + used, sizeof buf - used, ",\"reputation\":\"%s\"",
+                     state);
+        if (n < 0 || (size_t)n >= sizeof buf - used) {
+            log_line(d, MW_LOG_ERROR, "ipc: status reply buffer too small");
+            return;
+        }
+        used += (size_t)n;
+        if (d->reputation_enabled &&
+            d->reputation.state == MW_REPUTATION_FLAGGED &&
+            d->reputation.detail[0]) {
+            char detail[MW_REPUTATION_DETAIL_MAX * 2 + 2];
+
+            json_escape(detail, sizeof detail, d->reputation.detail,
+                        strlen(d->reputation.detail));
+            n = snprintf(buf + used, sizeof buf - used,
+                         ",\"reputation_detail\":\"%s\"", detail);
+            if (n < 0 || (size_t)n >= sizeof buf - used) {
+                log_line(d, MW_LOG_ERROR,
+                         "ipc: status reply buffer too small");
+                return;
+            }
+            used += (size_t)n;
         }
     }
 
@@ -1098,6 +1147,13 @@ static void sync_dns_exempt(struct daemon *d)
         url_host(d->geo_url_text, buf[count], MW_DNS_HOST_MAX)) {
         hosts[count] = buf[count];
         count++;
+    }
+    for (i = 0; d->reputation_enabled && i < d->reputation_count &&
+                count < MW_DNS_EXEMPT_MAX; i++) {
+        if (url_host(d->reputation_urls[i], buf[count], MW_DNS_HOST_MAX)) {
+            hosts[count] = buf[count];
+            count++;
+        }
     }
     if (d->dns_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
         url_host(d->dns_doh_text, buf[count], MW_DNS_HOST_MAX)) {
@@ -2549,6 +2605,12 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
 static void reply_geo_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id);
 static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
                                 const mw_json_obj *req, uint64_t id);
+static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
+                                      uint64_t id);
+static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
+                                       const mw_json_obj *req, uint64_t id);
+static void handle_reputation_run(struct daemon *d, mw_ipc_conn *conn,
+                                  uint64_t id);
 static void reply_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
                                       uint64_t id);
 static void handle_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -2745,6 +2807,18 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
         handle_geo_settings(d, conn, &req, id);
         return 0;
     }
+    if (strcmp(cmd, "reputation-settings") == 0) {
+        reply_reputation_settings(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "set-reputation") == 0) {
+        handle_reputation_settings(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "reputation-run") == 0) {
+        handle_reputation_run(d, conn, id);
+        return 0;
+    }
     if (strcmp(cmd, "appearance-settings") == 0) {
         reply_appearance_settings(d, conn, id);
         return 0;
@@ -2841,6 +2915,36 @@ static void fetch_geo(struct daemon *d)
              geo.timezone);
 }
 
+/* Only called when the IP changed (or from the run request), so each listed
+ * service sees at most one request per change. A failed check replaces the
+ * verdict with unknown: a stale "clean" for an old address must never
+ * survive. */
+static void fetch_reputation(struct daemon *d)
+{
+    const char *templates[MW_REPUTATION_SOURCES_MAX];
+    mw_reputation_result r;
+    mw_err rc;
+    size_t i;
+
+    if ((d->state.flags & MW_IPSTATE_VALID) == 0 || !d->reputation_enabled ||
+        d->reputation_count == 0)
+        return;
+    for (i = 0; i < d->reputation_count; i++)
+        templates[i] = d->reputation_urls[i];
+    rc = mw_reputation_check(templates, d->reputation_count,
+                             d->state.ip.address, &r);
+    r.at = (unsigned long long)(mono_ms() / 1000);
+    d->reputation = r;
+    if (r.state == MW_REPUTATION_FLAGGED)
+        log_line(d, MW_LOG_WARN, "ip reputation for %s: flagged (%s)",
+                 r.ip, r.detail[0] ? r.detail : "no detail given");
+    else if (rc != MW_OK)
+        log_line(d, MW_LOG_WARN, "ip reputation check for %s failed: %s",
+                 r.ip, mw_strerror(rc));
+    else
+        log_line(d, MW_LOG_INFO, "ip reputation for %s: clean", r.ip);
+}
+
 static void check_ip(struct daemon *d, const char *reason)
 {
     mw_public_ip ip;
@@ -2899,6 +3003,7 @@ static void check_ip(struct daemon *d, const char *reason)
         /* "Allow once" was for one identity; a new one faces the check again. */
         d->allow_count = 0;
         fetch_geo(d);
+        fetch_reputation(d);
         broadcast(d);
     }
     apply_rules(d); /* identity may have changed: refresh resolver policy */
@@ -3130,6 +3235,41 @@ static void load_config(struct daemon *d, int flags_interval,
         }
     }
 
+    /* Reputation (M11.4): the source list is kept even while off, so turning
+     * it on later needs no retyping. One invalid stored URL disables the
+     * whole check instead of failing the load. */
+    value = mw_config_get(cfg, "reputation_count");
+    if (value) {
+        char *end = NULL;
+        unsigned long count = strtoul(value, &end, 10);
+
+        if (end != value && *end == '\0' &&
+            count <= MW_REPUTATION_SOURCES_MAX) {
+            const char *on = mw_config_get(cfg, "reputation_enabled");
+            size_t i;
+
+            for (i = 0; i < (size_t)count; i++) {
+                char key[24];
+                const char *url;
+
+                (void)snprintf(key, sizeof key, "reputation_url%zu", i);
+                url = mw_config_get(cfg, key);
+                if (!url || !mw_reputation_url_valid(url))
+                    break;
+                (void)snprintf(d->reputation_urls[i],
+                               sizeof d->reputation_urls[i], "%s", url);
+            }
+            if (i == (size_t)count) {
+                d->reputation_count = i;
+                d->reputation_enabled = on && strcmp(on, "1") == 0;
+            } else {
+                log_line(d, MW_LOG_WARN,
+                         "ignoring invalid reputation source in %s",
+                         d->config_path);
+            }
+        }
+    }
+
     if (d->dns_listen == NULL &&
         (value = mw_config_get(cfg, "dns_listen")) != NULL &&
         *value != '\0' && strlen(value) < sizeof d->dns_listen_text) {
@@ -3323,6 +3463,16 @@ static void save_config(struct daemon *d)
     (void)mw_config_set(cfg, "geo_mode", nbuf);
     (void)mw_config_set(cfg, "geo_url", d->geo_url_text);
     (void)mw_config_set(cfg, "geo_db", d->geodb_path_text);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->reputation_enabled);
+    (void)mw_config_set(cfg, "reputation_enabled", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%zu", d->reputation_count);
+    (void)mw_config_set(cfg, "reputation_count", nbuf);
+    for (i = 0; i < d->reputation_count; i++) {
+        char key[40];
+
+        (void)snprintf(key, sizeof key, "reputation_url%zu", i);
+        (void)mw_config_set(cfg, key, d->reputation_urls[i]);
+    }
 
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_theme);
     (void)mw_config_set(cfg, "ui_theme", nbuf);
@@ -3686,6 +3836,117 @@ static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
     }
     save_config(d);
     reply_ok(conn, id);
+}
+
+static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
+                                      uint64_t id)
+{
+    char buf[MW_REPUTATION_SOURCES_MAX * MW_REPUTATION_URL_MAX * 2 + 512];
+    char escaped[MW_REPUTATION_URL_MAX * 2 + 2];
+    char detail[MW_REPUTATION_DETAIL_MAX * 2 + 2];
+    unsigned long long now = (unsigned long long)(mono_ms() / 1000);
+    unsigned long long age = 0;
+    const char *state = reputation_name(d);
+    size_t used, i;
+    int n;
+
+    if (d->reputation.at != 0 && now > d->reputation.at)
+        age = now - d->reputation.at;
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"enabled\":%d,\"count\":%zu",
+                 (unsigned long long)id, d->reputation_enabled,
+                 d->reputation_count);
+    if (n <= 0 || (size_t)n >= sizeof buf)
+        return;
+    used = (size_t)n;
+    for (i = 0; i < d->reputation_count; i++) {
+        json_escape(escaped, sizeof escaped, d->reputation_urls[i],
+                    strlen(d->reputation_urls[i]));
+        n = snprintf(buf + used, sizeof buf - used, ",\"url%zu\":\"%s\"", i,
+                     escaped);
+        if (n < 0 || (size_t)n >= sizeof buf - used)
+            return;
+        used += (size_t)n;
+    }
+    json_escape(detail, sizeof detail, d->reputation.detail,
+                strlen(d->reputation.detail));
+    n = snprintf(buf + used, sizeof buf - used,
+                 ",\"result\":\"%s\",\"detail\":\"%s\",\"ip\":\"%s\","
+                 "\"checked\":%d,\"age\":%llu,\"at\":%llu}",
+                 state, detail, d->reputation.ip,
+                 d->reputation.at != 0, age, d->reputation.at);
+    if (n <= 0 || (size_t)n >= sizeof buf - used)
+        return;
+    (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
+}
+
+static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
+                                       const mw_json_obj *req, uint64_t id)
+{
+    char urls[MW_REPUTATION_SOURCES_MAX][MW_REPUTATION_URL_MAX];
+    uint64_t enabled, count, i;
+
+    if (!mw_json_uint(req, "enabled", &enabled) || enabled > 1 ||
+        !mw_json_uint(req, "count", &count) ||
+        count > MW_REPUTATION_SOURCES_MAX ||
+        (enabled && count == 0)) {
+        reply_error(d, conn, id, "invalid reputation settings");
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        char key[24];
+        const char *url;
+
+        (void)snprintf(key, sizeof key, "url%llu", (unsigned long long)i);
+        url = mw_json_str(req, key);
+        if (!url || !mw_reputation_url_valid(url)) {
+            reply_error(d, conn, id, "invalid reputation source");
+            return;
+        }
+        (void)snprintf(urls[i], sizeof urls[i], "%s", url);
+    }
+    for (i = 0; i < count; i++)
+        (void)memcpy(d->reputation_urls[i], urls[i], sizeof urls[i]);
+    d->reputation_count = (size_t)count;
+    d->reputation_enabled = (int)enabled;
+    sync_dns_exempt(d);
+    log_line(d, MW_LOG_INFO,
+             "reputation check changed over ipc: enabled=%llu, %llu source(s)",
+             (unsigned long long)enabled, (unsigned long long)count);
+    save_config(d);
+    reply_ok(conn, id);
+    /* After the reply: fetching every source can take seconds, longer than
+     * the client's 2 s IPC timeout, and the save must not look failed. The
+     * verdict still lands in the next status/settings read. */
+    if (d->reputation_enabled)
+        fetch_reputation(d);
+}
+
+/* Starts one check now, because the owner asked from the settings screen.
+ * The reply comes first ("started") and the fetch runs after it, so the UI
+ * never waits on the network: the verdict arrives through the next
+ * settings/status read. A refused request is an error, a failed check is a
+ * result. */
+static void handle_reputation_run(struct daemon *d, mw_ipc_conn *conn,
+                                  uint64_t id)
+{
+    char buf[96];
+    int n;
+
+    if (!d->reputation_enabled || d->reputation_count == 0) {
+        reply_error(d, conn, id, "reputation check is off");
+        return;
+    }
+    if ((d->state.flags & MW_IPSTATE_VALID) == 0) {
+        reply_error(d, conn, id, "no public IP known yet");
+        return;
+    }
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"result\":\"started\"}",
+                 (unsigned long long)id);
+    if (n > 0 && (size_t)n < sizeof buf)
+        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    fetch_reputation(d);
 }
 
 static void reply_appearance_settings(struct daemon *d, mw_ipc_conn *conn,

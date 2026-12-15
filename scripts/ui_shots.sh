@@ -81,6 +81,7 @@ states=(
     dashboard-paused
     dashboard-blocked-ip
     dashboard-blocked-no-connection
+    dashboard-reputation-flagged
     eventlog
     eventlog-empty
     eventlog-loading

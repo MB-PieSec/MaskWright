@@ -385,15 +385,16 @@ static void appearance_tab(cui_ctx *ui, const char *socket_path,
     }
 }
 
-/* One Apply for the whole tab: IP checks and the geo source are saved by two
- * daemon commands, so each group reports its own failure inline and a toast
- * only appears when both changed groups saved. */
+/* One Apply for the whole tab: IP checks, the geo source and the reputation
+ * check are saved by three daemon commands, so each group reports its own
+ * failure inline and a toast only appears when every changed group saved. */
 static void network_tab(cui_ctx *ui, const char *socket_path,
                         dashboard_state *dashboard)
 {
     static const char *const geo_modes[] = { "Off", "Online", "Offline" };
     settings_state *settings = &dashboard->settings;
     geo_settings_state *geo = &dashboard->geo;
+    reputation_settings_state *reputation = &dashboard->reputation;
     char lines[MW_JSON_STR_MAX];
     char *line;
     int i;
@@ -482,6 +483,117 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
         }
     }
 
+    cui_card(ui, .id = "reputation-settings", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        cui_heading(ui, text.reputation_settings, 3);
+        cui_secondary(ui, text.reputation_description);
+        if (!reputation->ok) {
+            cui_alert(ui, text.reputation_unavailable,
+                      .tone = CUI_TONE_DANGER);
+        } else {
+            bool on = reputation->enabled != 0;
+            int run_clicked = 0;
+            char line[400];
+
+            if (cui_switch(ui, text.reputation_enable, &on,
+                           .description = NULL)) {
+                reputation->enabled = on ? 1 : 0;
+                reputation->dirty = 1;
+            }
+            note(ui, text.reputation_what_sent, 1);
+            if (reputation->enabled) {
+                if (cui_textarea(ui, "reputation-sources", reputation->sources,
+                                 sizeof reputation->sources,
+                                 .label = text.reputation_url,
+                                 .placeholder = "https://", .height = 64,
+                                 .width = CUI_FILL) & CUI_CHANGED)
+                    reputation->dirty = 1;
+                note(ui, text.reputation_response_hint, 0);
+                if (!reputation->checked) {
+                    cui_secondary(ui, text.reputation_never);
+                } else if (reputation->result == MW_REPUTATION_FLAGGED) {
+                    (void)snprintf(line, sizeof line,
+                                   text.reputation_result_flagged_format,
+                                   reputation->ip, reputation->last_age);
+                    cui_secondary(ui, line);
+                    if (reputation->detail[0]) {
+                        (void)snprintf(line, sizeof line,
+                                       text.reputation_detail_format,
+                                       reputation->detail);
+                        cui_secondary(ui, line);
+                    }
+                } else if (reputation->result == MW_REPUTATION_CLEAN) {
+                    (void)snprintf(line, sizeof line,
+                                   text.reputation_result_clean_format,
+                                   reputation->ip, reputation->last_age);
+                    cui_secondary(ui, line);
+                } else {
+                    (void)snprintf(line, sizeof line,
+                                   text.reputation_result_unknown_format,
+                                   reputation->ip, reputation->last_age);
+                    cui_secondary(ui, line);
+                }
+                cui_row(ui, .justify = CUI_JUSTIFY_END,
+                        .gap = MW_UI_SPACE_2, .align = CUI_ALIGN_CENTER) {
+                    /* The check runs in the daemon; this row only reports
+                     * progress, so the window never waits on the network. */
+                    if (reputation->checking) {
+                        cui_spinner(ui, 16, .style = CUI_SPINNER_COMET);
+                        cui_secondary(ui, text.reputation_checking);
+                    }
+                    if (cui_button(ui, text.reputation_suggested,
+                                   .variant = CUI_BUTTON_OUTLINE,
+                                   .disabled = reputation->checking)) {
+                        static const char *const suggested[] = {
+                            "https://ipfighter.com/ip-lookup/{ip}",
+                            "https://scamalytics.com/ip/{ip}"};
+
+                        (void)snprintf(reputation->sources,
+                                       sizeof reputation->sources, "%s\n%s",
+                                       suggested[0], suggested[1]);
+                        reputation->dirty = 1;
+                        cui_toast(ui, text.reputation_suggested_filled,
+                                  .tone = CUI_TONE_INFO);
+                    }
+                    /* Runs the saved settings, so unsaved edits go first. */
+                    if (cui_button(ui, text.reputation_check_now,
+                                   .disabled = reputation->dirty ||
+                                               reputation->checking ||
+                                               reputation->sources[0] == '\0'))
+                        run_clicked = 1;
+                }
+                if (run_clicked) {
+                    if (run_reputation_check(socket_path) == 1) {
+                        reputation->checking = 1;
+                        reputation->check_from_at = reputation->at;
+                    } else {
+                        reputation->notice = text.reputation_run_unavailable;
+                        reputation->notice_tone = CUI_TONE_DANGER;
+                    }
+                }
+                /* The verdict lands through the regular settings refresh
+                 * (main.c reloads this form while checking); a new attempt
+                 * time means the daemon finished. */
+                if (reputation->checking &&
+                    reputation->at != reputation->check_from_at) {
+                    reputation->checking = 0;
+                    if (reputation->result == MW_REPUTATION_FLAGGED)
+                        cui_toast(ui, text.reputation_ran_flagged,
+                                  .tone = CUI_TONE_WARNING);
+                    else if (reputation->result == MW_REPUTATION_CLEAN)
+                        cui_toast(ui, text.reputation_ran_clean,
+                                  .tone = CUI_TONE_SUCCESS);
+                    else
+                        cui_toast(ui, text.reputation_ran_unknown,
+                                  .tone = CUI_TONE_WARNING);
+                }
+            }
+            if (reputation->notice)
+                cui_alert(ui, reputation->notice,
+                          .tone = reputation->notice_tone);
+        }
+    }
+
     cui_card(ui, .id = "network-interfaces", .pad = MW_UI_SPACE_4,
              .gap = MW_UI_SPACE_2, .width = CUI_FILL) {
         cui_heading(ui, text.settings_interfaces, 3);
@@ -523,7 +635,7 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
     }
 
     if (apply_row(ui, text.settings_save,
-                  settings->dirty || geo->dirty)) {
+                  settings->dirty || geo->dirty || reputation->dirty)) {
         int ok = 1;
 
         if (settings->dirty) {
@@ -548,6 +660,19 @@ static void network_tab(cui_ctx *ui, const char *socket_path,
             if (rc == 1) {
                 geo->dirty = 0;
                 (void)read_geo_settings(socket_path, geo, 1);
+            } else {
+                ok = 0;
+            }
+        }
+        if (reputation->dirty) {
+            int rc = write_reputation_settings(socket_path, reputation);
+
+            reputation->notice = rc < 0 ? text.reputation_invalid
+                               : rc == 0 ? text.reputation_unavailable : NULL;
+            reputation->notice_tone = CUI_TONE_DANGER;
+            if (rc == 1) {
+                reputation->dirty = 0;
+                (void)read_reputation_settings(socket_path, reputation, 1);
             } else {
                 ok = 0;
             }
@@ -690,7 +815,8 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
             if ((settings->section == 0 && dashboard->kill_switch.dirty) ||
                 (settings->section == 1 && dashboard->dns.dirty) ||
                 (settings->section == 2 &&
-                 (dashboard->settings.dirty || dashboard->geo.dirty)) ||
+                 (dashboard->settings.dirty || dashboard->geo.dirty ||
+                  dashboard->reputation.dirty)) ||
                 (settings->section == 3 && dashboard->appearance.dirty) ||
                 (settings->section == 5 && dashboard->reconnect.dirty))
                 cui_badge(ui, text.unsaved, .tone = CUI_TONE_WARNING);

@@ -287,3 +287,7 @@ add_test(NAME leak_ui COMMAND test_leak_ui)
 add_executable(test_reconnect test_reconnect.c)
 target_link_libraries(test_reconnect PRIVATE mw_common mw_hardening)
 add_test(NAME reconnect COMMAND test_reconnect)
+
+add_executable(test_reputation test_reputation.c)
+target_link_libraries(test_reputation PRIVATE mw_common mw_hardening)
+add_test(NAME reputation COMMAND test_reputation)

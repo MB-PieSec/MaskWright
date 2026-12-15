@@ -47,6 +47,12 @@ static const char status_blocked_no_connection[] =
     "\"killswitch\":\"blocked-no-connection\"}";
 static const char status_inactive[] =
     "{" DEMO_HEAD ",\"ip\":\"\",\"tunnel\":0,\"killswitch\":\"init\"}";
+static const char status_reputation_flagged[] =
+    "{" DEMO_HEAD ",\"ip\":\"203.0.113.42\",\"country\":\"Netherlands\","
+    "\"region\":\"North Holland\",\"city\":\"Amsterdam\",\"tunnel\":1,"
+    "\"timezone\":\"Europe/Amsterdam\",\"killswitch\":\"armed-ok\","
+    "\"expected\":\"203.0.113.42\",\"reputation\":\"flagged\","
+    "\"reputation_detail\":\"IPFighter 35%; Scamalytics fraud 62 (High Risk)\"}";
 
 static const char events_text[] =
     "2026-03-14T09:12:04Z INFO  daemon started, expected IP 203.0.113.42\n"
@@ -98,6 +104,25 @@ static void fill_settings(dashboard_state *d)
     d->geo.mode = 2; /* offline database */
     (void)snprintf(d->geo.path, sizeof d->geo.path, "%s",
                    "/usr/share/GeoIP/GeoLite2-City.mmdb");
+
+    d->reputation.ok = 1;
+    d->reputation.loaded = 1;
+    d->reputation.enabled = 1;
+    (void)snprintf(d->reputation.sources, sizeof d->reputation.sources, "%s",
+                   "https://ipfighter.com/ip-lookup/{ip}\n"
+                   "https://scamalytics.com/ip/{ip}");
+    d->reputation.result = MW_REPUTATION_FLAGGED;
+    (void)snprintf(d->reputation.detail, sizeof d->reputation.detail, "%s",
+                   "IPFighter 35%; Scamalytics fraud 62 (High Risk)");
+    (void)snprintf(d->reputation.ip, sizeof d->reputation.ip, "%s",
+                   "203.0.113.42");
+    d->reputation.checked = 1;
+    d->reputation.last_age = 300;
+    /* In flight: at equals check_from_at, so the spinner shows and no
+     * completion toast fires over the screenshot. */
+    d->reputation.at = 424242;
+    d->reputation.check_from_at = 424242;
+    d->reputation.checking = 1;
 
     d->appearance.ok = 1;
     d->appearance.loaded = 1;
@@ -346,6 +371,8 @@ int demo_apply(dashboard_state *d, const char *name)
         return parse_status(d, status_blocked_ip);
     if (strcmp(name, "dashboard-blocked-no-connection") == 0)
         return parse_status(d, status_blocked_no_connection);
+    if (strcmp(name, "dashboard-reputation-flagged") == 0)
+        return parse_status(d, status_reputation_flagged);
     if (strcmp(name, "eventlog") == 0) {
         d->tab = 1;
         return 1;
@@ -446,6 +473,7 @@ int demo_apply(dashboard_state *d, const char *name)
         memset(&d->kill_switch, 0, sizeof d->kill_switch);
         memset(&d->dns, 0, sizeof d->dns);
         memset(&d->geo, 0, sizeof d->geo);
+        memset(&d->reputation, 0, sizeof d->reputation);
         memset(&d->appearance, 0, sizeof d->appearance);
         memset(&d->reconnect, 0, sizeof d->reconnect);
         return 1;

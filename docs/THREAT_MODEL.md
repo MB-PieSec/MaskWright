@@ -202,6 +202,19 @@ public IP. It does not change the IP; it aligns everything around it.
   VPN accepts them are the owner's responsibility, and a command that
   needs a terminal or interactive input will fail.
 
+- IP reputation check (M11.4): optional, off by default. The owner enables
+  it and lists up to four `https://` URL templates containing `{ip}`
+  (suggested defaults fill in IPFighter and Scamalytics lookup pages; the
+  list is editable). When on, the daemon sends only the current public IP
+  to each listed service when the IP changes or on request, reads each
+  answer by shape (IPFighter score/blacklist badge, Scamalytics fraud
+  score/risk label, or a plain `clean`/`flagged` reply from the owner's own
+  endpoint), and flags the IP if any source does (see
+  `docs/REPUTATION.md`). A flagged verdict warns on the Dashboard and in
+  the event log; the verdict is memory-only across restarts. What this
+  does not cover: each listed service learns the IP, sources disagree and
+  can be wrong, and a site redesign silently turns that source unknown.
+
 - Fingerprint consistency (M10.6): the daemon derives a deterministic
   per-profile seed (profile name hash); the extension derives stable
   canvas/audio perturbation, screen properties, same-family UA version

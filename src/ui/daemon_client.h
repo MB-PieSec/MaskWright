@@ -43,6 +43,14 @@ int read_dns_settings(const char *socket_path, dns_settings_state *s, int load_f
 int write_dns_settings(const char *socket_path, const dns_settings_state *s);
 int read_geo_settings(const char *socket_path, geo_settings_state *s, int load_form);
 int write_geo_settings(const char *socket_path, const geo_settings_state *s);
+/* IP reputation (M11.4). read loads the form once per visit; write returns
+ * 1 saved, -1 rejected, 0 unreachable. run starts a check and returns 1 when
+ * the daemon accepted it, -1 otherwise; the verdict arrives through read. */
+int read_reputation_settings(const char *socket_path,
+                             reputation_settings_state *s, int load_form);
+int write_reputation_settings(const char *socket_path,
+                              const reputation_settings_state *s);
+int run_reputation_check(const char *socket_path);
 int read_appearance_settings(const char *socket_path,
                              appearance_settings_state *s, int load_form);
 int write_appearance_settings(const char *socket_path,

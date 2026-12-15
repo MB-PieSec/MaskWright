@@ -152,6 +152,32 @@ int main(void)
     d.geo.notice = NULL;
     frames(ui, &d, 2);
 
+    /* Reputation group on the same tab (M11.4): same gating as the others.
+     * A clean form saves nothing; an edit reaches the missing daemon and
+     * stays inline. Check now is disabled while the form is dirty. */
+    d.reputation.ok = 1;
+    d.reputation.loaded = 1;
+    d.reputation.enabled = 1;
+    (void)snprintf(d.reputation.sources, sizeof d.reputation.sources, "%s",
+                   "https://ipfighter.com/ip-lookup/{ip}\n"
+                   "https://scamalytics.com/ip/{ip}");
+    frames(ui, &d, 3);
+    click(ui, &d, text.settings_save);
+    CHECK(d.reputation.notice == NULL);
+    click(ui, &d, text.reputation_check_now); /* no daemon: inline failure */
+    CHECK(d.reputation.notice == text.reputation_run_unavailable);
+    d.reputation.notice = NULL;
+    d.reputation.dirty = 1;
+    frames(ui, &d, 2);
+    click(ui, &d, text.reputation_check_now); /* dirty: must not act */
+    CHECK(d.reputation.notice == NULL);
+    click(ui, &d, text.settings_save);
+    CHECK(d.reputation.notice == text.reputation_unavailable);
+    CHECK(d.reputation.dirty == 1);
+    d.reputation.dirty = 0;
+    d.reputation.notice = NULL;
+    frames(ui, &d, 2);
+
     /* Timezone tab (M8.4): actions act immediately and report the missing
      * daemon inline; an empty or invalid zone disables Set zone. */
     d.settings.section = 4;

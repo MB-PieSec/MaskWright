@@ -5978,3 +5978,225 @@ This task is the UI half: a Reconnect tab in Settings with the enable switch, th
 M11.4: IP reputation check (optional, off by default) and its settings toggle with the "what will be sent" notice. Not started; waiting for your confirmation of M11.3.
 
 Confirmed by owner: 2026-12-15
+
+## Task M11.4: IP reputation check (optional, off by default) and its settings toggle with the "what will be sent" notice — 2026-12-15 21:56 +0330 — awaiting your confirmation
+
+**What I did**
+Added the optional IP reputation check. It is off by default and there is no built-in service: on the Network settings tab there is a new "IP reputation check" card with a switch, a service URL field (an https:// address containing `{ip}`), a plain-language notice of exactly what will be sent (your current public IP only, to the address you entered, when your IP changes and when you press Check now) shown before first use, the last verdict with the address checked and how long ago, and a Check now button. The daemon runs the check when your public IP changes and on request, reads a plain-text verdict whose first line starts with `clean` or `flagged`, logs every attempt, and reports the verdict in the status reply, so a flagged IP also gets a warning banner on the Dashboard with the service's own words. The setting (on/off and URL) is kept across restarts; the verdict itself is memory-only and starts unknown after a restart. Two bugs were caught by the new tests and fixed on the way: an empty reputation URL silently swallowed the settings reply, and a freshly restarted daemon reported "off" instead of "unknown" before its first check.
+
+**Files changed**
+- `include/mw/reputation.h`, `src/net/reputation.c` — new: URL validation, verdict parsing (clean/flagged/unknown, sanitized detail), HTTPS fetch with the IP expanded into the template.
+- `src/daemon/main.c` — IPC `reputation-settings` / `set-reputation` / `reputation-run` (id 37), check on IP change and on enable, verdict in the status reply, settings load/save, and the reputation host added to the DNS site-check exemptions like the other daemon endpoints.
+- `src/ui/page_settings.c` — reputation card on the Network tab (switch, URL, what-will-be-sent notice, last verdict, Check now), saved by the tab's one Apply like the other groups.
+- `src/ui/page_dashboard.c` — warning banner when the status reply reports the current IP as flagged.
+- `src/ui/daemon_client.c`, `src/ui/daemon_client.h` — read/write/run for the reputation settings.
+- `src/ui/state.h`, `src/ui/ui.h`, `src/ui/strings.c` — reputation state and every new string (all user text stays in the table).
+- `src/ui/main.c` — load/unload the reputation state with the other Settings groups.
+- `src/ui/demo.c`, `scripts/ui_shots.sh` — demo state `dashboard-reputation-flagged`; the Network tab demo now carries an enabled reputation entry.
+- `docs/screenshots/dashboard-reputation-flagged*.png` — 4 new images; `settings-network*.png` re-rendered (the tab gained a card).
+- `tests/test_reputation.c` — new: URL rules, verdict parsing edge cases, sanitize, fetch refusal paths.
+- `tests/test_daemon_controls.c` — live daemon: defaults off, set/read, refusal cases, run refused without a known IP, status verdict, config contents, restart persistence (setting kept, verdict reset).
+- `tests/test_settings_ui.c` — reputation group gating on the Network tab: clean form saves nothing, dirty Check now does nothing, failures stay inline.
+- `CMakeLists.txt`, `tests/CMakeLists.txt` — build the new module and test.
+- `docs/REPUTATION.md` — new: what is sent, the URL form, the reply convention with examples.
+- `docs/THREAT_MODEL.md` — reputation entry.
+- `docs/PROGRESS.md` — M11.4 status.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror`.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — **51/51 pass** (50 run, `integration_killswitch` skipped as designed). New `reputation` unit test and the `daemon_controls` / `settings_ui` cases pass.
+- Rendered `dashboard-reputation-flagged` (dark/light, 1280x800 and 900x600) and inspected the dark 1280x800 image: the flagged banner under the hero shows the service's detail line as intended. The reputation card sits below the fold on the Network tab screenshot, so I also rendered that tab once at a taller window and saw the card heading render; its controls are driven by `settings_ui` at a taller viewport.
+
+**How YOU can verify it**
+Build and run the tests:
+```
+cd ~/MaskWright
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j
+ctest --test-dir build -R 'reputation|daemon_controls|settings_ui' --output-on-failure
+```
+Look at the captured state:
+```
+xdg-open docs/screenshots/dashboard-reputation-flagged.png
+```
+Optional live check (mock firewall backend, no root daemon, no network changes; the UI reads the default `/run/maskwright/daemon.sock`, so create that directory first):
+```
+sudo install -d -o "$USER" -g "$USER" /run/maskwright
+d=/tmp/mw-reputation-live && rm -rf $d && mkdir -p $d
+./build/maskwright-daemon --socket /run/maskwright/daemon.sock --log $d/events.log \
+  --profiles $d/profiles.conf --rules $d/rules.conf --apps $d/apps.conf \
+  --history $d/history.bin --config $d/settings.conf \
+  --kill-switch --expect-ip 198.51.100.7 --fw-backend mock > $d/out.log 2>&1 &
+echo $! > $d/pid
+./build/maskwright
+```
+Open Settings -> Network: the IP reputation check card shows the switch off, the URL field hidden, and the "what will be sent" notice. Turn it on, enter `https://127.0.0.1:9/{ip}`, press the tab's Apply button: saving works (nothing is fetched yet, because this mock daemon knows no public IP). Close the window, then:
+```
+kill "$(cat /tmp/mw-reputation-live/pid)"
+```
+
+**UI delivered**
+The settings toggle with the "what will be sent" notice, the URL field, the last verdict, and Check now are on the Network tab; a flagged verdict also warns on the Dashboard. The daemon and IPC side landed in the same task.
+
+**Not tested / known gaps**
+- No live flagged/clean answer was tested: that needs an HTTPS service with a real certificate answering the convention. The verdict parsing is unit-tested, and a refused connection is tested end to end as "unknown". Pointing it at your own server (see `docs/REPUTATION.md`) is the live test.
+- The check on a real IP change follows the same path as the geo lookup (which is live-tested elsewhere), but with this mock daemon there is no IP-check endpoint, so that trigger was not exercised live here.
+- I did not run the live GUI against a real daemon (default socket under `/run`); the optional check above covers the tab.
+- The verdict convention is ours: an existing public reputation service will almost certainly not answer in this format, so expect to run your own small endpoint. This is documented rather than papered over.
+
+**Risks or decisions I made**
+- Only the first reply line decides the verdict, by prefix (`clean`/`flagged`, case-insensitive). Anything else is unknown, never guessed clean.
+- A failed check replaces the old verdict with unknown, so a stale "clean" for a previous address cannot survive an IP change.
+- Enabling the check fetches immediately when an IP is already known (mirroring how a geo source change behaves); that can hold the settings reply for up to the HTTP timeout (10 s) against a hung service.
+- The reputation host is exempt from site-memory checks, like the IP-check and geo hosts, so the check cannot block itself under DNS takeover.
+
+**Proposed next task**
+M11.5: Panic shortcut / global hotkey helper (separate approval). Not started; waiting for your confirmation of M11.4.
+
+## Task M11.4 — revision 2: IP reputation check rebuilt to query reputation websites (multiple sources) — 2026-12-15 22:26 +0330 — awaiting your confirmation
+
+**What I did**
+Rebuilt the feature after your feedback that no user would run their own little server just to check an IP. Revision 1 asked a user-supplied endpoint to invent the verdict; revision 2 asks real reputation websites. Turning the check on now offers a **Fill with suggested sources** button that lists IPFighter (`ipfighter.com/ip-lookup/{ip}`) and Scamalytics (`scamalytics.com/ip/{ip}`) — you can remove, replace, or add up to four addresses, including your own endpoint if you ever want one. Each answer is read by its shape: IPFighter's reputation score and threat-blacklist badge, Scamalytics' fraud score and risk label, or a plain `clean`/`flagged` reply. **If any source flags the IP, the whole check counts as flagged**, and the detail line shows each source's own summary (for example `IPFighter 35%; Scamalytics fraud 62 (High Risk)`), because sources disagree often — in my live test a Tor exit node scored 90% "Good" on IPFighter and Medium risk (fraud 50) on Scamalytics, so the aggregate flagged it. The check is still off by default, the "what will be sent" notice now names that your IP goes to each listed service, and the setting (on/off plus the source list) survives restarts while the verdict itself remains memory-only.
+
+**Files changed** (revision 2; revision 1's daemon/UI skeleton is reused)
+- `src/net/reputation.c`, `include/mw/reputation.h` — multi-source check: per-source fetch (64 KB pages), three answer parsers (IPFighter score/blacklist, Scamalytics fraud score/risk label, plain clean/flagged), aggregation where any flagged wins.
+- `src/daemon/main.c` — settings now carry a source list (`count` + `url0..3`) instead of one URL, in IPC, the config file, and the DNS exemption sync; status verdict unchanged.
+- `src/ui/page_settings.c` — the card now holds one address per line with a **Fill with suggested sources** button (IPFighter + Scamalytics), Check now, and the updated notice.
+- `src/ui/daemon_client.c`, `src/ui/daemon_client.h`, `src/ui/state.h` — source-list read/write reusing the reconnect split-lines helper, with per-line URL validation.
+- `src/ui/strings.c`, `src/ui/ui.h` — updated notice/labels and the suggested-fill strings.
+- `src/ui/demo.c` — demo sources are the two suggested sites; the flagged detail shows the aggregated two-source form.
+- `tests/test_reputation.c` — parser fixtures mirroring the real pages' markup (IPFighter score bands and blacklist badge, Scamalytics labels, plain-text fallback) plus aggregation refusal paths.
+- `tests/test_daemon_controls.c` — source-list IPC (defaults, two sources, refusals, count cap), config contents, restart persistence.
+- `tests/test_settings_ui.c` — the card now carries two source lines; gating unchanged.
+- `docs/REPUTATION.md` — rewritten: suggested sources, thresholds, aggregation rule, the disagreement example, fragility of page parsing.
+- `docs/THREAT_MODEL.md` — reputation entry updated to the multi-source design.
+- `docs/screenshots/dashboard-reputation-flagged*.png` — re-rendered with the aggregated detail; `settings-network*.png` re-rendered (card text changed; identical at the captured sizes because the card sits below the fold).
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror`.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — **51/51 pass** (50 run, `integration_killswitch` skipped as designed).
+- Live parser check against the real pages (fetched with curl using the daemon's own user-agent, then fed through the compiled parser): Google DNS `8.8.8.8` → IPFighter clean 90%, Scamalytics clean fraud 0 (Low Risk); Tor exit `185.220.101.1` → IPFighter clean 90%, Scamalytics flagged fraud 50 (Medium Risk). This caught a real bug the fixtures missed: IPFighter's CSS mentions the score class before the score itself, so the parser now scans occurrences until it finds a `number%`.
+- Re-rendered the flagged dashboard state and inspected it: the banner shows the aggregated two-source detail.
+
+**How YOU can verify it**
+Build and run the tests:
+```
+cd ~/MaskWright
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j
+ctest --test-dir build -R 'reputation|daemon_controls|settings_ui' --output-on-failure
+```
+Look at the captured state:
+```
+xdg-open docs/screenshots/dashboard-reputation-flagged.png
+```
+Live check with your real daemon (this one sends your IP to both sites, which is the feature working as designed; the notice in the card says so):
+```
+cd ~/MaskWright
+./build/maskwright
+```
+Open Settings -> Network, scroll to the IP reputation check card, turn it on, press **Fill with suggested sources**, then the tab's Apply button, then **Check now**. You should get a toast and a "Last check" line with both sources' summaries (for a normal VPN IP, expect clean from both; the detail line names each score). The same answer lands in the event log.
+
+**UI delivered**
+The Network tab card (switch, editable source list with suggested fill, what-will-be-sent notice, last verdict with per-source detail, Check now) plus the Dashboard flagged banner — same surfaces as revision 1, now fed by real sources.
+
+**Not tested / known gaps**
+- The daemon's fetch path was verified by parsing the real pages offline and by the refused-connection tests; I did not run the full GUI against a live daemon with a known IP, so the end-to-end "press Check now, both sites answer" path is yours to click through with the steps above.
+- These are HTML pages, not APIs: if IPFighter or Scamalytics changes its markup, that source silently reads as unknown until the parser is updated. The unit fixtures pin the markup as of today.
+- Thresholds are judgement calls, documented in `docs/REPUTATION.md`: IPFighter below 80 or a non-Clean blacklist badge flags; Scamalytics Medium label or fraud score ≥ 50 flags. A datacenter/VPN IP can therefore be clean, flagged, or split depending on the day and the source.
+- `www.ipfighter.com` redirects to the bare domain and the daemon does not follow redirects, so the suggested address uses `ipfighter.com` directly; revisit if they change that.
+
+**Risks or decisions I made**
+- Any-flagged-wins aggregation: chosen so one strict source is enough to warn, at the cost of occasional false alarms — mitigated by showing each source's own summary next to the verdict.
+- The suggested list is filled only by button press and never fetched while the check is off, so enabling remains the owner's explicit consent to contact those sites. The list stays editable and removable.
+- Your own endpoint (plain `clean`/`flagged` reply) still works as a source line, so revision 1 setups are not stranded.
+- Sources are asked sequentially; a hung one can hold a manual check for up to ~10 s each.
+
+**Proposed next task**
+M11.5: Panic shortcut / global hotkey helper (separate approval). Not started; waiting for your confirmation of M11.4 revision 2.
+
+## Task M11.4 — revision 3: reputation save no longer times out — 2026-12-15 22:44 +0330 — awaiting your confirmation
+
+**What I did**
+Fixed the "Fill with suggested sources, press Apply, get *the daemon did not answer* — third try it saves" behaviour you reported. Cause: the daemon fetched both reputation sites **before** replying to a save, which takes seconds, while every IPC reply has a 2-second client timeout — so the first Apply usually timed out in the UI even though the daemon saved it, and a later try squeezed under the limit. The save now replies immediately and fetches afterwards, and the explicit Check now request uses a longer IPC timeout (45 s) because two live website fetches legitimately take several seconds. I timed it against a throwaway daemon that knew a real IP: saving now answers in 0.04 s, and Check now completes in 6.6 s with a clean verdict (both sources answering), where before it would have been cut off at 2 s.
+
+**Files changed**
+- `src/daemon/main.c` — `set-reputation` replies before fetching; the verdict still lands in the next settings/status read.
+- `include/mw/ipc.h`, `src/daemon/ipc_linux.c` — new `mw_ipc_client_connect_timeout` (per-connection timeout; the default connect is unchanged).
+- `src/ui/daemon_client.c` — the reputation run uses a 45 s timeout; all other calls keep the default.
+- `tests/test_ipc.c` — the timeout-variant connect carries a normal exchange.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror`.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — **51/51 pass** (50 run, `integration_killswitch` skipped as designed).
+- Live timing run (throwaway mock daemon with a real IP-check endpoint, since removed): `set-reputation` answered in 0.04 s; `reputation-run` answered after 6.55 s with `clean`; the following settings read showed both sources and the aggregated detail. Before the fix the run crossed the old 2 s limit.
+
+**How YOU can verify it**
+Rebuild, then restart **both** the daemon and the UI (they must be the same build), with the daemon command from revision 2's steps. Then:
+```
+cd ~/MaskWright
+cmake --build build -j
+ctest --test-dir build -R 'ipc|reputation|daemon_controls|settings_ui' --output-on-failure
+```
+Open Settings -> Network, scroll to the reputation card, turn it on if needed, press **Fill with suggested sources**, then the tab's Apply button: it should save on the first click with the success toast. **Check now** may sit for a few seconds while both sites answer; it ends with a toast and the last-check line showing both scores.
+
+**UI delivered**
+No visual change; the card, notice, and buttons are revision 2's. This revision only fixes the save/run timing underneath.
+
+**Not tested / known gaps**
+- The geo source save (`set-geo`) has the same older pattern — it fetches before replying — but with a single source it normally finishes inside 2 s. Left untouched here to keep this revision scoped; worth the same treatment in a later task if it ever bites.
+- During a long Check now the window does not repaint until the answer arrives (the UI waits on the daemon). It always bounded by the sites' own 10 s timeouts.
+- Revision 2's gaps still stand (page-markup fragility, threshold judgement calls, GUI click-through is yours above).
+
+**Risks or decisions I made**
+- Only the reputation run gets the long timeout; every other IPC call keeps the 2 s guard, so a wedged daemon still shows as unreachable quickly elsewhere.
+- Saving replies before the fetch means the verdict shown right after Apply can lag a few seconds behind (the fetch finishes in the background and the next read shows it). The alternative — waiting — is what timed out.
+
+**Proposed next task**
+M11.5: Panic shortcut / global hotkey helper (separate approval). Not started; waiting for your confirmation of M11.4 revision 3.
+
+## Task M11.4 — revision 4: Check now no longer freezes the window (spinner) — 2026-12-15 22:56 +0330 — awaiting your confirmation
+
+**What I did**
+Made Check now asynchronous, as you asked. Pressing it used to block the whole window until both websites answered (several seconds, mouse frozen). Now the daemon answers "started" immediately and fetches afterwards; the button row shows a spinner with "Checking services…" and the buttons disable while it runs, and the verdict arrives through the regular one-second settings refresh — at which point the spinner is replaced by the usual result toast. The window stays responsive throughout. This also removes the long IPC timeout revision 3 added: with the run answering instantly, nobody needs it, so that API is gone again.
+
+**Files changed**
+- `src/daemon/main.c` — `reputation-run` replies `started` before fetching; the settings reply gains an `at` field (attempt time) so the UI can tell when the in-flight check lands.
+- `src/ui/page_settings.c` — spinner + "Checking services…" beside the buttons while a check runs, buttons disabled, completion toast when the attempt time changes.
+- `src/ui/main.c` — while a check is in flight, the once-per-second refresh reloads the reputation form so the verdict appears without leaving the tab.
+- `src/ui/daemon_client.c`, `src/ui/daemon_client.h`, `src/ui/state.h` — run reports started/refused; state carries `at`, `checking`, and the start marker.
+- `include/mw/ipc.h`, `src/daemon/ipc_linux.c`, `tests/test_ipc.c` — removed revision 3's per-connection timeout API and its test use.
+- `src/ui/strings.c`, `src/ui/ui.h` — "Checking services…" string.
+- `src/ui/demo.c` — the Network demo now shows a check in flight (spinner visible, no toast over the capture).
+- `docs/screenshots/settings-network*.png` — re-rendered (spinner state; identical at the captured sizes because the card is below the fold — verified instead with a taller one-off render).
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror`.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — **51/51 pass** (50 run, `integration_killswitch` skipped as designed).
+- Live timing run against a throwaway daemon with a real IP: `reputation-run` answered in 0.0 s with `started`, and the next settings read carried the finished clean verdict. A taller one-off screenshot render shows the spinner and "Checking services…" beside the disabled buttons.
+
+**How YOU can verify it**
+Rebuild, restart **both** daemon and UI (same build), then:
+```
+cd ~/MaskWright
+cmake --build build -j
+ctest --test-dir build -R 'reputation|daemon_controls|settings_ui|ipc' --output-on-failure
+```
+Open Settings -> Network, scroll to the reputation card, press **Check now**: the spinner and "Checking services…" appear beside the button and the window stays responsive; a few seconds later the toast reports the verdict and the last-check line updates.
+
+**UI delivered**
+The spinner beside Check now, with the buttons disabled while checking — exactly the requested affordance. No other visual changes.
+
+**Not tested / known gaps**
+- Completion detection relies on the daemon's attempt timestamp changing; if a check somehow finished within the same monotonic second it started, the spinner would wait for the next attempt to clear it. In practice two website fetches always take over a second.
+- While the daemon is fetching, its other replies wait (it is single-threaded), so a status refresh in that window can still time out and flash "unreachable" elsewhere for a second or two. That predates this feature (geo lookups behave the same) and is not changed here.
+- Revision 2/3 gaps still stand (markup fragility, thresholds, the geo save's older fetch-before-reply pattern).
+
+**Risks or decisions I made**
+- "Started" replaces the old run reply shape; the CLI never used this command, and the UI is its only client.
+- Removed revision 3's timeout API rather than leaving it unused, so the IPC surface stays at its original size.
+
+**Proposed next task**
+M11.5: Panic shortcut / global hotkey helper (separate approval). Not started; waiting for your confirmation of M11.4 revision 4.
+
+Confirmed by owner: 2026-12-15

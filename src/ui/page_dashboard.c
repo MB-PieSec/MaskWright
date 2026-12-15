@@ -357,6 +357,23 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
             cui_alert(ui, text.history_locked_banner,
                       .tone = CUI_TONE_WARNING);
 
+        /* F19: a flagged reputation is shown where the user already looks,
+         * with the service's own words when it gave any. */
+        {
+            const char *rep = mw_json_str(status, "reputation");
+
+            if (dashboard->connected && rep &&
+                strcmp(rep, "flagged") == 0) {
+                const char *detail = mw_json_str(status,
+                                                 "reputation_detail");
+
+                cui_alert(ui, text.reputation_flagged,
+                          .description = has(detail) ? detail
+                                                     : text.reputation_flagged_hint,
+                          .tone = CUI_TONE_WARNING);
+            }
+        }
+
         if (dashboard->connected) {
             (void)mw_json_uint(status, "tunnel", &tunnel);
             (void)mw_json_uint(status, "since", &since);

@@ -12,6 +12,7 @@
 #include <mw/json.h>
 #include <mw/leakcheck.h>
 #include <mw/reconnect.h>
+#include <mw/reputation.h>
 #include <mw/nft_rules.h>
 #include <mw/profile.h>
 #include <mw/rules.h>
@@ -103,6 +104,25 @@ typedef struct geo_settings_state {
     cui_tone notice_tone;
     const char *notice;
 } geo_settings_state;
+
+typedef struct reputation_settings_state {
+    int ok;
+    int loaded;
+    int enabled;
+    /* One service address per line, exactly the daemon's source list. */
+    char sources[MW_REPUTATION_SOURCES_MAX * MW_REPUTATION_URL_MAX];
+    mw_reputation_state result;
+    char detail[MW_REPUTATION_DETAIL_MAX];
+    char ip[MW_IP_TEXT_MAX];
+    int checked; /* a check was attempted at least once */
+    unsigned long long last_age; /* seconds, 0 when never checked */
+    unsigned long long at; /* daemon monotonic time of the last attempt */
+    int checking; /* a Check now is in flight (spinner shown) */
+    unsigned long long check_from_at; /* at value when the check started */
+    int dirty; /* edited since the last load or successful save */
+    cui_tone notice_tone;
+    const char *notice;
+} reputation_settings_state;
 
 typedef struct appearance_settings_state {
     int ok;
@@ -241,6 +261,7 @@ typedef struct dashboard_state {
     reconnect_settings_state reconnect;
     dns_settings_state dns;
     geo_settings_state geo;
+    reputation_settings_state reputation;
     appearance_settings_state appearance;
     tz_state tz;
     profiles_state profiles;

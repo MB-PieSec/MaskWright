@@ -70,6 +70,7 @@ add_library(mw_common STATIC
     src/net/dns.c
     src/net/resolvconf.c
     src/net/reconnect.c
+    src/net/reputation.c
     src/net/resolved.c
     src/net/nm.c
     src/net/ipmon.c
