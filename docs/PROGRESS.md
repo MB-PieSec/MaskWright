@@ -56,7 +56,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M7.2  | PSL domain extraction                                                                                                                           | confirmed |
 | M7.3  | Mismatch detection in the resolver (halt) + UI dialog with descriptive message                                                                  | confirmed |
 | M7.4  | Allow once / remember / block actions, wipe/export/forget                                                                                       | confirmed |
-| M8.1  | TZ backend (Linux timedate1 D-Bus), store/revert original                                                                                       | pending   |
+| M8.1  | TZ backend (Linux timedate1 D-Bus), store/revert original                                                                                       | confirmed |
 | M8.2  | Global toggle + auto-revert + panic revert                                                                                                      | pending   |
 | M8.3  | Profile-driven timezone modes                                                                                                                   | pending   |
 | M8.4  | UI: system-wide timezone toggle, original vs current timezone, instant revert, per-profile mode selector, per-site timezone in the rules screen | pending   |
@@ -118,3 +118,4 @@ These are owner decisions; the agent must not guess them (AGENTS.md §15).
 | D5 | Fuzzing tool (libFuzzer vs AFL) — decided: libFuzzer (Clang) | M1.3 |
 | D6 | Final product name | M13.3 |
 | D7 | systemd-resolved integration — decided: `resolvectl` through `execve` (argv array, no shell), exit status only. No libsystemd dependency (headers absent on the build host, two calls needed) and no hand-written D-Bus client (≈10x the code and the riskiest thing to own). Undo is the documented `resolvectl revert`, and the setting is re-applied on netlink link/route events so DHCP/NetworkManager churn is repaired. | done (M4.2b) |
+| D8 | Timezone backend transport — decided (owner, M8.1): `timedatectl` through `execve` (argv array, no shell), the same exception F5 made room for via D7. No libsystemd (sd-bus headers absent on the build host) and no hand-written D-Bus client. The zone id is validated (shape + must exist under /usr/share/zoneinfo) before any call, and nothing is changed when the original zone cannot be read. | done (M8.1) |

@@ -26,6 +26,7 @@
 #include <mw/rules.h>
 #include <mw/resolvconf.h>
 #include <mw/resolved.h>
+#include <mw/tz.h>
 #include <mw/nm.h>
 #include <mw/version.h>
 #include <arpa/inet.h>
@@ -155,6 +156,9 @@ struct daemon {
      * changes and when the history is locked or reopened. */
     char allow_sites[MW_DNS_ALLOW_MAX][MW_HISTORY_HOST_MAX];
     size_t allow_count;
+    /* Timezone (M8.1): the zone in effect at startup, kept so the toggle
+     * (M8.2) can put it back. Memory only for now. */
+    mw_tz_state tz;
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -1222,6 +1226,34 @@ static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     (void)mw_ipc_conn_send(conn, buf, (size_t)n);
 }
 
+/* Timezone status (M8.1): the zone captured at startup and the zone in effect
+ * now, read fresh. `readable` is 0 when no original could be captured, which
+ * is when the toggle (M8.2) must refuse to change anything. */
+static void reply_tz_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    char current[MW_TZ_ID_MAX] = "";
+    char orig_esc[2 * MW_TZ_ID_MAX];
+    char cur_esc[2 * MW_TZ_ID_MAX];
+    char buf[512];
+    int n;
+
+    if (d->tz.backend && d->tz.backend->get)
+        (void)d->tz.backend->get(current, sizeof current);
+    json_escape(orig_esc, sizeof orig_esc, d->tz.original,
+                strlen(d->tz.original));
+    json_escape(cur_esc, sizeof cur_esc, current, strlen(current));
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"readable\":%d,\"changed\":%d,"
+                 "\"original\":\"%s\",\"current\":\"%s\"}",
+                 (unsigned long long)id, d->tz.original[0] != '\0',
+                 mw_tz_changed(&d->tz), orig_esc, cur_esc);
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "timezone reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
 /* The newest site mismatch (M7.3), empty site when there is none: the UI
  * shows it once per sequence number. City and country are the only free-text
  * fields, and the geo parser already dropped quotes and control bytes; they
@@ -1586,6 +1618,10 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "history-status") == 0) {
         reply_history(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "tz-status") == 0) {
+        reply_tz_status(d, conn, id);
         return 0;
     }
     if (strcmp(cmd, "site-mismatches") == 0) {
@@ -2936,6 +2972,16 @@ int main(int argc, char **argv)
                  d.history.exists ? "locked, site checks off"
                                   : "no file yet; create one from the UI");
     }
+    /* Timezone (M8.1): remember the zone in effect now so a later change can
+     * be undone. Failing to read it is not fatal; the toggle (M8.2) refuses
+     * to change anything without an original to restore. */
+    mw_tz_state_init(&d.tz, &mw_tz_backend_linux);
+    if (mw_tz_capture(&d.tz) == MW_OK)
+        log_line(&d, MW_LOG_INFO, "timezone: original zone is %s",
+                 d.tz.original);
+    else
+        log_line(&d, MW_LOG_WARN,
+                 "timezone: cannot read the current zone; changing it is off");
     apply_rules(&d); /* rules and history loaded: push the resolver policy */
     sigemptyset(&stop_set);
     sigaddset(&stop_set, SIGINT);

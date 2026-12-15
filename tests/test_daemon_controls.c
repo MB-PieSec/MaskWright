@@ -506,6 +506,22 @@ int main(void)
                            "{\"id\":21,\"cmd\":\"site-action\","
                            "\"site\":\"unknown.example\",\"mode\":1}",
                            21, &reply) == -1);
+
+        /* Timezone (M8.1): the startup capture is readable on a normal host,
+         * nothing has been changed, and original matches the live zone. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":22,\"cmd\":\"tz-status\"}",
+                           22, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "readable", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "changed", &value) && value == 0);
+        {
+            const char *original = mw_json_str(&reply, "original");
+            const char *current = mw_json_str(&reply, "current");
+
+            MW_CHECK(original && original[0] != '\0');
+            MW_CHECK(original && current &&
+                     strcmp(original, current) == 0);
+        }
     }
 
     {

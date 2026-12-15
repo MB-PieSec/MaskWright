@@ -74,12 +74,14 @@ add_library(mw_common STATIC
     src/net/ipmon.c
     src/net/geo.c
     src/net/geodb.c
+    src/net/tz_linux.c
     src/core/killswitch.c
     src/core/ksctl.c
     src/core/profile.c
     src/core/rules.c
     src/core/psl.c
     src/core/history.c
+    src/core/tz.c
     src/fw/fw.c
     src/fw/fw_mock.c
     src/fw/fw_nft.c

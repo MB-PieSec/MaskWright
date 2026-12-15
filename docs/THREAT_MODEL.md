@@ -97,6 +97,14 @@ public IP. It does not change the IP; it aligns everything around it.
   blocked name stays in the plaintext rules file, so the block list is readable
   by anyone who can read that file.
 
+- Timezone changes (M8.1) go through `timedatectl` with an argument vector,
+  never a shell, and only to zone ids that are well-formed and exist under
+  `/usr/share/zoneinfo`. The daemon captures the original zone at startup and
+  refuses to change anything it cannot read, so a change is always undoable;
+  the clock itself and NTP are never touched. What this does not cover: the
+  IPC side of the toggle arrives in M8.2, and while the history is locked or
+  the toggle is off no zone is changed at all.
+
 ## Update policy
 
 Update this file whenever the architecture changes.
