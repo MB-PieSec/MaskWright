@@ -86,4 +86,6 @@ void draw_content(cui_ctx *ui, const page *pages, int count,
             pages[current].draw(ui, socket_path, d);
         }
     }
+    /* Last, so it is on top of whichever page is open. */
+    draw_mismatch_dialog(ui, d);
 }

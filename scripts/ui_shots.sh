@@ -107,6 +107,7 @@ states=(
     history-loading
     history-unlocked
     history-unreachable
+    history-mismatch
 )
 
 sizes=("1280x800" "900x600")

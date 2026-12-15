@@ -28,6 +28,7 @@
 #include <mw/resolved.h>
 #include <mw/nm.h>
 #include <mw/version.h>
+#include <arpa/inet.h>
 #include <errno.h>
 #include <limits.h>
 #include <poll.h>
@@ -138,6 +139,17 @@ struct daemon {
     /* Encrypted site memory (M7.1). Always starts locked; the passphrase never
      * reaches the disk, only the key it derives, and only while unlocked. */
     mw_history history;
+    int store_warned; /* one warning per unlock when visits cannot be saved */
+    /* Newest site mismatch (M7.3): the last site refused because it was seen
+     * with another IP, kept so the UI can explain it. The sequence number
+     * rises per newly blocked site, so a browser retrying the same name does
+     * not reopen the dialog. */
+    unsigned long long mismatch_seq;
+    char mismatch_site[MW_HISTORY_HOST_MAX];
+    char mismatch_seen_ip[MW_HISTORY_IP_MAX];
+    char mismatch_seen_where[96];
+    char mismatch_now_ip[MW_HISTORY_IP_MAX];
+    char mismatch_now_where[96];
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -881,6 +893,125 @@ static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
 /* Reply text is the config file format with newlines escaped: profile fields
  * are validated to contain no '|', '"' or '\', so nothing else needs escaping
  * and 16 lines stay under the size clients can parse. */
+/* "City, CC" for the mismatch dialog, or "" when the geo source had nothing. */
+static void where_text(const mw_geo *geo, char *out, size_t cap)
+{
+    out[0] = '\0';
+    if (!geo || !mw_geo_has_data(geo))
+        return;
+    if (geo->city[0] && geo->country[0])
+        (void)snprintf(out, cap, "%s, %s", geo->city, geo->country);
+    else if (geo->city[0])
+        (void)snprintf(out, cap, "%s", geo->city);
+    else
+        (void)snprintf(out, cap, "%s", geo->country);
+}
+
+/* Host part of a URL or HOST:PORT spec, lower-cased, without port or
+ * brackets. Returns 1 only for a hostname: a numeric host is never resolved,
+ * so it needs no exemption. */
+static int url_host(const char *text, char *out, size_t cap)
+{
+    const char *start;
+    size_t len, i;
+    struct in_addr v4;
+
+    if (!text)
+        return 0;
+    start = strstr(text, "://");
+    start = start ? start + 3 : text;
+    len = strcspn(start, "/:?#");
+    if (len == 0 || len >= cap || memchr(start, '@', len) != NULL)
+        return 0;
+    memcpy(out, start, len);
+    out[len] = '\0';
+    for (i = 0; i < len; i++)
+        if (out[i] >= 'A' && out[i] <= 'Z')
+            out[i] = (char)(out[i] - 'A' + 'a');
+    if (out[0] == '[' || inet_pton(AF_INET, out, &v4) == 1)
+        return 0;
+    return 1;
+}
+
+/* The daemon resolves its own endpoints through its own resolver under DNS
+ * takeover, so the site check must never store nor block them: otherwise the
+ * IP check (and with it the kill switch) would deadlock the moment the
+ * identity changed. */
+static void sync_dns_exempt(struct daemon *d)
+{
+    const char *hosts[MW_DNS_EXEMPT_MAX];
+    char buf[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
+    size_t count = 0, i;
+
+    for (i = 0; i < d->endpoint_count && count < MW_DNS_EXEMPT_MAX; i++) {
+        if (url_host(d->endpoints[i], buf[count], MW_DNS_HOST_MAX)) {
+            hosts[count] = buf[count];
+            count++;
+        }
+    }
+    if (d->geo_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
+        url_host(d->geo_url_text, buf[count], MW_DNS_HOST_MAX)) {
+        hosts[count] = buf[count];
+        count++;
+    }
+    if (d->dns_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
+        url_host(d->dns_doh_text, buf[count], MW_DNS_HOST_MAX)) {
+        hosts[count] = buf[count];
+        count++;
+    }
+    if (d->dns_mode == 2 && count < MW_DNS_EXEMPT_MAX &&
+        url_host(d->dns_dot_text, buf[count], MW_DNS_HOST_MAX)) {
+        hosts[count] = buf[count];
+        count++;
+    }
+    if (mw_dns_set_exempt(d->dns, hosts, count) != MW_OK)
+        log_line(d, MW_LOG_WARN, "site check: cannot set exempt hosts");
+}
+
+/* Site memory (M7.3). A new site is recorded with the current IP; a site
+ * remembered with another IP was already refused by the resolver, and this
+ * reports it for the UI and the log. */
+static void on_site(void *user, const char *site, const char *seen_ip,
+                    const char *now_ip)
+{
+    struct daemon *d = user;
+
+    if (!seen_ip) {
+        if (mw_history_put(&d->history, site, now_ip) != MW_OK ||
+            mw_history_save(&d->history) != MW_OK) {
+            /* Full (MW_HISTORY_MAX) or unwritable: say it once, without the
+             * hostname, rather than one log line per query. */
+            if (!d->store_warned) {
+                d->store_warned = 1;
+                log_line(d, MW_LOG_WARN,
+                         "site check: cannot remember new sites "
+                         "(history full or unwritable)");
+            }
+        }
+        return;
+    }
+    if (strcmp(site, d->mismatch_site) == 0)
+        return; /* already reported; the browser may retry the same name */
+    d->mismatch_seq++;
+    (void)snprintf(d->mismatch_site, sizeof d->mismatch_site, "%s", site);
+    (void)snprintf(d->mismatch_seen_ip, sizeof d->mismatch_seen_ip, "%s",
+                   seen_ip);
+    (void)snprintf(d->mismatch_now_ip, sizeof d->mismatch_now_ip, "%s",
+                   now_ip);
+    d->mismatch_seen_where[0] = '\0';
+    if (d->geo_mode == 2 && d->geodb) {
+        mw_geo seen;
+
+        if (mw_geodb_lookup(d->geodb, seen_ip, &seen) == MW_OK)
+            where_text(&seen, d->mismatch_seen_where,
+                       sizeof d->mismatch_seen_where);
+    }
+    where_text(d->geo_valid ? &d->geo : NULL, d->mismatch_now_where,
+               sizeof d->mismatch_now_where);
+    log_line(d, MW_LOG_WARN, "site check: %s blocked (remembered %s, now %s)",
+             site, seen_ip, now_ip);
+}
+
 /* Pushes the current rule set to both enforcement planes (M6.4): the cgroup
  * block/direct statements into the kill-switch controller (firewall), and
  * the site/domain policy plus current identity into the DNS forwarder.
@@ -917,6 +1048,9 @@ static void apply_rules(struct daemon *d)
         if (mw_dns_set_rules(d->dns, rules, &d->profiles, ip, country) !=
             MW_OK)
             log_line(d, MW_LOG_WARN, "rules: cannot apply resolver rules");
+        /* Site memory (M7.3) runs on the same identity as the rules. */
+        (void)mw_dns_set_history(d->dns, &d->history, on_site, d);
+        sync_dns_exempt(d);
     }
 }
 
@@ -1067,6 +1201,37 @@ static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     (void)mw_ipc_conn_send(conn, buf, (size_t)n);
 }
 
+/* The newest site mismatch (M7.3), empty site when there is none: the UI
+ * shows it once per sequence number. City and country are the only free-text
+ * fields, and the geo parser already dropped quotes and control bytes; they
+ * are escaped anyway. */
+static void reply_mismatch(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    char site[2 * MW_HISTORY_HOST_MAX];
+    char seen_where[2 * sizeof d->mismatch_seen_where];
+    char now_where[2 * sizeof d->mismatch_now_where];
+    char buf[1024];
+    int n;
+
+    json_escape(site, sizeof site, d->mismatch_site, strlen(d->mismatch_site));
+    json_escape(seen_where, sizeof seen_where, d->mismatch_seen_where,
+                strlen(d->mismatch_seen_where));
+    json_escape(now_where, sizeof now_where, d->mismatch_now_where,
+                strlen(d->mismatch_now_where));
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"seq\":%llu,\"site\":\"%s\","
+                 "\"seen_ip\":\"%s\",\"seen_where\":\"%s\",\"now_ip\":\"%s\","
+                 "\"now_where\":\"%s\"}",
+                 (unsigned long long)id, d->mismatch_seq, site,
+                 d->mismatch_seen_ip, seen_where, d->mismatch_now_ip,
+                 now_where);
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "mismatch reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
 static int hex_nibble(char c)
 {
     if (c >= '0' && c <= '9')
@@ -1132,6 +1297,7 @@ static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     apply_rules(d); /* the resolver plane returns with the unlock */
+    d->store_warned = 0;
     log_line(d, MW_LOG_INFO, "site history %s over ipc: %zu site(s)",
              create ? "created" : "unlocked", mw_history_count(&d->history));
     reply_ok(conn, id);
@@ -1141,6 +1307,9 @@ static void handle_history_lock(struct daemon *d, mw_ipc_conn *conn,
                                 uint64_t id)
 {
     (void)mw_history_lock(&d->history);
+    /* Site checks are off now, so a pending mismatch no longer blocks
+     * anything: do not let the UI show it as if it still did. */
+    d->mismatch_site[0] = '\0';
     apply_rules(d);
     log_line(d, MW_LOG_INFO, "site history locked; site checks off");
     reply_ok(conn, id);
@@ -1239,6 +1408,10 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "history-status") == 0) {
         reply_history(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "site-mismatches") == 0) {
+        reply_mismatch(d, conn, id);
         return 0;
     }
     if (strcmp(cmd, "unlock-history") == 0) {

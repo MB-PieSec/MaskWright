@@ -8,6 +8,7 @@
 #include <mw/http.h>
 #include <mw/dnsquery.h>
 #include <mw/geo.h>
+#include <mw/psl.h>
 #include <arpa/inet.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
@@ -41,6 +42,13 @@ struct mw_dns {
     mw_profile_set profiles;
     char current_ip[MW_IP_TEXT_MAX];
     char country[MW_GEO_COUNTRY_MAX];
+    /* Site memory (M7.3): the daemon's live store, read here, written by the
+     * callback. NULL or locked = no site checks. */
+    const mw_history *history;
+    mw_dns_site_cb site_cb;
+    void *site_user;
+    char exempt[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
+    size_t exempt_count;
 };
 
 /* "1.2.3.4:53" or "[2001:db8::1]:53". Port 0 is only valid for listening. */
@@ -538,27 +546,28 @@ static mw_err ask_upstream(const mw_dns *dns, const unsigned char *q,
 }
 
 /* Reads the first question's name into out, lower-cased, dot-joined, no
- * trailing dot. Compression pointers in a query are rejected: resolvers never
- * send them, and following one would let a client point the policy check at a
- * different name than the one being answered. Empty on any doubt. */
-static void query_name(const unsigned char *q, size_t len, char *out,
-                       size_t cap)
+ * trailing dot, and returns 1. Returns 0 (out empty) on any doubt: compression
+ * pointers are rejected because following one would let a client point the
+ * policy check at a different name than the one being answered, and a name
+ * that does not fit is refused rather than truncated to something else. */
+static int query_name(const unsigned char *q, size_t len, char *out,
+                      size_t cap)
 {
     size_t off = 12;
     size_t used = 0;
 
-    out[0] = '\0';
     if (cap < 2)
-        return;
+        return 0;
+    out[0] = '\0';
     while (off < len) {
         unsigned lab = q[off++];
 
         if (lab == 0)
-            return;
+            return used > 0;
         if ((lab & 0xc0) != 0 || off + lab > len)
-            return;
+            return 0;
         if (used + lab + (used ? 1 : 0) >= cap)
-            return;
+            return 0;
         if (used)
             out[used++] = '.';
         while (lab--) {
@@ -570,6 +579,8 @@ static void query_name(const unsigned char *q, size_t len, char *out,
         }
         out[used] = '\0';
     }
+    out[0] = '\0';
+    return 0;
 }
 
 /* Builds a REFUSED answer to q: same id and question, QR + RCODE 5, no
@@ -590,14 +601,48 @@ static size_t refused_reply(const unsigned char *q, size_t qlen,
     return qlen;
 }
 
+/* True when name is infrastructure a site check must leave alone: reverse and
+ * DNS-SD lookups, and the daemon's own endpoint hosts (see
+ * mw_dns_set_exempt). */
+static int site_exempt(const mw_dns *dns, const char *name)
+{
+    size_t n = strlen(name);
+    size_t i;
+
+    if ((n > 5 && strcmp(name + n - 5, ".arpa") == 0) ||
+        (n > 6 && strcmp(name + n - 6, ".local") == 0))
+        return 1;
+    for (i = 0; i < dns->exempt_count; i++)
+        if (strcmp(name, dns->exempt[i]) == 0)
+            return 1;
+    return 0;
+}
+
+/* Answers q with REFUSED and no upstream traffic: the halt for a name policy
+ * or the site check will not let out. */
+static mw_err refuse_query(mw_dns *dns, const unsigned char *q, size_t qlen,
+                           const struct sockaddr_storage *client,
+                           socklen_t client_len, unsigned char *reply,
+                           size_t cap)
+{
+    size_t rl = refused_reply(q, qlen, reply, cap);
+
+    if (rl > 0)
+        (void)sendto(dns->fd, reply, rl, MSG_NOSIGNAL,
+                     (const struct sockaddr *)client, client_len);
+    return MW_OK;
+}
+
 mw_err mw_dns_handle(mw_dns *dns)
 {
     struct sockaddr_storage client;
     socklen_t client_len = sizeof client;
     unsigned char q[MW_DNS_MSG_MAX];
     unsigned char reply[MW_DNS_MSG_MAX];
+    char site[MW_DNS_HOST_MAX]; /* new site to record after the answer */
     size_t rlen = 0;
     ssize_t n;
+    int policy, check;
     mw_err rc;
 
     if (!dns)
@@ -609,23 +654,43 @@ mw_err mw_dns_handle(mw_dns *dns)
     if ((size_t)n > sizeof q || !is_query(q, (size_t)n))
         return MW_OK; /* dropped: not something we forward */
 
-    /* Resolver policy (M6.4): a name the rules refuse never reaches the
-     * upstream. When policy is installed, a name we cannot parse is also
-     * refused, so padding or compression cannot dodge the check. */
-    if (dns->rules.count > 0 || dns->profiles.count > 0) {
-        char name[MW_RULE_PATTERN_MAX];
-        size_t rl;
+    /* Resolver policy (M6.4) and site memory (M7.3) both need the name. With
+     * either on, a name we cannot parse is refused: padding or compression
+     * must not dodge the check. */
+    site[0] = '\0';
+    policy = dns->rules.count > 0 || dns->profiles.count > 0;
+    check = dns->site_cb && dns->history && mw_history_unlocked(dns->history) &&
+            dns->current_ip[0] != '\0';
+    if (policy || check) {
+        char name[MW_DNS_HOST_MAX];
 
-        query_name(q, (size_t)n, name, sizeof name);
-        if (name[0] == '\0' ||
-            mw_rules_dns_decide(&dns->rules, &dns->profiles, name,
-                                dns->current_ip, dns->country) ==
-                MW_RULES_DNS_REFUSE) {
-            rl = refused_reply(q, (size_t)n, reply, sizeof reply);
-            if (rl > 0)
-                (void)sendto(dns->fd, reply, rl, MSG_NOSIGNAL,
-                             (struct sockaddr *)&client, client_len);
-            return MW_OK;
+        if (!query_name(q, (size_t)n, name, sizeof name))
+            return refuse_query(dns, q, (size_t)n, &client, client_len, reply,
+                                sizeof reply);
+        if (policy && mw_rules_dns_decide(&dns->rules, &dns->profiles, name,
+                                          dns->current_ip,
+                                          dns->country) ==
+                          MW_RULES_DNS_REFUSE)
+            return refuse_query(dns, q, (size_t)n, &client, client_len, reply,
+                                sizeof reply);
+        if (check && !site_exempt(dns, name)) {
+            const mw_history_site *seen;
+
+            /* No usable site key (a public suffix, junk, or longer than a
+             * history record): forward as if the check were off. */
+            if (mw_psl_registrable(name, site, sizeof site) != MW_PSL_OK ||
+                strlen(site) >= MW_HISTORY_HOST_MAX) {
+                site[0] = '\0';
+            } else if ((seen = mw_history_find(dns->history, site)) != NULL) {
+                if (seen->ip[0] &&
+                    strcmp(seen->ip, dns->current_ip) != 0) {
+                    dns->site_cb(dns->site_user, site, seen->ip,
+                                 dns->current_ip);
+                    return refuse_query(dns, q, (size_t)n, &client,
+                                        client_len, reply, sizeof reply);
+                }
+                site[0] = '\0'; /* known and matching: nothing to record */
+            }
         }
     }
 
@@ -635,6 +700,10 @@ mw_err mw_dns_handle(mw_dns *dns)
     /* Best effort: a client that vanished is not an error worth reporting. */
     (void)sendto(dns->fd, reply, rlen, MSG_NOSIGNAL,
                  (struct sockaddr *)&client, client_len);
+    /* Remembered only once the query was answered: a failed lookup is not a
+     * visit. */
+    if (site[0])
+        dns->site_cb(dns->site_user, site, NULL, dns->current_ip);
     return MW_OK;
 }
 
@@ -656,6 +725,38 @@ mw_err mw_dns_set_rules(mw_dns *dns, const mw_rule_set *rules,
                    ip ? ip : "");
     (void)snprintf(dns->country, sizeof dns->country, "%s",
                    country ? country : "");
+    return MW_OK;
+}
+
+mw_err mw_dns_set_history(mw_dns *dns, const mw_history *history,
+                          mw_dns_site_cb cb, void *user)
+{
+    if (!dns)
+        return MW_ERR_INVALID;
+    dns->history = history && cb ? history : NULL;
+    dns->site_cb = history && cb ? cb : NULL;
+    dns->site_user = history && cb ? user : NULL;
+    return MW_OK;
+}
+
+mw_err mw_dns_set_exempt(mw_dns *dns, const char *const *hosts, size_t count)
+{
+    size_t i;
+
+    if (!dns || count > MW_DNS_EXEMPT_MAX || (count && !hosts))
+        return MW_ERR_INVALID;
+    for (i = 0; i < count; i++) {
+        if (!hosts[i] || hosts[i][0] == '\0' ||
+            strlen(hosts[i]) >= MW_DNS_HOST_MAX)
+            return MW_ERR_INVALID;
+    }
+    dns->exempt_count = 0;
+    for (i = 0; i < count; i++) {
+        size_t len = strlen(hosts[i]);
+
+        memcpy(dns->exempt[dns->exempt_count], hosts[i], len + 1);
+        dns->exempt_count++;
+    }
     return MW_OK;
 }
 

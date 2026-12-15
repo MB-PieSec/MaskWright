@@ -6,6 +6,7 @@
 
 #include "mw_test.h"
 #include <mw/dns.h>
+#include <mw/history.h>
 #include <mw/rules.h>
 #include <arpa/inet.h>
 #include <errno.h>
@@ -16,6 +17,34 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#ifndef MW_TEST_TMP_DIR
+#error MW_TEST_TMP_DIR must name a writable test directory
+#endif
+
+/* What the site hook reported, so the test can tell a visit from a block. */
+typedef struct site_log {
+    int visits;
+    int mismatches;
+    char site[128];
+    char seen_ip[64];
+    char now_ip[64];
+} site_log;
+
+static void note_site(void *user, const char *site, const char *seen_ip,
+                      const char *now_ip)
+{
+    site_log *log = user;
+
+    if (seen_ip) {
+        log->mismatches++;
+        (void)snprintf(log->seen_ip, sizeof log->seen_ip, "%s", seen_ip);
+    } else {
+        log->visits++;
+    }
+    (void)snprintf(log->site, sizeof log->site, "%s", site);
+    (void)snprintf(log->now_ip, sizeof log->now_ip, "%s", now_ip);
+}
 
 static int open_udp(unsigned *port)
 {
@@ -38,8 +67,8 @@ static int open_udp(unsigned *port)
     return fd;
 }
 
-/* A minimal valid query: one A question for a.test. */
-static size_t make_query(unsigned char *b, unsigned id)
+/* A minimal valid query: one A question for name. */
+static size_t make_named_query(unsigned char *b, unsigned id, const char *name)
 {
     size_t n = 12;
 
@@ -48,17 +77,28 @@ static size_t make_query(unsigned char *b, unsigned id)
     b[1] = (unsigned char)(id & 0xff);
     b[2] = 0x01; /* recursion desired, a query */
     b[5] = 1;    /* one question */
-    b[n++] = 1;
-    b[n++] = 'a';
-    b[n++] = 4;
-    memcpy(b + n, "test", 4);
-    n += 4;
+    for (;;) {
+        const char *dot = strchr(name, '.');
+        size_t len = dot ? (size_t)(dot - name) : strlen(name);
+
+        b[n++] = (unsigned char)len;
+        memcpy(b + n, name, len);
+        n += len;
+        if (!dot)
+            break;
+        name = dot + 1;
+    }
     b[n++] = 0;
     b[n++] = 0;
     b[n++] = 1; /* A */
     b[n++] = 0;
     b[n++] = 1; /* IN */
     return n;
+}
+
+static size_t make_query(unsigned char *b, unsigned id)
+{
+    return make_named_query(b, id, "a.test");
 }
 
 /* Forked fake upstream: read one datagram on fd, answer with the same message
@@ -311,6 +351,105 @@ int main(void)
         MW_CHECK(wait_ok(pid));
         n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
         MW_CHECK(n == (ssize_t)slen);
+    }
+
+    /* Site memory (M7.3): a site seen with another IP is refused before it
+     * reaches the upstream, a new one is forwarded and then reported, and the
+     * exempt list and a locked store both let queries through. */
+    {
+        mw_history history;
+        site_log log;
+        char path[256];
+        const char *exempt[1];
+        struct pollfd p;
+
+        memset(&log, 0, sizeof log);
+        (void)snprintf(path, sizeof path, "%s/test_dns_history.bin",
+                       MW_TEST_TMP_DIR);
+        (void)unlink(path);
+        MW_CHECK(mw_history_open(&history, path) == MW_OK);
+        MW_CHECK(mw_history_create(&history, "test passphrase") == MW_OK);
+        MW_CHECK(mw_history_put(&history, "seen.test", "198.51.100.7") ==
+                 MW_OK);
+        MW_CHECK(mw_dns_set_rules(dns, NULL, NULL, "203.0.113.9", "") ==
+                 MW_OK);
+        MW_CHECK(mw_dns_set_history(dns, &history, note_site, &log) ==
+                 MW_OK);
+
+        /* Remembered with another IP: REFUSED, no upstream traffic. */
+        qlen = make_named_query(q, 0x2222, "seen.test");
+        MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                        sizeof to) == (ssize_t)qlen);
+        MW_CHECK(mw_dns_handle(dns) == MW_OK);
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n == (ssize_t)qlen);
+        if (n >= 12) {
+            MW_CHECK((reply[0] == 0x22 && reply[1] == 0x22));
+            MW_CHECK((reply[3] & 0x0f) == 5); /* REFUSED */
+        }
+        MW_CHECK(log.mismatches == 1 && log.visits == 0);
+        MW_CHECK(strcmp(log.site, "seen.test") == 0);
+        MW_CHECK(strcmp(log.seen_ip, "198.51.100.7") == 0);
+        MW_CHECK(strcmp(log.now_ip, "203.0.113.9") == 0);
+        p.fd = up;
+        p.events = POLLIN;
+        p.revents = 0;
+        MW_CHECK(poll(&p, 1, 100) == 0);
+
+        /* A subdomain keys on the same registrable domain. */
+        qlen = make_named_query(q, 0x3333, "www.seen.test");
+        MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                        sizeof to) == (ssize_t)qlen);
+        MW_CHECK(mw_dns_handle(dns) == MW_OK);
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 5);
+        MW_CHECK(log.mismatches == 2);
+
+        /* A new site answers normally and is reported once, after the reply. */
+        qlen = make_named_query(q, 0x4444, "new.test");
+        MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                        sizeof to) == (ssize_t)qlen);
+        pid = fake_upstream(up, 0);
+        MW_CHECK(mw_dns_handle(dns) == MW_OK);
+        MW_CHECK(wait_ok(pid));
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n == (ssize_t)qlen);
+        MW_CHECK(log.visits == 1 && log.mismatches == 2);
+        MW_CHECK(strcmp(log.site, "new.test") == 0);
+        MW_CHECK(strcmp(log.now_ip, "203.0.113.9") == 0);
+
+        /* The daemon's own hosts are exempt: forwarded despite the mismatch. */
+        exempt[0] = "seen.test";
+        MW_CHECK(mw_dns_set_exempt(dns, exempt, 1) == MW_OK);
+        qlen = make_named_query(q, 0x5555, "seen.test");
+        MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                        sizeof to) == (ssize_t)qlen);
+        pid = fake_upstream(up, 0);
+        MW_CHECK(mw_dns_handle(dns) == MW_OK);
+        MW_CHECK(wait_ok(pid));
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 0);
+        MW_CHECK(log.mismatches == 2 && log.visits == 1);
+        MW_CHECK(mw_dns_set_exempt(dns, NULL, 0) == MW_OK);
+
+        /* A locked store means no site checks at all. */
+        MW_CHECK(mw_history_lock(&history) == MW_OK);
+        qlen = make_named_query(q, 0x6666, "seen.test");
+        MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                        sizeof to) == (ssize_t)qlen);
+        pid = fake_upstream(up, 0);
+        MW_CHECK(mw_dns_handle(dns) == MW_OK);
+        MW_CHECK(wait_ok(pid));
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 0);
+        MW_CHECK(log.mismatches == 2 && log.visits == 1);
+
+        /* Setting validation. */
+        exempt[0] = "";
+        MW_CHECK(mw_dns_set_exempt(dns, exempt, 1) == MW_ERR_INVALID);
+        MW_CHECK(mw_dns_set_exempt(NULL, exempt, 1) == MW_ERR_INVALID);
+        MW_CHECK(mw_dns_set_history(dns, &history, NULL, NULL) == MW_OK);
+        (void)unlink(path);
     }
 
     mw_dns_close(dns);

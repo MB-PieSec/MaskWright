@@ -47,8 +47,34 @@ maskwright-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
   The daemon's marked upstream sockets remain the only DNS/DoT path; loopback
   clients reach the local forwarder. This is a v1 rule, not an arbitrary-DoH
   hostname block (M4.5). `maskwrightctl fw dry-run --dns-takeover` prints it.
-- **Nothing is logged per query.** Browsing hostnames must never reach the event
-  log; only the startup line, upstream failures, and the shutdown line appear.
+- **Nothing is logged per query.** Browsing hostnames never reach the event
+  log; only the startup line, upstream failures, the shutdown line, and one
+  line per newly blocked site (see below) appear.
+
+## Site memory and mismatch halting (M7.3)
+
+When the encrypted history is unlocked (M7.1) and the current public IP is
+known, every query that is forwarded is reduced to its registrable domain with
+the bundled Public Suffix List (M7.2) and remembered with the current IP. A
+name that is remembered with a *different* IP is answered **REFUSED** and never
+reaches the upstream: the halt F6 asks for. The daemon keeps the newest blocked
+site (name, remembered identity, current identity) so the UI can explain it,
+logs one line for it, and skips repeats of the same name so a retrying browser
+does not reopen the dialog.
+
+Not every name is a site:
+
+- reverse and DNS-SD names (`.arpa`, `.local`) are left alone;
+- the daemon's own endpoints (IP-check URLs, the geo URL, the DoH URL, the DoT
+  host) are **exempt**. It resolves those through this very listener under DNS
+  takeover, so checking them would block the IP check itself the moment the
+  identity changed, and the kill switch would never learn the new address.
+
+Known limits: only the first question of a packet is checked; a name that is
+itself a public suffix or longer than a history record is forwarded unchecked;
+`maskwright-run`-style per-app intent is not distinguished; and until M7.4
+there is no allow-once/remember/block action, so the only escape is locking the
+history (which switches site checks off).
 
 ## DNS-over-HTTPS upstream (M4.5a)
 
@@ -176,14 +202,18 @@ independent of whether a forwarder is configured, and avoids a bootstrap loop.
 - **M4.2c** does the same for NetworkManager (today it can re-apply its own DNS
   right after us).
 - **M4.3** blocks the resolver ports for everything except this listener and
-  makes the policy (site rules, mismatch halting in M7.3) live here.
+  makes the policy (site rules, site memory) live here. (Done; site memory in
+  M7.3.)
 - **M4.5a/b** provide DoH and DoT upstreams on the same data path.
 
 ## Testing
 
 - Unit: `ctest --test-dir build -R '^dns$'` runs the forwarder against a forked
   fake upstream over loopback (forwarding, wrong ID rejected, responses and
-  garbage dropped).
+  garbage dropped), the rule policy, and the site memory: a site seen with
+  another IP is refused without upstream traffic, a new site is forwarded and
+  then reported, the exempt list lets the daemon's own hosts through, and a
+  locked store turns the check off.
 - Unit: `ctest --test-dir build -R '^resolvconf$'` runs the takeover against
   temporary files: regular file with its mode, symlink, missing file, crash
   recovery, and every refusal (bad nameserver, second takeover, corrupt backup,

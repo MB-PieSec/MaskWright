@@ -196,6 +196,22 @@ int main(void)
                 dashboard.history.ok =
                     read_history(socket_path, &dashboard.history);
                 dashboard.history.checked = 1;
+                /* Site mismatch (M7.3): one dialog per newly blocked site. A
+                 * sequence number lower than the last one means the daemon
+                 * restarted and counted from zero again. */
+                if (dashboard.history.ok && !dashboard.history.locked &&
+                    read_mismatch(socket_path,
+                                  &dashboard.history.mismatch)) {
+                    if (dashboard.history.mismatch.seq <
+                        dashboard.history.mismatch_seen)
+                        dashboard.history.mismatch_seen = 0;
+                    if (dashboard.history.mismatch.seq >
+                        dashboard.history.mismatch_seen) {
+                        dashboard.history.mismatch_seen =
+                            dashboard.history.mismatch.seq;
+                        dashboard.history.mismatch_dialog = true;
+                    }
+                }
             }
             dashboard.refresh_now = 0;
             refresh_at = now + 1.0;

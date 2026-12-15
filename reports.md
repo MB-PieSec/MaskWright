@@ -4677,3 +4677,57 @@ None, and none is possible yet: this task adds no user-facing behavior on its ow
 M7.3: Mismatch detection in the resolver (halt) + UI dialog with descriptive message. (Not started; waiting for your confirmation of M7.2.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M7.3: Mismatch detection in the resolver (halt) + UI dialog — 2026-12-15 14:10 +0330 — awaiting your confirmation
+
+**What I did**
+The daemon's DNS forwarder now remembers site visits and stops a visit that would show one site two different IPs. While the encrypted history is unlocked and the current public IP is known, every forwarded query is reduced to its registrable domain (Public Suffix List, M7.2) and checked: a name the store has never seen is answered normally and then recorded with the current IP; a name remembered with a different IP is answered REFUSED before any upstream traffic, so the connection is halted. The daemon keeps the newest blocked site (name, remembered IP, current IP, and the city/country of each when the offline geo database has them), logs one line for it, and ignores repeats of the same name. The UI polls this once a second and opens a dialog over whichever tab is open: the site, how it was last used and where, your current IP and where, why it matters (session linking, fraud checks), and a hint that locking the site history switches the checks off until it is unlocked. Locking clears a pending mismatch. The daemon's own endpoint hosts (IP-check URLs, geo URL, DoH URL, DoT host) are exempt, as are `.arpa`/`.local`; otherwise an IP change would block the daemon's own checks and the kill switch would never learn the new address.
+
+**Files changed**
+- `src/net/dns.c` — site check/record in the forwarder, exempt list, fail-closed name parsing, the two setters.
+- `include/mw/dns.h` — site hook and exemption API.
+- `src/daemon/main.c` — mismatch state and callback (record new sites, report blocks), own-endpoint host extraction, `site-mismatches` IPC, clear on lock, one-time store-full warning.
+- `src/ui/daemon_client.c` / `.h` — `read_mismatch`.
+- `src/ui/state.h`, `src/ui/main.c` — mismatch state, 1s poll, reset when the daemon restarts its counter.
+- `src/ui/page_history.c`, `src/ui/shell.c` — the dialog, drawn above every page.
+- `src/ui/ui.h`, `src/ui/strings.c` — dialog text.
+- `src/ui/demo.c`, `scripts/ui_shots.sh`, `docs/screenshots/README.md`, four new images in `docs/screenshots/` — the `history-mismatch` screenshot state.
+- `tests/test_dns.c`, `tests/CMakeLists.txt` — resolver cases (temp dir define).
+- `tests/test_history_ui.c`, `tests/test_daemon_controls.c` — dialog and IPC cases.
+- `docs/DNS.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md`.
+
+**How I verified it**
+- `cmake -S . -B /tmp/opencode/build-mw -DCMAKE_BUILD_TYPE=Debug …` and `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror` with ASan+UBSan.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 38 pass; `integration_killswitch` skipped by design.
+- `test_dns`: a remembered name with another IP gets REFUSED with no packet reaching the fake upstream, and reports both IPs; a subdomain keys on the same registrable domain; a new name is forwarded first and recorded after the answer; an exempt name is forwarded despite the mismatch; a locked store lets everything through; setter validation.
+- `test_history_ui`: the dialog draws and closes on its button; an empty site with the flag set draws nothing (no crash); the existing lock/create/error cases still pass.
+- `test_daemon_controls`: `site-mismatches` answers `seq 0` and an empty site before any block; unlock/create/lock still behave.
+- Rendered `docs/screenshots/history-mismatch{,-light,-min,-min-light}.png` from the demo state and looked at them at both sizes and themes.
+
+**How YOU can verify it**
+1. `sudo apt install libsodium-dev libssl-dev libmaxminddb-dev`, then `rm -f build/CMakeCache.txt; cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all tests pass.
+2. Look at `docs/screenshots/history-mismatch.png` (or re-render with `scripts/ui_shots.sh`).
+3. Live (needs root and DNS takeover, which I could not do here): start the daemon with `--dns-listen 127.0.0.1:53 --dns-upstream <your upstream>:53 --dns-takeover`, unlock the history in the UI, browse a site, change your VPN/exit IP, browse the same site again → the name stops resolving while the dialog names the site and both IPs; Close returns to normal; locking the history lets it resolve again.
+
+**UI delivered**
+The mismatch dialog on top of any tab, with the site, both identities (IP plus city/country when known), why it matters and the lock hint; plus the screenshot state above. The four actions are M7.4; until then the only escape is locking the history, which the dialog says.
+
+**Not tested / known gaps**
+- No live end-to-end run: this environment cannot bind port 53 or drive the real daemon socket without root. The resolver is tested against a fake upstream and the dialog by rendering; the daemon→IPC→UI path is covered only by the IPC test and the demo state.
+- Only the first question of a packet is checked; a name that is itself a public suffix ("co.uk") or longer than a history record is forwarded unchecked; queries with compression pointers or over-long labels are refused while the check is on (fail closed).
+- A block is one REFUSED answer, not a page: the browser shows its own error and may retry; the extension interstitial is M10.4.
+- The same site blocked twice in one daemon run shows the dialog once (by design); another site or a daemon restart brings it back.
+- The remembered IP's city/country comes only from the offline MaxMind DB (`geo_mode == 2`). With the online geo source only the current place is known, so the dialog shows the old IP alone (an old IP is never looked up online — privacy).
+- Every forwarded query is recorded, not only browser navigations (the resolver covers all apps); the store is capped at 1024 names, after which new sites are not recorded and one warning is logged per unlock.
+- History writes are synchronous per new site; a failed save leaves memory ahead of disk until the next successful save.
+
+**Risks or decisions I made**
+- Exempting the daemon's own endpoint hostnames is the deliberate deadlock fix; they and `.arpa`/`.local` are the only names the check skips.
+- A mismatch logs the blocked hostname (one line per new block). That means blocked site names can appear in the event log, which the DNS docs previously ruled out; I updated `docs/DNS.md` and `docs/THREAT_MODEL.md`. If you want the event logged without the name, say so.
+- The dialog only reports and closes. Until M7.4, a blocked site can only be reached by locking the history, which turns all site checks off; the dialog says so.
+- The diff is about 720 lines, over the rough 300-line aim: roughly a third is test code, and the rest is split across resolver, daemon, IPC, UI and docs. I did not find a smaller cut that still ships the UI and its tests.
+
+**Proposed next task**
+M7.4: Allow once / remember / block actions, plus the browsable site list with wipe/export/forget. (Not started; waiting for your confirmation of M7.3.)
+
+Confirmed by owner: 2026-12-15

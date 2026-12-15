@@ -107,6 +107,15 @@ typedef struct rules_state {
     const char *notice;
 } rules_state;
 
+typedef struct site_mismatch {
+    unsigned long long seq; /* 0 = the daemon reported none yet */
+    char site[MW_HISTORY_HOST_MAX];
+    char seen_ip[MW_HISTORY_IP_MAX];
+    char seen_where[96]; /* "City, CC", "" when the geo source had nothing */
+    char now_ip[MW_HISTORY_IP_MAX];
+    char now_where[96];
+} site_mismatch;
+
 typedef struct history_state {
     int ok;
     int checked;  /* a read was attempted since the page was opened */
@@ -114,6 +123,11 @@ typedef struct history_state {
     int exists;   /* a history file exists */
     size_t count; /* remembered sites, 0 while locked */
     char passphrase[MW_HISTORY_PASS_MAX + 1];
+    /* Newest site the resolver refused for a changed IP (M7.3). The dialog
+     * opens once per seq, so a browser retrying the same name is quiet. */
+    site_mismatch mismatch;
+    unsigned long long mismatch_seen;
+    bool mismatch_dialog;
     cui_tone notice_tone;
     const char *notice;
 } history_state;

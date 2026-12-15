@@ -74,6 +74,20 @@ public IP. It does not change the IP; it aligns everything around it.
   host, or one who can read the daemon's memory, is outside its protection. A
   forgotten passphrase means the history cannot be recovered.
 
+- Site checks (M7.3) run in the daemon's resolver, not in the browser: every
+  forwarded query is reduced to its registrable domain (Public Suffix List,
+  M7.2) and, while the history is unlocked, refused with REFUSED when that
+  domain was last answered on a different public IP. That is what keeps one
+  site from seeing two identities, which is how accounts get linked and
+  fraud checks get tripped. The daemon keeps only the newest blocked name in
+  memory for the dialog and logs one line per newly blocked name. What this
+  does not cover: it sees names, not pages (a site can be reached over
+  already-open connections, and a name is not a session); the daemon's own
+  endpoint hosts are deliberately exempt so the IP check and kill switch keep
+  working; and a user can always switch the checks off by locking the history.
+  The blocked name is a real refusal, not a page the browser can inspect, and
+  until M7.4 there is no allow-once/remember/block action in the dialog.
+
 ## Update policy
 
 Update this file whenever the architecture changes.

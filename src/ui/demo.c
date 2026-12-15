@@ -353,6 +353,23 @@ int demo_apply(dashboard_state *d, const char *name)
         d->history.ok = 0;
         return 1;
     }
+    if (strcmp(name, "history-mismatch") == 0) {
+        site_mismatch *m = &d->history.mismatch;
+
+        d->tab = 5;
+        d->history.locked = 0;
+        d->history.count = 12;
+        m->seq = 1;
+        (void)snprintf(m->site, sizeof m->site, "shop.example.co.uk");
+        (void)snprintf(m->seen_ip, sizeof m->seen_ip, "203.0.113.9");
+        (void)snprintf(m->seen_where, sizeof m->seen_where,
+                       "Amsterdam, NL");
+        (void)snprintf(m->now_ip, sizeof m->now_ip, "198.51.100.7");
+        (void)snprintf(m->now_where, sizeof m->now_where, "Paris, FR");
+        d->history.mismatch_seen = 1;
+        d->history.mismatch_dialog = true;
+        return 1;
+    }
     return 0;
 }
 

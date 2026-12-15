@@ -49,5 +49,8 @@ int read_history(const char *socket_path, history_state *history);
 int history_unlock(const char *socket_path, const char *passphrase);
 int history_create(const char *socket_path, const char *passphrase);
 int history_lock(const char *socket_path);
+/* The newest site mismatch (M7.3). 1 on success; mismatch->seq stays 0 and
+ * site empty when none was reported since the daemon started. */
+int read_mismatch(const char *socket_path, site_mismatch *mismatch);
 
 #endif /* MW_UI_DAEMON_CLIENT_H */

@@ -470,6 +470,17 @@ int main(void)
         MW_CHECK(history_status(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 0);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 0);
+
+        /* No mismatch yet: seq 0 and an empty site (M7.3). */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                           17, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "seq", &value) && value == 0);
+        {
+            const char *site = mw_json_str(&reply, "site");
+
+            MW_CHECK(site && site[0] == '\0');
+        }
     }
 
     {

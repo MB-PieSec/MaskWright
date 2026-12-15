@@ -233,5 +233,14 @@ const ui_strings text = {
     "Kill switch was off",
     "Still ongoing",
     "Started %s",
-    "Duration %s"
+    "Duration %s",
+    "Site blocked: its IP changed",
+    "This site was remembered with a different public IP, so the request was stopped before it left this machine.",
+    "Last used with %s (%s).",
+    "Last used with %s.",
+    "Your public IP is now %s (%s).",
+    "Your public IP is now %s.",
+    "Visiting one site from changing IPs can link your sessions or trip fraud checks.",
+    "To reach the site now, lock the site history: that switches site checks off until you unlock it.",
+    "Close"
 };

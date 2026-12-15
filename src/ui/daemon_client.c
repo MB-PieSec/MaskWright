@@ -738,6 +738,35 @@ int read_history(const char *socket_path, history_state *history)
     return 1;
 }
 
+int read_mismatch(const char *socket_path, site_mismatch *mismatch)
+{
+    static const char request[] = "{\"id\":17,\"cmd\":\"site-mismatches\"}";
+    mw_json_obj reply;
+    const char *site, *seen_ip, *seen_where, *now_ip, *now_where;
+    uint64_t seq;
+
+    if (call_daemon(socket_path, request, 17, &reply) != 1 ||
+        !mw_json_uint(&reply, "seq", &seq))
+        return 0;
+    site = mw_json_str(&reply, "site");
+    seen_ip = mw_json_str(&reply, "seen_ip");
+    seen_where = mw_json_str(&reply, "seen_where");
+    now_ip = mw_json_str(&reply, "now_ip");
+    now_where = mw_json_str(&reply, "now_where");
+    mismatch->seq = seq;
+    (void)snprintf(mismatch->site, sizeof mismatch->site, "%s",
+                   site ? site : "");
+    (void)snprintf(mismatch->seen_ip, sizeof mismatch->seen_ip, "%s",
+                   seen_ip ? seen_ip : "");
+    (void)snprintf(mismatch->seen_where, sizeof mismatch->seen_where, "%s",
+                   seen_where ? seen_where : "");
+    (void)snprintf(mismatch->now_ip, sizeof mismatch->now_ip, "%s",
+                   now_ip ? now_ip : "");
+    (void)snprintf(mismatch->now_where, sizeof mismatch->now_where, "%s",
+                   now_where ? now_where : "");
+    return 1;
+}
+
 /* The passphrase is hex-encoded, matching the daemon's decoder, so it needs
  * no JSON escaping and any printable byte survives the trip. */
 static int history_call(const char *socket_path, const char *cmd,

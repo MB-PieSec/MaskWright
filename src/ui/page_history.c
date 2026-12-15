@@ -1,5 +1,7 @@
-/* Site history (M7.1): the lock state of the encrypted site memory and the
- * unlock/create flow. The browsable site list arrives with M7.3/M7.4. */
+/* Site history (M7.1, M7.3): the lock state of the encrypted site memory, the
+ * unlock/create flow, and the dialog explaining a site the resolver refused
+ * because it was remembered with another IP. The browsable site list and the
+ * allow/remember/block actions arrive with M7.4. */
 #include <stdio.h>
 #include <string.h>
 
@@ -119,4 +121,40 @@ void draw_history(cui_ctx *ui, const char *socket_path,
 
     if (submit)
         history_submit(socket_path, history, submit == 2);
+}
+
+void draw_mismatch_dialog(cui_ctx *ui, dashboard_state *dashboard)
+{
+    history_state *history = &dashboard->history;
+    const site_mismatch *m = &history->mismatch;
+    char seen[256], now[256];
+
+    if (!history->mismatch_dialog || m->site[0] == '\0')
+        return;
+    if (m->seen_where[0])
+        (void)snprintf(seen, sizeof seen, text.mismatch_seen_format,
+                       m->seen_ip, m->seen_where);
+    else
+        (void)snprintf(seen, sizeof seen, text.mismatch_seen_ip_format,
+                       m->seen_ip);
+    if (m->now_where[0])
+        (void)snprintf(now, sizeof now, text.mismatch_now_format, m->now_ip,
+                       m->now_where);
+    else
+        (void)snprintf(now, sizeof now, text.mismatch_now_ip_format,
+                       m->now_ip);
+
+    cui_dialog(ui, text.mismatch_title, &history->mismatch_dialog,
+               .description = text.mismatch_description) {
+        cui_heading(ui, m->site, 3);
+        cui_secondary(ui, seen);
+        cui_secondary(ui, now);
+        cui_secondary(ui, text.mismatch_why);
+        cui_secondary(ui, text.mismatch_hint);
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, text.mismatch_close,
+                           .variant = CUI_BUTTON_SECONDARY))
+                history->mismatch_dialog = false;
+        }
+    }
 }

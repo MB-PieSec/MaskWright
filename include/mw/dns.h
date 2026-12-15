@@ -2,6 +2,7 @@
 #define MW_DNS_H
 
 #include <mw/err.h>
+#include <mw/history.h>
 #include <mw/profile.h>
 #include <mw/rules.h>
 #include <stddef.h>
@@ -9,10 +10,13 @@
 /* The daemon's local DNS forwarder (M4.1): DNS over UDP to one configured
  * upstream using plain UDP, HTTPS POST, or TLS. It is how user traffic reaches
  * a resolver when the daemon points the system at this listener (M4.2) and how
- * DNS policy is enforced later (M4.3/M7.3). Queries are forwarded byte for
- * byte. Nothing is logged per query: browsing hostnames never reach the log. */
+ * DNS policy is enforced (M4.3/M6.4) and site visits are remembered (M7.3).
+ * Queries are forwarded byte for byte. Nothing is logged per query: browsing
+ * hostnames never reach the log. */
 
-#define MW_DNS_MSG_MAX 4096 /* larger UDP replies are dropped, not truncated */
+#define MW_DNS_MSG_MAX     4096 /* larger UDP replies are dropped, not truncated */
+#define MW_DNS_EXEMPT_MAX  8 /* hosts the site check must never block */
+#define MW_DNS_HOST_MAX    256
 
 typedef struct mw_dns mw_dns;
 
@@ -59,6 +63,25 @@ mw_err mw_dns_handle(mw_dns *dns);
 mw_err mw_dns_set_rules(mw_dns *dns, const mw_rule_set *rules,
                         const mw_profile_set *profiles, const char *ip,
                         const char *country);
+
+/* Site memory hook (F6, M7.3). Called with the registrable domain of a query
+ * once the store is unlocked and the current IP is known. seen_ip is NULL for
+ * a site the store does not know yet (the daemon records now_ip); otherwise
+ * the query was already refused because the site was last used with seen_ip.
+ * history is read only here and must outlive dns; the callback runs on the
+ * calling thread and may write to the store. Passing NULL clears the hook,
+ * which is also what a locked store amounts to. */
+typedef void (*mw_dns_site_cb)(void *user, const char *site,
+                               const char *seen_ip, const char *now_ip);
+
+mw_err mw_dns_set_history(mw_dns *dns, const mw_history *history,
+                          mw_dns_site_cb cb, void *user);
+
+/* Names the site check never stores nor blocks: the daemon's own endpoints
+ * (IP check, geo, DoH/DoT host), whose lookups must keep working after an IP
+ * change or the daemon could never notice it. Hostnames only, lower case.
+ * Replaces the whole list; count 0 clears it. */
+mw_err mw_dns_set_exempt(mw_dns *dns, const char *const *hosts, size_t count);
 
 void mw_dns_close(mw_dns *dns);
 

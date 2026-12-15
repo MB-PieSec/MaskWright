@@ -23,6 +23,7 @@ static void frames(cui_ctx *ui, dashboard_state *d, int n)
     for (i = 0; i < n; i++) {
         cui_begin_frame(ui, 1.0f / 60.0f);
         draw_history(ui, "/tmp/no-such-socket", d);
+        draw_mismatch_dialog(ui, d);
         cui_end_frame(ui);
     }
 }
@@ -95,6 +96,36 @@ int main(void)
     click(ui, &d, text.history_lock);
     CHECK(d.history.notice == text.history_unavailable);
     CHECK(d.history.notice_tone == CUI_TONE_DANGER);
+
+    /* The mismatch dialog (M7.3) shows the remembered and current identity and
+     * closes on its button without reopening for the same sequence number. */
+    d.history.ok = 1;
+    d.history.locked = 0;
+    d.history.exists = 1;
+    d.history.notice = NULL;
+    d.history.mismatch.seq = 2;
+    (void)snprintf(d.history.mismatch.site,
+                   sizeof d.history.mismatch.site, "shop.example.co.uk");
+    (void)snprintf(d.history.mismatch.seen_ip,
+                   sizeof d.history.mismatch.seen_ip, "203.0.113.9");
+    (void)snprintf(d.history.mismatch.seen_where,
+                   sizeof d.history.mismatch.seen_where, "Amsterdam, NL");
+    (void)snprintf(d.history.mismatch.now_ip,
+                   sizeof d.history.mismatch.now_ip, "198.51.100.7");
+    (void)snprintf(d.history.mismatch.now_where,
+                   sizeof d.history.mismatch.now_where, "Paris, FR");
+    d.history.mismatch_seen = 1;
+    d.history.mismatch_dialog = true;
+    frames(ui, &d, 3);
+    click(ui, &d, text.mismatch_close);
+    CHECK(!d.history.mismatch_dialog);
+
+    /* A dialog flag with no site (the daemon locked the history) draws
+     * nothing and must not crash. */
+    d.history.mismatch.site[0] = '\0';
+    d.history.mismatch_dialog = true;
+    frames(ui, &d, 2);
+    CHECK(d.history.mismatch_dialog); /* untouched: nothing to close */
 
     /* Unreachable daemon: the page says so instead of showing stale state. */
     d.history.ok = 0;
