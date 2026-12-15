@@ -102,6 +102,15 @@ target_compile_definitions(test_daemon_controls PRIVATE
 add_dependencies(test_daemon_controls ${MW_PRODUCT_SLUG}-daemon)
 add_test(NAME daemon_controls COMMAND test_daemon_controls)
 
+add_executable(test_launcher test_launcher.c)
+target_link_libraries(test_launcher PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_launcher PRIVATE
+    MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_RUN_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-run>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(test_launcher ${MW_PRODUCT_SLUG}-daemon ${MW_PRODUCT_SLUG}-run)
+add_test(NAME launcher COMMAND test_launcher)
+
 add_executable(test_resolvconf test_resolvconf.c)
 target_link_libraries(test_resolvconf PRIVATE mw_common mw_hardening)
 add_test(NAME resolvconf COMMAND test_resolvconf)

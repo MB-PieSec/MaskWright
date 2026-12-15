@@ -109,6 +109,13 @@ public IP. It does not change the IP; it aligns everything around it.
   all, and a user who manually changes
   the zone while one is applied is overwritten by the next restore.
 
+- The per-app launcher (M9.1) runs user commands with a profile's `TZ` and
+  locale in the environment and, where cgroup creation is permitted, inside a
+  cgroup v2 group. It never uses a shell: the command is exec'd with an
+  argument array. What this does not cover: grouping is best effort (usually
+  denied unprivileged, in which case it warns and runs anyway), and Tier 2
+  applies only to commands launched this way.
+
 ## Update policy
 
 Update this file whenever the architecture changes.

@@ -4958,3 +4958,44 @@ The Timezone settings tab (toggle of both M8.2/M8.3 switches, original-vs-curren
 M9.1: Per-app launcher (Tier 2) — cgroup v2 launcher with `TZ`/`LANG` env from the profile. (Not started; waiting for your confirmation of M8.4.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M9.1: Per-app launcher (cgroup v2 + TZ/LANG env) — 2026-12-15 15:48 +0330 — awaiting your confirmation
+
+**What I did**
+There is a new `maskwright-run` program: `maskwright-run [--socket PATH] <profile> -- <command> [args...]`. It reads the profile list from the daemon over IPC (the daemon stays the authority), finds the named profile, and launches the command with that profile's environment: `TZ` from the profile (custom IANA id, or the geo timezone for follow-ip; `system` unsets TZ so the machine zone truly applies even if your shell exported one), and `LANG`/`LC_ALL` from the profile locale when it has one. Before exec it tries to create a cgroup v2 group (`/sys/fs/cgroup/maskwright-run/maskwright-<pid>/`) and put the child in it; where that is not permitted — the common case unprivileged — it warns and launches anyway with just the environment, which is exactly the Tier 1/Tier 2 honesty the docs owe you. The command runs via `execvp` with an argument array (never a shell), and the launcher exits with the command's own status (128+signal when killed). An unknown profile, a missing daemon, or an unusable timezone id all fail/warn clearly instead of silently launching unprofiled.
+
+**Files changed**
+- `src/launcher/main.c` — the launcher: IPC client, arg parsing, profile→env mapping, cgroup best-effort, fork/exec/wait.
+- `CMakeLists.txt` — the `${MW_PRODUCT_SLUG}-run` target.
+- `tests/test_launcher.c`, `tests/CMakeLists.txt` — new `launcher` test.
+- `docs/LAUNCHER.md` (new), `docs/PROGRESS.md`, `docs/THREAT_MODEL.md`.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror` with ASan+UBSan.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 40 pass (new `launcher` test included); `integration_killswitch` skipped by design.
+- `test_launcher` pure cases: arg parsing (with/without `--socket`, missing `--`, missing/empty command); TZ mapping for custom (valid and unknown ids), system, follow-ip with and without a geo zone, NULL safety.
+- `test_launcher` end-to-end against a real spawned daemon with seeded profiles: `work` (custom Europe/Berlin, de_DE.UTF-8) → child `/usr/bin/env` shows `TZ=Europe/Berlin`, `LANG=de_DE.UTF-8`, `LC_ALL=de_DE.UTF-8`; `plain` (system) with `TZ` exported in the parent → child has no `TZ` at all; `/bin/false` propagates exit 1, unknown profile exits 1, unknown command exits 127. The cgroup warning path fired on this host (read-only `/sys/fs/cgroup`) and launches proceeded.
+- Manual smoke: no args and no `--` print usage and exit 2; no daemon prints a clear cannot-read-profiles error and exits 1.
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all tests pass, including `launcher`.
+2. With the daemon running: `build/maskwright-run <profile> -- /usr/bin/env | grep -E '^(TZ|LANG|LC_ALL)='` and compare with the profile. `build/maskwright-run <profile> -- /bin/true; echo $?` → 0.
+
+**UI delivered**
+None yet by the milestone split: the launcher is a CLI in M9.1; the Apps screen that launches apps and shows which profile each runs under is M9.4. Rules that match apps by cgroup are M9.2.
+
+**Not tested / known gaps**
+- Actual cgroup placement: `/sys/fs/cgroup` is read-only for uid 1000 here, so creation always took the warn-and-continue path. The join/remove code is compile- and logic-checked only; it needs a delegated writable subtree (or root) to exercise. M9.2 (daemon-owned cgroups for firewall matching) is where this becomes testable for real.
+- `follow-ip` TZ end-to-end needs a geo timezone from the daemon; the test daemon has no geo source, so that path is unit-tested (pure mapping) but not daemon-driven.
+- No network namespace mode (M9.3), no per-app firewall rules (M9.2), no Apps screen (M9.4).
+- SIGINT/SIGTERM go to the child's whole foreground process group as usual in a terminal; the launcher itself adds no signal forwarding, so `maskwright-run` used from scripts that signal only the launcher pid would orphan the child (it keeps running, unreaped until it exits and init collects it). Acceptable for M9.1; noted here honestly.
+
+**Risks or decisions I made**
+- Best-effort cgroup instead of refusing to launch: the environment is the visible Tier 2 win today, and refusing would make the tool useless on a stock desktop. The warning keeps it honest; `docs/LAUNCHER.md` says grouping is not protection until M9.2 can match on it.
+- Profile and geo data come from the daemon, not the profiles file, so `maskwright-run` refuses to launch when the daemon is down — a deliberate fail-closed choice for a protection tool.
+- The diff is about 470 lines including ~190 of tests and the doc.
+
+**Proposed next task**
+M9.2: Per-app firewall rules via cgroup match (nftables cgroupv2 expression, daemon-managed delegated subtree). (Not started; waiting for your confirmation of M9.1.)
+
+Confirmed by owner: 2026-12-15

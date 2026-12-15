@@ -144,6 +144,10 @@ target_link_libraries(${MW_PRODUCT_SLUG}ctl PRIVATE mw_common mw_hardening)
 # CUI's headers (for the shared state/strings structs) but no CUI code.
 target_include_directories(${MW_PRODUCT_SLUG}ctl PRIVATE ${cui_SOURCE_DIR}/include)
 
+# Per-app launcher (Tier 2, M9.1): a small standalone client, no UI code.
+add_executable(${MW_PRODUCT_SLUG}-run src/launcher/main.c)
+target_link_libraries(${MW_PRODUCT_SLUG}-run PRIVATE mw_common mw_hardening)
+
 # Generated for reference; not installed or enabled yet (see M3.5 / M13.2).
 include(GNUInstallDirs)
 configure_file(
