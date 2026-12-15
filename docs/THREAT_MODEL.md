@@ -129,6 +129,17 @@ public IP. It does not change the IP; it aligns everything around it.
   restarting the UI or launching from the command line leaves apps running
   untracked on screen.
 
+- WebRTC handling policy (M10.2): the extension forces
+  `webRTCIPHandlingPolicy` to `disable_non_proxied_udp` via the browser
+  privacy API (the `privacy` permission, the extension's only one so far),
+  so pages see no local/private ICE candidates. `proxy_only` is more
+  restrictive still but breaks peer connections without TURN-over-TCP, so
+  it is not forced. What this does not cover: the setting is per profile
+  and resettable outside the extension, another extension or enterprise
+  policy can own it (the script then only warns), and the setting hides
+  addresses at the browser layer -- whether candidates really are clean is
+  verified by the leak self-test's ICE check (M11.1), not assumed here.
+
 - The native messaging host (M10.1) is the browser extension's only bridge
   to the daemon. It validates framing and JSON shape, forwards to the
   daemon byte for byte, and checks the reply id; the daemon re-validates

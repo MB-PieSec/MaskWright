@@ -120,6 +120,16 @@ target_compile_definitions(test_native_host PRIVATE
 add_dependencies(test_native_host ${MW_PRODUCT_SLUG}-daemon ${MW_PRODUCT_SLUG}-native-host)
 add_test(NAME native_host COMMAND test_native_host)
 
+# Extension background script (M10.2): logic-tested under Node with stubbed
+# browser APIs (no browser exists in the test environment).
+find_program(MW_NODE_EXECUTABLE NAMES node)
+if(MW_NODE_EXECUTABLE)
+    add_test(NAME extension_webrtc
+        COMMAND ${MW_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_extension_webrtc.js)
+else()
+    message(STATUS "node not found: extension_webrtc test skipped")
+endif()
+
 add_executable(test_resolvconf test_resolvconf.c)
 target_link_libraries(test_resolvconf PRIVATE mw_common mw_hardening)
 add_test(NAME resolvconf COMMAND test_resolvconf)

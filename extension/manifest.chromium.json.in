@@ -1,0 +1,8 @@
+{
+  "manifest_version": 3,
+  "name": "@MW_PRODUCT_NAME@",
+  "version": "@PROJECT_VERSION@",
+  "description": "@MW_PRODUCT_NAME@ browser extension: keeps WebRTC, time, place and language aligned with your current IP",
+  "permissions": ["privacy"],
+  "background": { "service_worker": "background.js" }
+}

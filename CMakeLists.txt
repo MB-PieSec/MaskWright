@@ -181,3 +181,20 @@ configure_file(
     packaging/native-messaging/firefox.json.in
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.firefox.json
 )
+
+# Browser extension (Tier 3, M10+): manifests are generated from templates
+# (product name/ids come from the variables above, never literals in the
+# templates) into per-browser folders the user can load unpacked. The
+# background script is copied verbatim; no build step transforms it.
+configure_file(
+    extension/manifest.chromium.json.in
+    ${CMAKE_BINARY_DIR}/extension/chromium/manifest.json)
+configure_file(
+    extension/manifest.firefox.json.in
+    ${CMAKE_BINARY_DIR}/extension/firefox/manifest.json)
+configure_file(
+    extension/background.js
+    ${CMAKE_BINARY_DIR}/extension/chromium/background.js COPYONLY)
+configure_file(
+    extension/background.js
+    ${CMAKE_BINARY_DIR}/extension/firefox/background.js COPYONLY)
