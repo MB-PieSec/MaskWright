@@ -154,9 +154,30 @@ target_compile_definitions(${MW_PRODUCT_SLUG} PRIVATE
     MW_RUN_BINARY="$<TARGET_FILE:${MW_PRODUCT_SLUG}-run>")
 add_dependencies(${MW_PRODUCT_SLUG} ${MW_PRODUCT_SLUG}-run)
 
+# Native messaging host (Tier 3, M10.1): the browser extension's only path
+# to the daemon. A small standalone relay, like the launcher.
+add_executable(${MW_PRODUCT_SLUG}-native-host src/native_host/main.c)
+target_link_libraries(${MW_PRODUCT_SLUG}-native-host PRIVATE mw_common mw_hardening)
+
 # Generated for reference; not installed or enabled yet (see M3.5 / M13.2).
 include(GNUInstallDirs)
 configure_file(
     packaging/systemd/service.in
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.service
+)
+
+# Native messaging host manifests (M10.1), also generated for reference only:
+# packaging/installation is M13.2, and the extension ids below must match the
+# ids the extension (M10.2+) is loaded with -- the Chromium placeholder is 32
+# a-p characters and has to be replaced with the real key-derived id, or
+# Chromium will refuse the connection (fail closed, which is fine).
+set(MW_FIREFOX_EXTENSION_ID "${MW_PRODUCT_SLUG}@example.invalid")
+set(MW_CHROMIUM_EXTENSION_ID "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+configure_file(
+    packaging/native-messaging/chromium.json.in
+    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.chromium.json
+)
+configure_file(
+    packaging/native-messaging/firefox.json.in
+    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.firefox.json
 )

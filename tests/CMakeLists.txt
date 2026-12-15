@@ -111,6 +111,15 @@ target_compile_definitions(test_launcher PRIVATE
 add_dependencies(test_launcher ${MW_PRODUCT_SLUG}-daemon ${MW_PRODUCT_SLUG}-run)
 add_test(NAME launcher COMMAND test_launcher)
 
+add_executable(test_native_host test_native_host.c)
+target_link_libraries(test_native_host PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_native_host PRIVATE
+    MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_NATIVE_HOST_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-native-host>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(test_native_host ${MW_PRODUCT_SLUG}-daemon ${MW_PRODUCT_SLUG}-native-host)
+add_test(NAME native_host COMMAND test_native_host)
+
 add_executable(test_resolvconf test_resolvconf.c)
 target_link_libraries(test_resolvconf PRIVATE mw_common mw_hardening)
 add_test(NAME resolvconf COMMAND test_resolvconf)

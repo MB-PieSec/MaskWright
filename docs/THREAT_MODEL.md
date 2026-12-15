@@ -129,6 +129,16 @@ public IP. It does not change the IP; it aligns everything around it.
   restarting the UI or launching from the command line leaves apps running
   untracked on screen.
 
+- The native messaging host (M10.1) is the browser extension's only bridge
+  to the daemon. It validates framing and JSON shape, forwards to the
+  daemon byte for byte, and checks the reply id; the daemon re-validates
+  everything, so the host adds no privilege beyond the IPC any local client
+  already has. Oversized frames exit the host (fail closed). What this does
+  not cover: it is request/response only (no daemon push events forwarded
+  yet), and there is no extension connected to it until M10.2+, so the
+  browser-side trust story is completed by those tasks and the M10.7
+  browser-protection panel (extension status, mode choice).
+
 ## Update policy
 
 Update this file whenever the architecture changes.

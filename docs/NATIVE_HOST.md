@@ -1,0 +1,59 @@
+# Native messaging host (Tier 3 bridge, M10.1)
+
+```
+browser extension ⇄ (stdio, length-prefixed JSON) ⇄ maskwright-native-host ⇄ (IPC) ⇄ daemon
+```
+
+`maskwright-native-host` is the browser extension's only path to the daemon
+(AGENTS.md §7). Browsers speak native messaging on stdio: a 4-byte
+little-endian length followed by that many bytes of JSON, in both
+directions. The host:
+
+- reads one framed message at a time (max `MW_IPC_MAX_BODY`, 64 KiB; an
+  oversized or zero length is fatal — the host exits instead of guessing at
+  a frame boundary);
+- validates that the message is one flat JSON object with a numeric `id`
+  and a non-empty string `cmd` (the same shape the daemon's IPC parser
+  accepts). Shape errors get a framed
+  `{"id":<id or 0>,"ok":0,"error":"invalid message"}` reply and the host
+  keeps serving;
+- forwards valid messages byte for byte to the daemon over the usual IPC
+  (one connection per message, like the launcher), checks the reply carries
+  the same `id`, and frames the daemon's reply back unchanged;
+- answers `daemon unreachable` / `daemon did not answer` /
+  `bad daemon reply` as framed errors instead of hanging the extension.
+
+The daemon re-validates everything it receives, so this relay grants a
+hostile or confused extension nothing beyond what any other local IPC
+client can already ask. Diagnostics go to stderr only — stdout is the
+protocol channel.
+
+Chromium launches the host with the extension origin as `argv[1]`; Firefox
+with no arguments. Both are accepted and ignored. `--socket PATH` overrides
+the default daemon socket (tests, non-default installs).
+
+## Manifests
+
+Generated from `packaging/native-messaging/*.json.in` at configure time
+into the build directory (`<slug>-native-host.chromium.json` /
+`.firefox.json`), like the systemd unit: generated for reference, not
+installed yet (packaging is M13.2). For a development install, copy the
+manifest into the browser's native-messaging directory and point `path` at
+the built binary:
+
+- Chromium: `~/.config/chromium/NativeMessagingHosts/<slug>_native_host.json`
+- Firefox: `~/.mozilla/native-messaging-hosts/<slug>_native_host.json`
+
+The extension ids in the generated manifests are placeholders
+(`MW_FIREFOX_EXTENSION_ID`, `MW_CHROMIUM_EXTENSION_ID` CMake variables,
+M10.2 decides the real ones). A mismatch fails closed: the browser refuses
+the connection rather than talking to the wrong host.
+
+## Limits (honest)
+
+- Request/response only: daemon push events are not forwarded yet; the
+  extension polls (M10.4 revisits this if needed).
+- Messages are limited to the daemon parser's flat shape (≤18 members,
+  string/uint values); nested payloads need a different encoding.
+- There is no extension yet, so nothing connects to this host in normal
+  use until M10.2+. The browser-protection UI is M10.7.

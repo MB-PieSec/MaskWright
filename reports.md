@@ -5130,3 +5130,45 @@ The Apps screen itself (this task): add/remove cards, name/command/arguments/pro
 M10.1: Native messaging host (C) + manifests for Firefox/Chromium. (Not started; waiting for your confirmation of M9.4.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M10.1: Native messaging host (C) + manifests for Firefox/Chromium — 2026-12-15 17:04 +0330 — awaiting your confirmation
+
+**What I did**
+The bridge between the browser extension and the daemon now exists: a small C program, `maskwright-native-host`, plus generated Firefox and Chromium manifests. A browser talks to it on standard input/output using length-prefixed JSON; the host checks each message's framing and shape (a flat JSON object with a numeric `id` and a string `cmd`), forwards valid messages unchanged to the daemon over the usual IPC, checks the reply carries the same id, and sends it back. Bad shapes get a framed error reply and the host keeps running; an oversized frame kills the host instead of guessing; a dead daemon gets a framed "daemon unreachable" answer instead of a hang. The daemon re-validates everything it receives, so this relay gives a hostile extension nothing beyond what any other local client can already ask. There is still no extension that connects to it — that starts at M10.2.
+
+**Files changed**
+- `src/native_host/main.c` (new) — the stdio framing loop, message validation, one-connection-per-message IPC relay, framed error replies; `--socket` override, Chromium's origin argument tolerated.
+- `packaging/native-messaging/chromium.json.in`, `firefox.json.in` (new) — manifest templates with slug/extension-id placeholders, generated into the build dir at configure time like the systemd unit.
+- `CMakeLists.txt` — the host target and the two generated manifests; extension-id CMake variables (placeholders).
+- `tests/test_native_host.c` (new), `tests/CMakeLists.txt` — end-to-end coverage below.
+- `docs/NATIVE_HOST.md` (new), `docs/THREAT_MODEL.md`, `docs/PROGRESS.md`.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror` (ASan/UBSan debug build).
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 43 pass; `integration_killswitch` skipped by design.
+- `test_native_host` against a real daemon: `status` round-trips through the host (id 41, ok); an unknown command is refused by the daemon and relayed (id 42); a message without `cmd` is refused by the host itself with its id echoed; non-JSON gets an id-0 error; the session keeps answering afterwards and exits 0 on EOF; an oversized length header makes the host exit nonzero with no reply bytes; with no daemon listening, the host answers a framed "daemon unreachable" instead of hanging. It also launches the host Chromium-style (origin as argv[1]).
+- Generated manifests parse as JSON (`python3 json.load`) with the expected name/path/type after substitution.
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all tests pass, including `native_host`.
+2. Optional manual check: run the daemon, then printf a framed `{"id":1,"cmd":"status"}` into `build/maskwright-native-host` on stdin and read one framed reply on stdout (4-byte little-endian length + JSON).
+
+**UI delivered**
+None in this task: the host has no user-facing controls. The browser-protection panel (extension status, mode choice, hardened launch) is the named later task M10.7.
+
+**Not tested / known gaps**
+- No real browser connected to the host: Firefox/Chromium native-messaging launch semantics (ports, origin argument, manifest discovery directories) are implemented from the documented stdio protocol and covered by unit-style pipe tests, not by a live browser. First live connection test comes with the extension (M10.2+).
+- Manifest `path` points at the install libexecdir and the extension ids are placeholders; manifests are generated for reference, not installed (packaging is M13.2).
+- Request/response only: daemon push events are not forwarded through the host yet (the extension will poll; M10.4 reconsider if that hurts).
+- Messages keep the daemon parser's flat shape (≤18 members, string/uint values); nested payloads would need a different encoding decision in a later browser task.
+
+**Risks or decisions I made**
+- The host forwards byte for byte rather than translating message shapes: the extension (M10.2+) will speak daemon-shaped IPC (`id`/`cmd`/fields), keeping one validation story instead of two. If a later task needs extension-only message types, translation belongs in the host then.
+- Oversized frames exit the process (fail closed) rather than draining-and-erroring; a browser simply relaunches the host on its next message.
+- Nothing is logged to stdout ever (protocol channel); diagnostics go to stderr.
+- The diff is about 380 lines including tests and docs.
+
+**Proposed next task**
+M10.2: Extension WebRTC policy (Firefox/Chromium). (Not started; waiting for your confirmation of M10.1.)
+
+Confirmed by owner: 2026-12-15

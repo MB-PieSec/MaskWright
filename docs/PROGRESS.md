@@ -64,7 +64,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M9.2  | Per-app firewall rules via cgroup match                                                                                                         | confirmed |
 | M9.3  | Optional network namespace mode                                                                                                                 | confirmed |
 | M9.4  | UI: Apps screen (add/remove apps, assign profile, launch, show running apps and their profile)                                                  | confirmed     |
-| M10.1 | Native messaging host (C) + manifests for Firefox/Chromium                                                                                      | pending   |
+| M10.1 | Native messaging host (C) + manifests for Firefox/Chromium                                                                                      | confirmed             |
 | M10.2 | Extension: WebRTC policy                                                                                                                        | pending   |
 | M10.3 | Extension: geolocation + timezone + locale overrides                                                                                            | pending   |
 | M10.4 | Extension: hostname reporting + interstitial page                                                                                               | pending   |
