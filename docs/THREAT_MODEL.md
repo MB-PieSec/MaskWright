@@ -229,6 +229,14 @@ public IP. It does not change the IP; it aligns everything around it.
   prove the Windows toolchain path before the backends land (M12.2+,
   building on the verified MinGW-w64/Wine result recorded in
   `docs/WINDOWS.md`).
+- Windows WFP backend (M12.2): `maskwright-win-fw.exe` owns a persistent WFP
+  provider/sublayer and deterministic filter keys (block all at ALE auth
+  connect/accept for v4/v6, permits for loopback, pinned endpoints, optional
+  LAN and exempt interface aliases). Every object is persistent, so BFE
+  restores the last applied ruleset at boot; `disarm` removes only this
+  product's objects. The WFP API calls were only cross-compiled in M12.2
+  (no Windows machine/VM), so the backend is not yet verified against a live
+  BFE. The renderer/parser is unit-tested and run under Wine.
 
 - Fingerprint consistency (M10.6): the daemon derives a deterministic
   per-profile seed (profile name hash); the extension derives stable

@@ -106,6 +106,7 @@ add_library(mw_common STATIC
     src/fw/fw_mock.c
     src/fw/fw_nft.c
     src/fw/nft_rules.c
+    src/fw/wfp_rules.c
 )
 target_include_directories(mw_common
     PUBLIC
@@ -138,16 +139,47 @@ FetchContent_Declare(cui
 FetchContent_MakeAvailable(cui)
 set_target_properties(cui PROPERTIES C_EXTENSIONS ON)
 
-# Windows (M12.1): only the CUI smoke-test window builds so far. The full
-# application follows with the Windows backends (M12.2-M12.4); everything
-# below this point is Linux-only and must not configure on Windows.
+# Windows (M12.1-M12.2): the CUI smoke window and the WFP firewall backend
+# plus its safety tool. The rest of the application is Linux-only until the
+# Windows backends land (M12.3-M12.4).
 if(WIN32)
+    add_library(mw_win_fw STATIC
+        src/common/err.c
+        src/fw/fw.c
+        src/fw/fw_mock.c
+        src/fw/fw_wfp.c
+        src/fw/wfp_rules.c
+    )
+    target_include_directories(mw_win_fw PUBLIC
+        ${CMAKE_BINARY_DIR}/include
+        ${CMAKE_SOURCE_DIR}/include)
+    target_compile_definitions(mw_win_fw PUBLIC
+        _WIN32_WINNT=0x0600 WIN32_LEAN_AND_MEAN)
+    target_compile_options(mw_win_fw PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(mw_win_fw PUBLIC fwpuclnt iphlpapi ws2_32)
+
+    add_executable(${MW_PRODUCT_SLUG}-win-fw src/win/fw_main.c)
+    target_link_libraries(${MW_PRODUCT_SLUG}-win-fw PRIVATE mw_win_fw)
+    target_compile_options(${MW_PRODUCT_SLUG}-win-fw PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+
     add_executable(${MW_PRODUCT_SLUG}-win src/win/main.c)
     cui_app_target(${MW_PRODUCT_SLUG}-win)
     target_include_directories(${MW_PRODUCT_SLUG}-win PRIVATE
         ${CMAKE_BINARY_DIR}/include
         ${CMAKE_SOURCE_DIR}/include)
     target_link_libraries(${MW_PRODUCT_SLUG}-win PRIVATE cui::cui)
+
+    if(BUILD_TESTING)
+        add_executable(${MW_PRODUCT_SLUG}-win-test-wfp tests/test_wfp_rules.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-wfp PRIVATE
+            ${CMAKE_SOURCE_DIR}/tests)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-wfp PRIVATE
+            mw_win_fw)
+        target_compile_options(${MW_PRODUCT_SLUG}-win-test-wfp PRIVATE
+            -Wall -Wextra -Wpedantic -Werror)
+    endif()
     return()
 endif()
 

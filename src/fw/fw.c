@@ -9,9 +9,13 @@ mw_err mw_fw_open(const char *name, mw_fw_backend **out)
     *out = NULL;
     if (strcmp(name, "mock") == 0)
         return mw_fw_mock_create(out);
+#ifdef _WIN32
+    if (strcmp(name, "wfp") == 0)
+        return mw_fw_wfp_create(out);
+#else
     if (strcmp(name, "nft") == 0)
         return mw_fw_nft_create(out);
-    /* wfp (M12.2) is added here when it exists. */
+#endif
     return MW_ERR_INVALID;
 }
 

@@ -7,7 +7,7 @@
  * text, and a backend replaces its own state in one step. Nothing is ever
  * edited incrementally, so a crash cannot leave a half-applied ruleset.
  *
- * Backends: mock (tests, no system access) now; nftables in M3.2; WFP later.
+ * Backends: mock (tests, no system access), nftables (Linux), WFP (Windows).
  * A backend only ever touches its own table, never rules it did not create. */
 typedef struct mw_fw_backend mw_fw_backend;
 

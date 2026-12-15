@@ -77,7 +77,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M11.4 | IP reputation check (optional, off by default) and its settings toggle with the "what will be sent" notice                                      | confirmed             |
 | M11.5 | Panic shortcut / global hotkey helper (separate approval)                                                                                       | confirmed             |
 | M12.1 | Windows build of UI/CUI                                                                                                                         | confirmed |
-| M12.2 | WFP firewall backend + persistent boot filters                                                                                                  | pending   |
+| M12.2 | WFP firewall backend + persistent boot filters                                                                                                  | confirmed |
 | M12.3 | Windows timezone, named pipe IPC, service                                                                                                       | pending   |
 | M12.4 | Per-app rules via WFP app-id                                                                                                                    | pending   |
 | M13.1 | Security review pass, threat model update, fuzzing run                                                                                          | pending   |

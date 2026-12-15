@@ -6321,3 +6321,61 @@ The smoke-test window itself (the M12.1 deliverable). The full CUI application s
 M12.2: WFP firewall backend + persistent boot filters. Not started; waiting for your confirmation of M12.1.
 
 Confirmed by owner: 2026-12-15
+
+## Task M12.2: WFP firewall backend + persistent boot filters — 2026-12-16 00:17 +0330 — awaiting your confirmation
+
+**What I did**
+Added a Windows Filtering Platform backend (`wfp`) implementing the existing firewall backend contract. It translates a small line-based ruleset into persistent WFP provider/sublayer/filter objects inside one transaction: block all at the IPv4/IPv6 ALE connect and accept layers, then permit loopback, optional LAN ranges, pinned IP:PORT endpoints (TCP and UDP) and exempt interface aliases. Because every object is marked persistent, BFE restores the last applied ruleset at boot before the network is up, and deterministic filter keys let a new apply replace the old ruleset atomically. Because there is no Windows daemon yet, I also added a standalone elevated console tool with the required safety controls: `dry-run`, `apply` (refuses without `--dev-revert-after=<seconds>`, spawns a detached reverter unless you type `keep`), `status` and `disarm`.
+
+**Files changed**
+- `include/mw/wfp_rules.h` — new portable WFP ruleset model, pin helpers, renderer/parser contract.
+- `src/fw/wfp_rules.c` — new renderer/parser and pin parsing with bounds checks; fail-closed grammar requires exactly one `block`.
+- `src/fw/fw_wfp.c` — new Windows-only WFP backend (persistent provider/sublayer, transactional apply/clear, armed check, filters for block/loopback/LAN/pins/interfaces).
+- `src/fw/fw.c` / `src/fw/fw_internal.h` / `include/mw/fw.h` — register `wfp` on Windows only; Linux keeps `nft` and `mock`.
+- `src/win/fw_main.c` — new `maskwright-win-fw.exe` tool (dry-run/apply/status/disarm/revert timer).
+- `tests/test_wfp_rules.c` — new unit test for rendering, parsing, pins, bounds and invalid rulesets.
+- `CMakeLists.txt` / `tests/CMakeLists.txt` — build `mw_win_fw`, `maskwright-win-fw.exe` and the Windows ruleset test; add `wfp_rules.c` and `test_wfp_rules` on Linux.
+- `docs/WINDOWS.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md` — M12.2 status, commands, recovery and caveats.
+
+**How I verified it**
+- Linux build: `cmake --build build -j` succeeded; `ctest --test-dir build --output-on-failure` → 53/53 passed, 1 integration test skipped as expected (`MW_ALLOW_INTEGRATION` not set).
+- Windows cross-build: `cmake --build build-win -j` succeeded with MinGW-w64 (including `-Wall -Wextra -Wpedantic -Werror` on the new files).
+- Windows test under Wine: `WINEDEBUG=-all wine build-win/maskwright-win-test-wfp.exe` → exit code 0.
+- Dry-run under Wine: `WINEDEBUG=-all wine build-win/maskwright-win-fw.exe dry-run --allow-lan --pin 203.0.113.5:51820 --pin '[2001:db8::2]:1194' --allow-interface 'Ethernet 2'` printed the expected ruleset and exited 0.
+
+**How YOU can verify it**
+Cross-build and run the portable test:
+```
+cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake
+cmake --build build-win
+WINEDEBUG=-all wine build-win/maskwright-win-test-wfp.exe
+WINEDEBUG=-all wine build-win/maskwright-win-fw.exe dry-run --allow-lan --pin 1.2.3.4:51820
+```
+On a real Windows machine with the build output (run elevated for apply/status/disarm):
+```
+maskwright-win-fw.exe dry-run --allow-lan --pin <vpn-ip:port>
+maskwright-win-fw.exe apply --allow-lan --pin <vpn-ip:port> --dev-revert-after=60
+# do not type keep; confirm internet returns when it reverts
+maskwright-win-fw.exe disarm
+```
+
+**UI delivered**
+No new user-facing screen in this task: it is the Windows backend layer. The Windows CUI smoke window from M12.1 remains; the Windows controls/daemon UI that will use this backend arrive with the Windows daemon and named-pipe IPC in M12.3 (this backend cannot be reached from the CUI app until that exists).
+
+**Not tested / known gaps**
+- The actual WFP API calls (engine open, transactions, persistent filters, interface alias conversion) were cross-compiled only, not run on Windows or a Windows VM. Wine does not exercise the BFE path.
+- The WFP layer/condition GUIDs and persistent flags are defined locally because the installed MinGW headers omit the SDK constants; they match documented SDK values but have not been exercised against a live BFE.
+- Weight/sub-layer precedence against Windows Firewall rules needs a real Windows check (sublayer weight is set to maximum 0xFFFF).
+- No Windows service, daemon, IPC or UI wiring yet (M12.3+).
+- Only `--dev-revert-after=<seconds>` form is accepted by the Windows tool, not the separate-argument form.
+
+**Risks or decisions I made**
+- Persistent WFP filters are the Windows equivalent of the Linux boot-persistence requirement: the last applied ruleset is restored by BFE at boot before the network starts. Recovery is the local elevated `maskwright-win-fw.exe disarm`.
+- Deterministic filter keys are used instead of enumerating filters so replace/clear stay simple across processes and reboots.
+- I did not gate apply on a persistent-vs-dynamic session flag beyond opening a non-dynamic engine session, because persistent objects require that session type.
+- No new dependency was added; WFP/IP helper APIs are Windows system libraries (`fwpuclnt`, `iphlpapi`, `ws2_32`).
+
+**Proposed next task**
+M12.3: Windows timezone, named-pipe IPC and service. Not started; waiting for your confirmation of M12.2.
+
+Confirmed by owner: 2026-12-16

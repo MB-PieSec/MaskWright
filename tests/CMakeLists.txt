@@ -70,6 +70,10 @@ add_executable(test_nft_rules test_nft_rules.c)
 target_link_libraries(test_nft_rules PRIVATE mw_common mw_hardening)
 add_test(NAME nft_rules COMMAND test_nft_rules)
 
+add_executable(test_wfp_rules test_wfp_rules.c)
+target_link_libraries(test_wfp_rules PRIVATE mw_common mw_hardening)
+add_test(NAME wfp_rules COMMAND test_wfp_rules)
+
 add_executable(test_fw_nft test_fw_nft.c)
 target_link_libraries(test_fw_nft PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_fw_nft PRIVATE

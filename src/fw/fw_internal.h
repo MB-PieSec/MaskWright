@@ -21,6 +21,10 @@ struct mw_fw_backend {
 
 /* Backends are created by the factory in fw.c. */
 mw_err mw_fw_mock_create(mw_fw_backend **out);
+#ifdef _WIN32
+mw_err mw_fw_wfp_create(mw_fw_backend **out);
+#else
 mw_err mw_fw_nft_create(mw_fw_backend **out);
+#endif
 
 #endif /* MW_FW_INTERNAL_H */
