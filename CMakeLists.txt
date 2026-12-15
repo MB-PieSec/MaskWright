@@ -14,31 +14,39 @@ set(CMAKE_C_EXTENSIONS OFF)
 
 # HTTPS for user-configured endpoints (libcurl, curl license, MIT-like) and raw
 # DNS-over-TLS framing (OpenSSL 3, Apache-2.0). Both are owner-approved.
-find_package(CURL REQUIRED)
-find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL)
+if(NOT WIN32)
+    find_package(CURL REQUIRED)
+    find_package(OpenSSL 3.0 REQUIRED COMPONENTS SSL)
+endif()
 
 # Offline geo reads a MaxMind DB file the user supplies. libmaxminddb
 # (Apache-2.0) only mmaps and queries it; no database is shipped.
-find_path(MW_MAXMINDDB_INCLUDE maxminddb.h)
-find_library(MW_MAXMINDDB_LIBRARY maxminddb)
-if(NOT MW_MAXMINDDB_INCLUDE OR NOT MW_MAXMINDDB_LIBRARY)
-    message(FATAL_ERROR
-        "libmaxminddb not found; install libmaxminddb-dev (Ubuntu/Debian)")
+if(NOT WIN32)
+    find_path(MW_MAXMINDDB_INCLUDE maxminddb.h)
+    find_library(MW_MAXMINDDB_LIBRARY maxminddb)
+    if(NOT MW_MAXMINDDB_INCLUDE OR NOT MW_MAXMINDDB_LIBRARY)
+        message(FATAL_ERROR
+            "libmaxminddb not found; install libmaxminddb-dev (Ubuntu/Debian)")
+    endif()
 endif()
 
 # X11 for the global panic hotkey helper (F21, M11.5): system library, no
 # download. The helper is the only X11 client we add on purpose.
-find_library(MW_X11_LIBRARY X11)
-if(NOT MW_X11_LIBRARY)
-    message(FATAL_ERROR "libX11 not found; install libx11-dev (Ubuntu/Debian)")
+if(NOT WIN32)
+    find_library(MW_X11_LIBRARY X11)
+    if(NOT MW_X11_LIBRARY)
+        message(FATAL_ERROR "libX11 not found; install libx11-dev (Ubuntu/Debian)")
+    endif()
 endif()
 
 # Encrypts the site history (F6/M7.1). libsodium, owner-approved in AGENTS.md §3.
-find_path(MW_SODIUM_INCLUDE sodium.h)
-find_library(MW_SODIUM_LIBRARY sodium)
-if(NOT MW_SODIUM_INCLUDE OR NOT MW_SODIUM_LIBRARY)
-    message(FATAL_ERROR
-        "libsodium not found; install libsodium-dev (Ubuntu/Debian)")
+if(NOT WIN32)
+    find_path(MW_SODIUM_INCLUDE sodium.h)
+    find_library(MW_SODIUM_LIBRARY sodium)
+    if(NOT MW_SODIUM_INCLUDE OR NOT MW_SODIUM_LIBRARY)
+        message(FATAL_ERROR
+            "libsodium not found; install libsodium-dev (Ubuntu/Debian)")
+    endif()
 endif()
 
 # AGENTS.md §8 hardening. An INTERFACE target keeps these on our code only:
@@ -61,6 +69,7 @@ configure_file(
     ${CMAKE_BINARY_DIR}/include/mw/branding.h
 )
 
+if(NOT WIN32)
 add_library(mw_common STATIC
     src/common/version.c
     src/common/err.c
@@ -110,8 +119,10 @@ target_link_libraries(mw_common PRIVATE mw_hardening CURL::libcurl
     OpenSSL::SSL OpenSSL::Crypto ${MW_MAXMINDDB_LIBRARY}
     ${MW_SODIUM_LIBRARY})
 
+endif()
+
 include(CTest)
-if(BUILD_TESTING)
+if(BUILD_TESTING AND NOT WIN32)
     add_subdirectory(tests)
 endif()
 
@@ -126,6 +137,19 @@ FetchContent_Declare(cui
 )
 FetchContent_MakeAvailable(cui)
 set_target_properties(cui PROPERTIES C_EXTENSIONS ON)
+
+# Windows (M12.1): only the CUI smoke-test window builds so far. The full
+# application follows with the Windows backends (M12.2-M12.4); everything
+# below this point is Linux-only and must not configure on Windows.
+if(WIN32)
+    add_executable(${MW_PRODUCT_SLUG}-win src/win/main.c)
+    cui_app_target(${MW_PRODUCT_SLUG}-win)
+    target_include_directories(${MW_PRODUCT_SLUG}-win PRIVATE
+        ${CMAKE_BINARY_DIR}/include
+        ${CMAKE_SOURCE_DIR}/include)
+    target_link_libraries(${MW_PRODUCT_SLUG}-win PRIVATE cui::cui)
+    return()
+endif()
 
 add_executable(${MW_PRODUCT_SLUG}
     src/ui/main.c

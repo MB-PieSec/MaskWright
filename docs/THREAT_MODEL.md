@@ -224,6 +224,12 @@ public IP. It does not change the IP; it aligns everything around it.
   see the session (the documented path there is a desktop shortcut bound
   to `maskwrightctl panic`, see `docs/HOTKEY.md`).
 
+- Windows smoke build (M12.1): `maskwright-win.exe` is a CUI hello window
+  only — no daemon, IPC, network, or firewall code linked. It exists to
+  prove the Windows toolchain path before the backends land (M12.2+,
+  building on the verified MinGW-w64/Wine result recorded in
+  `docs/WINDOWS.md`).
+
 - Fingerprint consistency (M10.6): the daemon derives a deterministic
   per-profile seed (profile name hash); the extension derives stable
   canvas/audio perturbation, screen properties, same-family UA version

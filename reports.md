@@ -6266,3 +6266,58 @@ The Global panic shortcut section (status + Start/Stop) on the Kill switch setti
 M12.1: Windows build of UI/CUI. Not started; waiting for your confirmation of M11.5.
 
 Confirmed by owner: 2026-12-15
+
+## Task M12.1: Windows build of UI/CUI — 2026-12-15 23:33 +0330 — awaiting your confirmation
+
+**What I did**
+Proved the Windows build path end to end. There is now a MinGW-w64 cross toolchain file and a small smoke-test program (`maskwright-win`) that opens a CUI window on Windows — title from the branding macro, a heading, two lines of text, and a working Close button. To make the Windows configure succeed, the Linux-only parts (curl/OpenSSL/maxminddb/libsodium/X11 finds, the common library, and the tests) are now guarded with `if(NOT WIN32)`, and on Windows the build stops after the smoke target; the Linux build_configure and tests are unchanged. The full application is intentionally not ported yet: daemon, named-pipe IPC, WFP firewall, and timezone follow in M12.2–M12.4. I built this with a MinGW-w64 GCC 13 toolchain extracted under /tmp (no system install was needed from my side) and ran the result under Wine.
+
+**Files changed**
+- `src/win/main.c` — new: the CUI smoke window (product name from the branding macro, Close button).
+- `cmake/mingw-w64-x86_64.toolchain.cmake` — new: MinGW-w64 cross toolchain (compiler overridable, find-root presettable).
+- `CMakeLists.txt` — Linux-only dependency finds and `mw_common`/tests guarded by `NOT WIN32`; on Windows only the `maskwright-win` target is built, then configure returns.
+- `docs/WINDOWS.md` — new: status, cross-build and native-build commands, what is not ported yet.
+- `docs/THREAT_MODEL.md` — Windows smoke-build entry.
+- `docs/screenshots/win-hello.png` — the smoke window rendered under Wine.
+- `docs/PROGRESS.md` — M12.1 status.
+
+**How I verified it**
+- Linux: `cmake --build /tmp/opencode/build-mw -j` clean under `-Wall -Wextra -Wpedantic -Werror` after the CMake guards, and `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — **52/52 pass** (51 run, `integration_killswitch` skipped as designed).
+- Windows cross-build: configured with the new toolchain file (MinGW-w64 GCC 13, extracted locally under /tmp) and built `maskwright-win.exe` — `file` reports a PE32+ GUI x86-64 executable, with CUI's Win32 backend compiled in.
+- Ran it under Wine with `CUI_SCREENSHOT` and inspected the capture: the window shows the product title, heading, text, and Close button.
+
+**How YOU can verify it**
+One-time toolchain install (the only sudo step):
+```
+sudo apt install gcc-mingw-w64-x86-64
+```
+Cross-build and run it:
+```
+cd ~/MaskWright
+cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake
+cmake --build build-win
+CUI_SCREENSHOT=/tmp/win-hello.png CUI_SCREENSHOT_FRAMES=180 wine build-win/maskwright-win.exe
+xdg-open /tmp/win-hello.png
+```
+Or simply look at the captured window committed with this task:
+```
+xdg-open docs/screenshots/win-hello.png
+```
+
+**UI delivered**
+The smoke-test window itself (the M12.1 deliverable). The full CUI application screens are not ported yet — they arrive with the Windows backends in M12.2–M12.4, since they need the named-pipe IPC from M12.3 to talk to anything.
+
+**Not tested / known gaps**
+- Not run on a native Windows machine or with MSVC; verified via MinGW-w64 cross-compile plus Wine on Linux. Native-build instructions are in `docs/WINDOWS.md`.
+- The toolchain I used was extracted under /tmp rather than system-installed; with the apt package installed the same commands use plain compiler names from the toolchain file (untested that exact path here).
+- Nothing else Windows-shaped exists yet: no assert on window behaviour beyond rendering, no DPI/multi-monitor checks (CUI upstream tests those).
+
+**Risks or decisions I made**
+- Scoped M12.1 to the smoke window: porting the full UI before its Windows backends exist would mean stubbing the daemon client, which is throwaway work M12.3 would replace anyway.
+- The CMake guards skip (rather than stub) every Linux-only target on Windows, so a Windows configure can never half-build the daemon stack.
+- Kept the toolchain file preset-friendly (compiler/find-root overrides) because that is how I verified it from an extracted tree; a system install needs no overrides.
+
+**Proposed next task**
+M12.2: WFP firewall backend + persistent boot filters. Not started; waiting for your confirmation of M12.1.
+
+Confirmed by owner: 2026-12-15
