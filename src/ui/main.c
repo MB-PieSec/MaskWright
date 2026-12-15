@@ -196,6 +196,18 @@ int main(void)
                 dashboard.history.ok =
                     read_history(socket_path, &dashboard.history);
                 dashboard.history.checked = 1;
+                /* The browsable list (M7.4) is only needed on its page, and is
+                 * re-read whenever the count changed under us. */
+                if (dashboard.tab == 5 && dashboard.history.ok &&
+                    !dashboard.history.locked) {
+                    if (!dashboard.history.sites_loaded ||
+                        dashboard.history.sites_count !=
+                            dashboard.history.count)
+                        dashboard.history.sites_loaded =
+                            read_sites(socket_path, &dashboard.history);
+                } else {
+                    dashboard.history.sites_loaded = 0;
+                }
                 /* Site mismatch (M7.3): one dialog per newly blocked site. A
                  * sequence number lower than the last one means the daemon
                  * restarted and counted from zero again. */

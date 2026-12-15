@@ -107,6 +107,7 @@ states=(
     history-loading
     history-unlocked
     history-unreachable
+    history-list
     history-mismatch
 )
 

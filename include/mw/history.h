@@ -80,6 +80,14 @@ mw_err mw_history_put(mw_history *h, const char *host, const char *ip);
 /* The record for host, or NULL when it is unknown or the store is locked. */
 const mw_history_site *mw_history_find(const mw_history *h, const char *host);
 
+/* Removes host's record from memory (MW_ERR_NOTFOUND when it is not there).
+ * Call mw_history_save afterwards to persist the change. */
+mw_err mw_history_forget(mw_history *h, const char *host);
+
+/* Drops every record from memory, keeping the key so an empty store can be
+ * saved over the old file. MW_ERR_INVALID while locked. */
+mw_err mw_history_wipe(mw_history *h);
+
 int mw_history_unlocked(const mw_history *h);
 size_t mw_history_count(const mw_history *h);
 

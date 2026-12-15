@@ -432,9 +432,36 @@ int main(void)
         MW_CHECK(log.mismatches == 2 && log.visits == 1);
         MW_CHECK(mw_dns_set_exempt(dns, NULL, 0) == MW_OK);
 
+        /* "Allow once" (M7.4) lets the same site through without touching the
+         * store; clearing the list restores the halt. */
+        {
+            const char *allow[1];
+
+            allow[0] = "seen.test";
+            MW_CHECK(mw_dns_set_allow(dns, allow, 1) == MW_OK);
+            qlen = make_named_query(q, 0x6666, "seen.test");
+            MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                            sizeof to) == (ssize_t)qlen);
+            pid = fake_upstream(up, 0);
+            MW_CHECK(mw_dns_handle(dns) == MW_OK);
+            MW_CHECK(wait_ok(pid));
+            n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+            MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 0);
+            MW_CHECK(log.mismatches == 2 && log.visits == 1);
+
+            MW_CHECK(mw_dns_set_allow(dns, NULL, 0) == MW_OK);
+            qlen = make_named_query(q, 0x7777, "seen.test");
+            MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                            sizeof to) == (ssize_t)qlen);
+            MW_CHECK(mw_dns_handle(dns) == MW_OK);
+            n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+            MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 5);
+            MW_CHECK(log.mismatches == 3);
+        }
+
         /* A locked store means no site checks at all. */
         MW_CHECK(mw_history_lock(&history) == MW_OK);
-        qlen = make_named_query(q, 0x6666, "seen.test");
+        qlen = make_named_query(q, 0x8888, "seen.test");
         MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
                         sizeof to) == (ssize_t)qlen);
         pid = fake_upstream(up, 0);
@@ -442,12 +469,14 @@ int main(void)
         MW_CHECK(wait_ok(pid));
         n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
         MW_CHECK(n == (ssize_t)qlen && (reply[3] & 0x0f) == 0);
-        MW_CHECK(log.mismatches == 2 && log.visits == 1);
+        MW_CHECK(log.mismatches == 3 && log.visits == 1);
 
         /* Setting validation. */
         exempt[0] = "";
         MW_CHECK(mw_dns_set_exempt(dns, exempt, 1) == MW_ERR_INVALID);
         MW_CHECK(mw_dns_set_exempt(NULL, exempt, 1) == MW_ERR_INVALID);
+        MW_CHECK(mw_dns_set_allow(dns, exempt, 1) == MW_ERR_INVALID);
+        MW_CHECK(mw_dns_set_allow(NULL, exempt, 1) == MW_ERR_INVALID);
         MW_CHECK(mw_dns_set_history(dns, &history, NULL, NULL) == MW_OK);
         (void)unlink(path);
     }

@@ -353,6 +353,28 @@ int demo_apply(dashboard_state *d, const char *name)
         d->history.ok = 0;
         return 1;
     }
+    if (strcmp(name, "history-list") == 0) {
+        static const char *const hosts[] = {
+            "bank.example",       "shop.example.co.uk", "mail.example.net",
+            "news.example.org",   "forum.example.com",  "wiki.example.dev"
+        };
+        size_t i;
+
+        d->tab = 5;
+        d->history.locked = 0;
+        d->history.exists = 1;
+        for (i = 0; i < sizeof hosts / sizeof hosts[0]; i++) {
+            (void)snprintf(d->history.sites[i].host,
+                           sizeof d->history.sites[i].host, "%s", hosts[i]);
+            (void)snprintf(d->history.sites[i].ip,
+                           sizeof d->history.sites[i].ip, "203.0.113.%zu",
+                           i + 1);
+        }
+        d->history.sites_count = sizeof hosts / sizeof hosts[0];
+        d->history.sites_loaded = 1;
+        d->history.count = d->history.sites_count;
+        return 1;
+    }
     if (strcmp(name, "history-mismatch") == 0) {
         site_mismatch *m = &d->history.mismatch;
 

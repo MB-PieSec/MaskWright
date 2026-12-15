@@ -55,7 +55,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M7.1  | Encrypted history file (libsodium) + unlock flow                                                                                                | confirmed |
 | M7.2  | PSL domain extraction                                                                                                                           | confirmed |
 | M7.3  | Mismatch detection in the resolver (halt) + UI dialog with descriptive message                                                                  | confirmed |
-| M7.4  | Allow once / remember / block actions, wipe/export/forget                                                                                       | pending   |
+| M7.4  | Allow once / remember / block actions, wipe/export/forget                                                                                       | confirmed |
 | M8.1  | TZ backend (Linux timedate1 D-Bus), store/revert original                                                                                       | pending   |
 | M8.2  | Global toggle + auto-revert + panic revert                                                                                                      | pending   |
 | M8.3  | Profile-driven timezone modes                                                                                                                   | pending   |

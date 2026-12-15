@@ -123,6 +123,11 @@ typedef struct history_state {
     int exists;   /* a history file exists */
     size_t count; /* remembered sites, 0 while locked */
     char passphrase[MW_HISTORY_PASS_MAX + 1];
+    /* The remembered sites (M7.4), read only while unlocked. sites_loaded is
+     * 0 until a read succeeded, and again whenever the count changed. */
+    mw_history_site sites[MW_HISTORY_MAX];
+    size_t sites_count;
+    int sites_loaded;
     /* Newest site the resolver refused for a changed IP (M7.3). The dialog
      * opens once per seq, so a browser retrying the same name is quiet. */
     site_mismatch mismatch;

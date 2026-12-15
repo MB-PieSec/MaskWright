@@ -150,6 +150,11 @@ struct daemon {
     char mismatch_seen_where[96];
     char mismatch_now_ip[MW_HISTORY_IP_MAX];
     char mismatch_now_where[96];
+    /* Sites the user allowed once (M7.4): the resolver lets them through but
+     * the store keeps the old IP. Memory only; cleared when the identity
+     * changes and when the history is locked or reopened. */
+    char allow_sites[MW_DNS_ALLOW_MAX][MW_HISTORY_HOST_MAX];
+    size_t allow_count;
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -367,6 +372,8 @@ static size_t json_escape(char *out, size_t cap, const char *in, size_t len)
 
         if (ch == '\n')
             seq = "\\n";
+        else if (ch == '\t')
+            seq = "\\t";
         else if (ch == '\\')
             seq = "\\\\";
         else if (ch == '"')
@@ -968,6 +975,19 @@ static void sync_dns_exempt(struct daemon *d)
         log_line(d, MW_LOG_WARN, "site check: cannot set exempt hosts");
 }
 
+/* The "allow once" list (M7.4) lives in the daemon and is mirrored to the
+ * resolver here, like the exempt hosts. */
+static void sync_dns_allow(struct daemon *d)
+{
+    const char *hosts[MW_DNS_ALLOW_MAX];
+    size_t i;
+
+    for (i = 0; i < d->allow_count; i++)
+        hosts[i] = d->allow_sites[i];
+    if (mw_dns_set_allow(d->dns, hosts, d->allow_count) != MW_OK)
+        log_line(d, MW_LOG_WARN, "site check: cannot set allowed sites");
+}
+
 /* Site memory (M7.3). A new site is recorded with the current IP; a site
  * remembered with another IP was already refused by the resolver, and this
  * reports it for the UI and the log. */
@@ -1051,6 +1071,7 @@ static void apply_rules(struct daemon *d)
         /* Site memory (M7.3) runs on the same identity as the rules. */
         (void)mw_dns_set_history(d->dns, &d->history, on_site, d);
         sync_dns_exempt(d);
+        sync_dns_allow(d);
     }
 }
 
@@ -1232,6 +1253,54 @@ static void reply_mismatch(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     (void)mw_ipc_conn_send(conn, buf, (size_t)n);
 }
 
+/* One page of the remembered sites (M7.4). The IPC body is 64 KiB, so the
+ * list travels as "host<TAB>ip\n" lines in bounded chunks: offset is the
+ * first record index, next the index after the last line included. Host and
+ * IP are validated on the way into the store, but escaped anyway. */
+static void reply_sites(struct daemon *d, mw_ipc_conn *conn,
+                        const mw_json_obj *req, uint64_t id)
+{
+    /* Escaping can double a byte (quote, backslash), and the parser caps a
+     * decoded string at MW_JSON_STR_MAX - 1. */
+    char chunk[(MW_JSON_STR_MAX - 2) / 2];
+    char esc[2 * MW_JSON_STR_MAX];
+    char buf[2 * MW_JSON_STR_MAX + 160];
+    uint64_t offset = 0;
+    size_t used = 0;
+    size_t i;
+    int n;
+
+    if (d->history.locked) {
+        reply_error(d, conn, id, "history locked");
+        return;
+    }
+    (void)mw_json_uint(req, "offset", &offset);
+    if (offset > d->history.count)
+        offset = d->history.count;
+    for (i = (size_t)offset; i < d->history.count; i++) {
+        char line[MW_HISTORY_HOST_MAX + MW_HISTORY_IP_MAX + 3];
+        int len = snprintf(line, sizeof line, "%s\t%s\n",
+                           d->history.sites[i].host,
+                           d->history.sites[i].ip);
+
+        if (len < 0 || used + (size_t)len > sizeof chunk)
+            break;
+        memcpy(chunk + used, line, (size_t)len);
+        used += (size_t)len;
+    }
+    chunk[used] = '\0';
+    json_escape(esc, sizeof esc, chunk, used);
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"total\":%zu,\"next\":%zu,"
+                 "\"chunk\":\"%s\"}",
+                 (unsigned long long)id, d->history.count, i, esc);
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "sites reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
 static int hex_nibble(char c)
 {
     if (c >= '0' && c <= '9')
@@ -1298,6 +1367,7 @@ static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
     }
     apply_rules(d); /* the resolver plane returns with the unlock */
     d->store_warned = 0;
+    d->allow_count = 0; /* a new session starts with no one-off allowances */
     log_line(d, MW_LOG_INFO, "site history %s over ipc: %zu site(s)",
              create ? "created" : "unlocked", mw_history_count(&d->history));
     reply_ok(conn, id);
@@ -1310,8 +1380,116 @@ static void handle_history_lock(struct daemon *d, mw_ipc_conn *conn,
     /* Site checks are off now, so a pending mismatch no longer blocks
      * anything: do not let the UI show it as if it still did. */
     d->mismatch_site[0] = '\0';
+    d->allow_count = 0;
     apply_rules(d);
     log_line(d, MW_LOG_INFO, "site history locked; site checks off");
+    reply_ok(conn, id);
+}
+
+/* Drops one site (M7.4). The store keeps the change only when the save after
+ * it succeeds; on a write error the record is already gone from memory, which
+ * the next successful save makes consistent. */
+static void handle_forget(struct daemon *d, mw_ipc_conn *conn,
+                          const mw_json_obj *req, uint64_t id)
+{
+    const char *host = mw_json_str(req, "host");
+
+    if (!host ||
+        mw_history_forget(&d->history, host) != MW_OK ||
+        mw_history_save(&d->history) != MW_OK) {
+        reply_error(d, conn, id, "cannot forget site");
+        return;
+    }
+    log_line(d, MW_LOG_INFO, "site history: forgot %s", host);
+    reply_ok(conn, id);
+}
+
+static void handle_history_wipe(struct daemon *d, mw_ipc_conn *conn,
+                                uint64_t id)
+{
+    if (mw_history_wipe(&d->history) != MW_OK ||
+        mw_history_save(&d->history) != MW_OK) {
+        reply_error(d, conn, id, "cannot wipe history");
+        return;
+    }
+    d->mismatch_site[0] = '\0';
+    d->allow_count = 0;
+    apply_rules(d);
+    log_line(d, MW_LOG_WARN, "site history wiped over ipc");
+    reply_ok(conn, id);
+}
+
+/* The mismatch actions (M7.4). Only the site the daemon just reported can be
+ * acted on: a client cannot use this to edit the store or the rule list for an
+ * arbitrary host. mode 0 allows this visit, 1 remembers the current IP, 2 adds
+ * a block rule that the resolver and the Rules page both see. */
+static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
+                               const mw_json_obj *req, uint64_t id)
+{
+    const char *site = mw_json_str(req, "site");
+    uint64_t mode;
+
+    if (!site || !mw_json_uint(req, "mode", &mode) || mode > 2) {
+        reply_error(d, conn, id, "invalid site action");
+        return;
+    }
+    if (d->history.locked) {
+        reply_error(d, conn, id, "history locked");
+        return;
+    }
+    if (strcmp(site, d->mismatch_site) != 0) {
+        reply_error(d, conn, id, "no such mismatch");
+        return;
+    }
+    if (mode == 0) {
+        if (d->allow_count == MW_DNS_ALLOW_MAX) {
+            reply_error(d, conn, id, "too many allowed sites");
+            return;
+        }
+        (void)snprintf(d->allow_sites[d->allow_count], MW_HISTORY_HOST_MAX,
+                       "%s", site);
+        d->allow_count++;
+        log_line(d, MW_LOG_INFO, "site check: %s allowed once", site);
+    } else if (mode == 1) {
+        if (d->mismatch_now_ip[0] == '\0' ||
+            mw_history_put(&d->history, site, d->mismatch_now_ip) != MW_OK ||
+            mw_history_save(&d->history) != MW_OK) {
+            reply_error(d, conn, id, "cannot remember site");
+            return;
+        }
+        log_line(d, MW_LOG_INFO, "site check: %s remembered with %s", site,
+                 d->mismatch_now_ip);
+    } else {
+        mw_rule rule;
+        size_t i;
+
+        memset(&rule, 0, sizeof rule);
+        rule.match = MW_RULE_SITE;
+        (void)snprintf(rule.pattern, sizeof rule.pattern, "%s", site);
+        rule.action = MW_RULE_BLOCK;
+        for (i = 0; i < d->rules.count; i++) {
+            if (d->rules.items[i].match == MW_RULE_SITE &&
+                d->rules.items[i].action == MW_RULE_BLOCK &&
+                strcmp(d->rules.items[i].pattern, site) == 0)
+                break;
+        }
+        if (i == d->rules.count) {
+            if (d->rules.count == MW_RULE_MAX) {
+                reply_error(d, conn, id, "rule list is full");
+                return;
+            }
+            d->rules.items[d->rules.count++] = rule;
+            if (mw_rules_save(d->rules_path, &d->rules) != MW_OK) {
+                d->rules.count--;
+                reply_error(d, conn, id, "cannot save the block rule");
+                return;
+            }
+        }
+        log_line(d, MW_LOG_WARN, "site check: %s blocked by a new rule",
+                 site);
+    }
+    d->mismatch_site[0] = '\0';
+    apply_rules(d);
     reply_ok(conn, id);
 }
 
@@ -1424,6 +1602,22 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "lock-history") == 0) {
         handle_history_lock(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "history-sites") == 0) {
+        reply_sites(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "forget-site") == 0) {
+        handle_forget(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "wipe-history") == 0) {
+        handle_history_wipe(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "site-action") == 0) {
+        handle_site_action(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "dns-settings") == 0) {
@@ -1577,6 +1771,8 @@ static void check_ip(struct daemon *d, const char *reason)
         log_line(d, MW_LOG_INFO, "public IP %s (v%d, tunnel %s, %s)",
                  ip.address, (int)ip.family,
                  d->state.tunnel ? "yes" : "no", reason);
+        /* "Allow once" was for one identity; a new one faces the check again. */
+        d->allow_count = 0;
         fetch_geo(d);
         broadcast(d);
     }

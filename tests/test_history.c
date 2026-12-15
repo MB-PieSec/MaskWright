@@ -73,6 +73,8 @@ int main(void)
     MW_CHECK(mw_history_save(&h) == MW_ERR_INVALID); /* nothing to encrypt */
     MW_CHECK(mw_history_put(&h, "example.com", "203.0.113.7") ==
              MW_ERR_INVALID); /* locked */
+    MW_CHECK(mw_history_forget(&h, "example.com") == MW_ERR_INVALID);
+    MW_CHECK(mw_history_wipe(&h) == MW_ERR_INVALID);
 
     /* Creating needs a real passphrase (MW_HISTORY_PASS_MIN). */
     MW_CHECK(mw_history_create(&h, "short") == MW_ERR_INVALID);
@@ -98,6 +100,20 @@ int main(void)
     MW_CHECK(mw_history_put(&h, "bad\nhost", "") == MW_ERR_INVALID);
     MW_CHECK(mw_history_put(&h, "bad\thost", "") == MW_ERR_INVALID);
     MW_CHECK(mw_history_put(&h, "", "") == MW_ERR_INVALID);
+
+    /* Forget drops one record (M7.4); wipe drops the rest but keeps the key so
+     * the empty store can still be saved. */
+    MW_CHECK(mw_history_forget(&h, "unknown.example") == MW_ERR_NOTFOUND);
+    MW_CHECK(mw_history_forget(&h, "example.com") == MW_OK);
+    MW_CHECK(mw_history_count(&h) == 1);
+    MW_CHECK(mw_history_find(&h, "example.com") == NULL);
+    MW_CHECK(mw_history_put(&h, "example.com", "198.51.100.4") == MW_OK);
+    MW_CHECK(mw_history_wipe(&h) == MW_OK);
+    MW_CHECK(mw_history_count(&h) == 0);
+    MW_CHECK(mw_history_find(&h, "bank.example") == NULL);
+    MW_CHECK(mw_history_save(&h) == MW_OK);
+    MW_CHECK(mw_history_put(&h, "example.com", "198.51.100.4") == MW_OK);
+    MW_CHECK(mw_history_put(&h, "bank.example", "203.0.113.7") == MW_OK);
 
     MW_CHECK(mw_history_save(&h) == MW_OK);
 

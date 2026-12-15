@@ -493,6 +493,32 @@ const mw_history_site *mw_history_find(const mw_history *h, const char *host)
     return NULL;
 }
 
+mw_err mw_history_forget(mw_history *h, const char *host)
+{
+    size_t i;
+
+    if (!h || !host || h->locked)
+        return MW_ERR_INVALID;
+    for (i = 0; i < h->count; i++) {
+        if (strcmp(h->sites[i].host, host) == 0) {
+            memmove(&h->sites[i], &h->sites[i + 1],
+                    (h->count - i - 1) * sizeof h->sites[0]);
+            h->count--;
+            memset(&h->sites[h->count], 0, sizeof h->sites[0]);
+            return MW_OK;
+        }
+    }
+    return MW_ERR_NOTFOUND;
+}
+
+mw_err mw_history_wipe(mw_history *h)
+{
+    if (!h || h->locked)
+        return MW_ERR_INVALID;
+    free_sites(h); /* zeroes the records before freeing them */
+    return MW_OK;
+}
+
 int mw_history_unlocked(const mw_history *h)
 {
     return h && !h->locked;

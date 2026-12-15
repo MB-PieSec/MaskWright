@@ -72,9 +72,28 @@ Not every name is a site:
 
 Known limits: only the first question of a packet is checked; a name that is
 itself a public suffix or longer than a history record is forwarded unchecked;
-`maskwright-run`-style per-app intent is not distinguished; and until M7.4
-there is no allow-once/remember/block action, so the only escape is locking the
-history (which switches site checks off).
+and `maskwright-run`-style per-app intent is not distinguished.
+
+## Acting on a blocked site (M7.4)
+
+The dialog the daemon's mismatch opens offers three actions, all refused unless
+the name is the one the daemon most recently blocked:
+
+- **Allow once** adds the name to an in-memory allow list in the resolver
+  (16 names at most). The store keeps the old IP, so the name is not
+  re-recorded and the warning returns once the identity changes; the list is
+  cleared on an IP change, a history lock/unlock, and a daemon restart.
+- **Remember** rewrites the record to the current IP (`mw_history_put` +
+  save): the site is treated as belonging to the new identity from now on.
+- **Block** appends a `site <host> -> block` rule to the user rule set, saves
+  it, and re-applies the rules, so the resolver refuses the name outright and
+  the rule is visible and editable on the Rules page. Like every site rule it
+  lives in the plaintext rules file.
+
+The Site history page lists the store's records (paged over IPC, `host<TAB>ip`
+lines), with per-site **Forget**, **Wipe history** behind a confirmation, and
+**Export** to a plaintext `host<TAB>ip` file (mode 0600, atomic rename) with a
+visible warning that the export is not encrypted.
 
 ## DNS-over-HTTPS upstream (M4.5a)
 

@@ -16,6 +16,7 @@
 
 #define MW_DNS_MSG_MAX     4096 /* larger UDP replies are dropped, not truncated */
 #define MW_DNS_EXEMPT_MAX  8 /* hosts the site check must never block */
+#define MW_DNS_ALLOW_MAX   16 /* "allow once" hosts, cleared on identity change */
 #define MW_DNS_HOST_MAX    256
 
 typedef struct mw_dns mw_dns;
@@ -82,6 +83,12 @@ mw_err mw_dns_set_history(mw_dns *dns, const mw_history *history,
  * change or the daemon could never notice it. Hostnames only, lower case.
  * Replaces the whole list; count 0 clears it. */
 mw_err mw_dns_set_exempt(mw_dns *dns, const char *const *hosts, size_t count);
+
+/* Names the site check lets through without touching the store: the "allow
+ * once" action in the mismatch dialog (M7.4). A known site stays remembered
+ * with its old IP, so the warning returns once the identity changes; the
+ * daemon clears the list on an IP change, lock and unlock. */
+mw_err mw_dns_set_allow(mw_dns *dns, const char *const *hosts, size_t count);
 
 void mw_dns_close(mw_dns *dns);
 

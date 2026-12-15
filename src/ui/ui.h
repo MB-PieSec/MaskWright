@@ -249,6 +249,26 @@ typedef struct ui_strings {
     const char *mismatch_why;
     const char *mismatch_hint;
     const char *mismatch_close;
+    const char *mismatch_allow_once;
+    const char *mismatch_remember;
+    const char *mismatch_block;
+    const char *mismatch_allowed_toast;
+    const char *mismatch_remembered_toast;
+    const char *mismatch_blocked_toast;
+    const char *history_sites_heading;
+    const char *history_sites_loading;
+    const char *history_sites_empty;
+    const char *history_forget;
+    const char *history_forgot_toast;
+    const char *history_export_name_format;
+    const char *history_export_hint;
+    const char *history_export_saved;
+    const char *history_export_failed;
+    const char *history_wipe;
+    const char *history_wipe_title;
+    const char *history_wipe_description;
+    const char *history_wipe_confirm;
+    const char *history_wiped_toast;
 } ui_strings;
 
 extern const ui_strings text;
@@ -270,7 +290,8 @@ void draw_history(cui_ctx *ui, const char *socket_path,
                   dashboard_state *dashboard);
 /* The site-mismatch dialog (M7.3), drawn on every frame regardless of tab: it
  * explains a request the resolver refused and closes on its own flag. */
-void draw_mismatch_dialog(cui_ctx *ui, dashboard_state *dashboard);
+void draw_mismatch_dialog(cui_ctx *ui, const char *socket_path,
+                          dashboard_state *dashboard);
 
 /* Fills d with a fixed state from MW_UI_DEMO_STATE (demo.c). 1 when the name
  * was known. Only the screenshot harness sets that variable. */

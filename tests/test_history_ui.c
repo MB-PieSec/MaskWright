@@ -9,6 +9,8 @@
 #include <cui/cui_render.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int failed;
 
@@ -23,14 +25,14 @@ static void frames(cui_ctx *ui, dashboard_state *d, int n)
     for (i = 0; i < n; i++) {
         cui_begin_frame(ui, 1.0f / 60.0f);
         draw_history(ui, "/tmp/no-such-socket", d);
-        draw_mismatch_dialog(ui, d);
+        draw_mismatch_dialog(ui, "/tmp/no-such-socket", d);
         cui_end_frame(ui);
     }
 }
 
-static void click(cui_ctx *ui, dashboard_state *d, const char *id)
+static void click_id(cui_ctx *ui, dashboard_state *d, cui_id id)
 {
-    cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
+    cui_rect r = cui_get_rect(ui, id);
 
     cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
     frames(ui, d, 1);
@@ -38,6 +40,23 @@ static void click(cui_ctx *ui, dashboard_state *d, const char *id)
     frames(ui, d, 1);
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
     frames(ui, d, 3);
+}
+
+static void click(cui_ctx *ui, dashboard_state *d, const char *id)
+{
+    click_id(ui, d, cui_make_id(ui, id));
+}
+
+/* A dialog's children are built inside its id scope, so finding one by label
+ * means reproducing that scope first. */
+static cui_id dialog_child(cui_ctx *ui, const char *title, const char *label)
+{
+    cui_id id;
+
+    cui_push_id_int(ui, (int)(cui_make_id(ui, title) ^ 0xD1A106u));
+    id = cui_make_id(ui, label);
+    cui_pop_id(ui);
+    return id;
 }
 
 int main(void)
@@ -97,6 +116,44 @@ int main(void)
     CHECK(d.history.notice == text.history_unavailable);
     CHECK(d.history.notice_tone == CUI_TONE_DANGER);
 
+    /* The site list (M7.4): each row has its own Forget button, and a missing
+     * daemon reports the failure instead of pretending it worked. */
+    d.history.notice = NULL;
+    d.history.count = 2;
+    d.history.sites_count = 2;
+    d.history.sites_loaded = 1;
+    (void)snprintf(d.history.sites[0].host, sizeof d.history.sites[0].host,
+                   "bank.example");
+    (void)snprintf(d.history.sites[0].ip, sizeof d.history.sites[0].ip,
+                   "203.0.113.7");
+    (void)snprintf(d.history.sites[1].host, sizeof d.history.sites[1].host,
+                   "shop.example.co.uk");
+    (void)snprintf(d.history.sites[1].ip, sizeof d.history.sites[1].ip,
+                   "198.51.100.4");
+    frames(ui, &d, 3);
+    {
+        char forget_id[64];
+
+        (void)snprintf(forget_id, sizeof forget_id,
+                       "%s###forget-bank.example", text.history_forget);
+        click(ui, &d, forget_id);
+    }
+    CHECK(d.history.notice == text.action_failed);
+    CHECK(d.history.notice_tone == CUI_TONE_DANGER);
+    CHECK(!d.history.sites_loaded); /* the next poll re-reads the list */
+    d.history.sites_loaded = 1;
+    d.history.notice = NULL;
+
+    /* Wipe asks first; confirming needs the daemon and reports the failure. */
+    d.history.notice = NULL;
+    frames(ui, &d, 2);
+    click(ui, &d, text.history_wipe);
+    frames(ui, &d, 2);
+    click_id(ui, &d, dialog_child(ui, text.history_wipe_title,
+                                  text.history_wipe_confirm));
+    CHECK(d.history.notice == text.action_failed);
+    CHECK(d.history.notice_tone == CUI_TONE_DANGER);
+
     /* The mismatch dialog (M7.3) shows the remembered and current identity and
      * closes on its button without reopening for the same sequence number. */
     d.history.ok = 1;
@@ -117,8 +174,31 @@ int main(void)
     d.history.mismatch_seen = 1;
     d.history.mismatch_dialog = true;
     frames(ui, &d, 3);
-    click(ui, &d, text.mismatch_close);
+    click_id(ui, &d, dialog_child(ui, text.mismatch_title, text.mismatch_close));
     CHECK(!d.history.mismatch_dialog);
+
+    /* Each of the three actions (M7.4) goes to the daemon; with no daemon the
+     * dialog still closes and the failure is reported. */
+    d.history.mismatch_dialog = true;
+    d.history.notice = NULL;
+    frames(ui, &d, 2);
+    click_id(ui, &d, dialog_child(ui, text.mismatch_title, text.mismatch_allow_once));
+    CHECK(!d.history.mismatch_dialog);
+    CHECK(d.history.notice == text.action_failed);
+
+    d.history.mismatch_dialog = true;
+    d.history.notice = NULL;
+    frames(ui, &d, 2);
+    click_id(ui, &d, dialog_child(ui, text.mismatch_title, text.mismatch_remember));
+    CHECK(!d.history.mismatch_dialog);
+    CHECK(d.history.notice == text.action_failed);
+
+    d.history.mismatch_dialog = true;
+    d.history.notice = NULL;
+    frames(ui, &d, 2);
+    click_id(ui, &d, dialog_child(ui, text.mismatch_title, text.mismatch_block));
+    CHECK(!d.history.mismatch_dialog);
+    CHECK(d.history.notice == text.action_failed);
 
     /* A dialog flag with no site (the daemon locked the history) draws
      * nothing and must not crash. */
@@ -126,6 +206,49 @@ int main(void)
     d.history.mismatch_dialog = true;
     frames(ui, &d, 2);
     CHECK(d.history.mismatch_dialog); /* untouched: nothing to close */
+
+    /* The site list parser and the export (M7.4): a broken chunk must not be
+     * half-accepted, and the names the actions send must be plain. */
+    {
+        history_state parsed;
+        char file[256];
+        char body[128];
+        struct stat st;
+        FILE *fp;
+        size_t n;
+
+        memset(&parsed, 0, sizeof parsed);
+        CHECK(add_sites_chunk("bank.example\t203.0.113.7\n"
+                              "shop.example.co.uk\t198.51.100.4\n",
+                              &parsed));
+        CHECK(parsed.sites_count == 2);
+        CHECK(strcmp(parsed.sites[1].host, "shop.example.co.uk") == 0);
+        CHECK(strcmp(parsed.sites[1].ip, "198.51.100.4") == 0);
+        CHECK(!add_sites_chunk("no-tab.example\n", &parsed));
+        CHECK(!add_sites_chunk("\t203.0.113.7\n", &parsed));
+
+        CHECK(name_ok("bank.example"));
+        CHECK(name_ok("shop-1.example.co.uk"));
+        CHECK(!name_ok("bad\"name"));
+        CHECK(!name_ok("bad name"));
+        CHECK(!name_ok(""));
+
+        (void)snprintf(file, sizeof file, "%s/history-sites.txt",
+                       MW_TEST_TMP_DIR);
+        (void)unlink(file);
+        CHECK(export_sites(&parsed, file));
+        CHECK(stat(file, &st) == 0 && (st.st_mode & 0777) == 0600);
+        fp = fopen(file, "r");
+        CHECK(fp != NULL);
+        if (fp) {
+            n = fread(body, 1, sizeof body - 1, fp);
+            body[n] = '\0';
+            (void)fclose(fp);
+            CHECK(strcmp(body, "bank.example\t203.0.113.7\n"
+                               "shop.example.co.uk\t198.51.100.4\n") == 0);
+        }
+        (void)unlink(file);
+    }
 
     /* Unreachable daemon: the page says so instead of showing stale state. */
     d.history.ok = 0;

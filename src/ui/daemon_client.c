@@ -196,6 +196,53 @@ int export_events(const char *socket_path, const char *out_path)
     return ok;
 }
 
+int export_sites(const history_state *history, const char *out_path)
+{
+    char tmp[1024];
+    int fd = -1;
+    int ok = 0;
+    size_t i;
+
+    if (!history || !out_path || !out_path[0])
+        return 0;
+    if (snprintf(tmp, sizeof tmp, "%s.tmp.%ld", out_path,
+                 (long)getpid()) >= (int)sizeof tmp)
+        return 0;
+    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    if (fd < 0 && errno == EEXIST) {
+        (void)unlink(tmp);
+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    }
+    if (fd < 0)
+        return 0;
+    for (i = 0; i < history->sites_count; i++) {
+        char line[MW_HISTORY_HOST_MAX + MW_HISTORY_IP_MAX + 8];
+        int n = snprintf(line, sizeof line, "%s\t%s\n",
+                         history->sites[i].host, history->sites[i].ip);
+
+        if (n < 0 || (size_t)n >= sizeof line ||
+            !write_all_ui(fd, line, (size_t)n))
+            goto done;
+    }
+    if (fsync(fd) != 0)
+        goto done;
+    if (close(fd) != 0) {
+        fd = -1;
+        goto done;
+    }
+    fd = -1;
+    if (rename(tmp, out_path) != 0)
+        goto done;
+    ok = 1;
+
+ done:
+    if (fd >= 0)
+        close(fd);
+    if (!ok)
+        (void)unlink(tmp);
+    return ok;
+}
+
 /* Returns 1 when the daemon accepted the command, -1 when it rejected it, and
  * 0 when the daemon could not be reached or the reply was malformed. */
 int send_control(const char *socket_path, const char *request,
@@ -818,4 +865,124 @@ int history_lock(const char *socket_path)
     static const char request[] = "{\"id\":16,\"cmd\":\"lock-history\"}";
 
     return send_control(socket_path, request, 16);
+}
+
+/* A host or site name as the store keeps it; anything else would need JSON
+ * escaping, and no DNS name contains it. */
+static int name_ok(const char *name)
+{
+    size_t i;
+
+    if (!name || !name[0] || strlen(name) >= MW_HISTORY_HOST_MAX)
+        return 0;
+    for (i = 0; name[i]; i++) {
+        char c = name[i];
+
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '_'))
+            return 0;
+    }
+    return 1;
+}
+
+/* One page is "host<TAB>ip\n" per record; see reply_sites in the daemon. */
+static int add_sites_chunk(const char *chunk, history_state *history)
+{
+    const char *p = chunk;
+
+    while (*p) {
+        const char *nl = strchr(p, '\n');
+        const char *tab = strchr(p, '\t');
+        size_t hlen, ilen;
+
+        if (!nl || !tab || tab > nl)
+            return 0;
+        hlen = (size_t)(tab - p);
+        ilen = (size_t)(nl - tab - 1);
+        if (hlen == 0 || hlen >= MW_HISTORY_HOST_MAX ||
+            ilen >= MW_HISTORY_IP_MAX ||
+            history->sites_count >= MW_HISTORY_MAX)
+            return 0;
+        memcpy(history->sites[history->sites_count].host, p, hlen);
+        history->sites[history->sites_count].host[hlen] = '\0';
+        memcpy(history->sites[history->sites_count].ip, tab + 1, ilen);
+        history->sites[history->sites_count].ip[ilen] = '\0';
+        history->sites_count++;
+        p = nl + 1;
+    }
+    return 1;
+}
+
+int read_sites(const char *socket_path, history_state *history)
+{
+    char request[128];
+    uint64_t offset = 0, total = 0;
+    int pages = 0;
+
+    if (!history)
+        return 0;
+    history->sites_count = 0;
+    for (;;) {
+        mw_json_obj reply;
+        const char *chunk;
+        uint64_t next;
+        int n;
+
+        n = snprintf(request, sizeof request,
+                     "{\"id\":18,\"cmd\":\"history-sites\",\"offset\":%llu}",
+                     (unsigned long long)offset);
+        if (n < 0 || (size_t)n >= sizeof request)
+            return 0;
+        if (call_daemon(socket_path, request, 18, &reply) != 1)
+            return 0;
+        chunk = mw_json_str(&reply, "chunk");
+        if (!chunk || !mw_json_uint(&reply, "total", &total) ||
+            !mw_json_uint(&reply, "next", &next) || total > MW_HISTORY_MAX ||
+            next < offset || next > total)
+            return 0;
+        if (!add_sites_chunk(chunk, history))
+            return 0;
+        if (next == offset && next != total)
+            return 0; /* no progress: a broken daemon must not spin us */
+        offset = next;
+        if (offset >= total)
+            break;
+        if (++pages > (int)MW_HISTORY_MAX)
+            return 0;
+    }
+    return (uint64_t)history->sites_count == total;
+}
+
+int forget_site(const char *socket_path, const char *host)
+{
+    char request[256];
+
+    if (!name_ok(host))
+        return 0;
+    if (snprintf(request, sizeof request,
+                 "{\"id\":19,\"cmd\":\"forget-site\",\"host\":\"%s\"}",
+                 host) >= (int)sizeof request)
+        return 0;
+    return send_control(socket_path, request, 19);
+}
+
+int wipe_history(const char *socket_path)
+{
+    static const char request[] = "{\"id\":20,\"cmd\":\"wipe-history\"}";
+
+    return send_control(socket_path, request, 20);
+}
+
+int site_action(const char *socket_path, const char *site, int mode)
+{
+    char request[320];
+
+    if (mode < 0 || mode > 2 || !name_ok(site))
+        return 0;
+    if (snprintf(request, sizeof request,
+                 "{\"id\":21,\"cmd\":\"site-action\",\"site\":\"%s\","
+                 "\"mode\":%d}",
+                 site, mode) >= (int)sizeof request)
+        return 0;
+    return send_control(socket_path, request, 21);
 }

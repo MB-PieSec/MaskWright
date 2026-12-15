@@ -49,6 +49,8 @@ struct mw_dns {
     void *site_user;
     char exempt[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
     size_t exempt_count;
+    char allow[MW_DNS_ALLOW_MAX][MW_DNS_HOST_MAX];
+    size_t allow_count;
 };
 
 /* "1.2.3.4:53" or "[2001:db8::1]:53". Port 0 is only valid for listening. */
@@ -602,8 +604,8 @@ static size_t refused_reply(const unsigned char *q, size_t qlen,
 }
 
 /* True when name is infrastructure a site check must leave alone: reverse and
- * DNS-SD lookups, and the daemon's own endpoint hosts (see
- * mw_dns_set_exempt). */
+ * DNS-SD lookups, the daemon's own endpoint hosts (see mw_dns_set_exempt), and
+ * the sites the user allowed once (see mw_dns_set_allow). */
 static int site_exempt(const mw_dns *dns, const char *name)
 {
     size_t n = strlen(name);
@@ -614,6 +616,9 @@ static int site_exempt(const mw_dns *dns, const char *name)
         return 1;
     for (i = 0; i < dns->exempt_count; i++)
         if (strcmp(name, dns->exempt[i]) == 0)
+            return 1;
+    for (i = 0; i < dns->allow_count; i++)
+        if (strcmp(name, dns->allow[i]) == 0)
             return 1;
     return 0;
 }
@@ -739,25 +744,44 @@ mw_err mw_dns_set_history(mw_dns *dns, const mw_history *history,
     return MW_OK;
 }
 
-mw_err mw_dns_set_exempt(mw_dns *dns, const char *const *hosts, size_t count)
+/* Validates the whole list before copying it, so a rejected list leaves the
+ * previous one in place. */
+static mw_err set_hosts(char (*dst)[MW_DNS_HOST_MAX], size_t *stored,
+                        size_t max, const char *const *hosts, size_t count)
 {
     size_t i;
 
-    if (!dns || count > MW_DNS_EXEMPT_MAX || (count && !hosts))
+    if (count > max || (count && !hosts))
         return MW_ERR_INVALID;
     for (i = 0; i < count; i++) {
         if (!hosts[i] || hosts[i][0] == '\0' ||
             strlen(hosts[i]) >= MW_DNS_HOST_MAX)
             return MW_ERR_INVALID;
     }
-    dns->exempt_count = 0;
+    *stored = 0;
     for (i = 0; i < count; i++) {
         size_t len = strlen(hosts[i]);
 
-        memcpy(dns->exempt[dns->exempt_count], hosts[i], len + 1);
-        dns->exempt_count++;
+        memcpy(dst[*stored], hosts[i], len + 1);
+        (*stored)++;
     }
     return MW_OK;
+}
+
+mw_err mw_dns_set_exempt(mw_dns *dns, const char *const *hosts, size_t count)
+{
+    if (!dns)
+        return MW_ERR_INVALID;
+    return set_hosts(dns->exempt, &dns->exempt_count, MW_DNS_EXEMPT_MAX,
+                     hosts, count);
+}
+
+mw_err mw_dns_set_allow(mw_dns *dns, const char *const *hosts, size_t count)
+{
+    if (!dns)
+        return MW_ERR_INVALID;
+    return set_hosts(dns->allow, &dns->allow_count, MW_DNS_ALLOW_MAX, hosts,
+                     count);
 }
 
 void mw_dns_close(mw_dns *dns)

@@ -85,8 +85,17 @@ public IP. It does not change the IP; it aligns everything around it.
   already-open connections, and a name is not a session); the daemon's own
   endpoint hosts are deliberately exempt so the IP check and kill switch keep
   working; and a user can always switch the checks off by locking the history.
-  The blocked name is a real refusal, not a page the browser can inspect, and
-  until M7.4 there is no allow-once/remember/block action in the dialog.
+  The blocked name is a real refusal, not a page the browser can inspect.
+
+- The three dialog actions (M7.4) all require the name the daemon most
+  recently blocked, so a client cannot use them to edit the store or the rule
+  list for an arbitrary host. "Allow once" is memory-only and dies with the
+  identity or the daemon, "Remember" overwrites one record with the current
+  IP, and "Block" writes a normal site rule that is visible on the Rules page.
+  None of them weakens the kill switch. What this does not cover: an allowed
+  name is allowed for the whole current identity, not just one request, and a
+  blocked name stays in the plaintext rules file, so the block list is readable
+  by anyone who can read that file.
 
 ## Update policy
 

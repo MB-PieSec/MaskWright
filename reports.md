@@ -4731,3 +4731,57 @@ The mismatch dialog on top of any tab, with the site, both identities (IP plus c
 M7.4: Allow once / remember / block actions, plus the browsable site list with wipe/export/forget. (Not started; waiting for your confirmation of M7.3.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M7.4: Allow once / remember / block, site list with wipe/export/forget — 2026-12-15 14:30 +0330 — awaiting your confirmation
+
+**What I did**
+The mismatch dialog now offers the three F6 actions. "Allow once" lets that one site through for the current identity: the name goes on a small in-memory list in the resolver (16 names), the store keeps its old IP, and the list is cleared on an IP change, a history lock/unlock and a daemon restart, so the warning comes back as soon as your IP or session changes. "Remember" rewrites that site's record to your current IP. "Block" adds a normal `site <host> -> block` rule to your rule set, saves it and re-applies the rules, so the name is refused outright and the rule shows up on the Rules page like any other. The Site history page is now a real list of the remembered sites (paged over IPC, so 1024 records do not hit the message limit), each with its own Forget button, plus Export (a plaintext `host<TAB>ip` file, mode 0600, with a visible "not encrypted" warning) and Wipe history behind a confirmation dialog. All four daemon commands refuse anything but plain hostnames, and the three actions only work on the site the daemon most recently blocked, so a client cannot use them to edit the store or your rules for an arbitrary host.
+
+**Files changed**
+- `include/mw/history.h`, `src/core/history.c` — `mw_history_forget`, `mw_history_wipe` (memory only; the caller saves).
+- `include/mw/dns.h`, `src/net/dns.c` — allow-once list in the resolver, shared list-copy helper with the exempt hosts.
+- `src/daemon/main.c` — allow-list state and its clearing, `sync_dns_allow`, paged `history-sites`, `forget-site`, `wipe-history`, `site-action` (allow/remember/block as a saved rule), IPC dispatch, one log line per action.
+- `src/ui/daemon_client.c` / `.h` — paged `read_sites` with a chunk parser, `forget_site`, `wipe_history`, `site_action`, `export_sites`.
+- `src/ui/state.h`, `src/ui/main.c` — site-list state, re-read on the history tab whenever the count changed.
+- `src/ui/page_history.c` — the list with per-row Forget, Export picker, Wipe confirmation, notices, and the three dialog actions (executed outside the CUI block, then refreshed).
+- `src/ui/ui.h`, `src/ui/strings.c` — new strings.
+- `src/ui/shell.c` — the dialog needs the socket path now.
+- `src/ui/demo.c`, `scripts/ui_shots.sh`, `docs/screenshots/README.md`, four new images — the `history-list` state; the mismatch images were re-rendered for the new buttons.
+- `tests/test_history.c`, `tests/test_dns.c`, `tests/test_history_ui.c`, `tests/test_daemon_controls.c`, `tests/CMakeLists.txt`.
+- `docs/DNS.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md`.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror` with ASan+UBSan.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 38 pass; `integration_killswitch` skipped by design.
+- `test_history`: forget removes one record (`MW_ERR_NOTFOUND` for an unknown host), wipe empties the store while keeping the key so it can still be saved, both refused while locked.
+- `test_dns`: an allowed name is forwarded with no site check and no record, clearing the list restores the halt, and the setter rejects bad input.
+- `test_daemon_controls`: after seeding one record into the real encrypted store and restarting the daemon, `history-sites` returns `total 1` and the exact `bank.example<TAB>203.0.113.7` chunk, an offset past the end is an empty page, `forget-site` drops it, and acting on a site the daemon did not report is refused.
+- `test_history_ui`: Forget, Wipe (through its confirmation) and each of the three dialog actions send their request and report the result; the chunk parser accepts a good page, rejects a missing tab/empty host, the export file is mode 0600 with the exact contents; names with quotes or spaces are refused before they reach the daemon.
+- Re-rendered `history-list{,-light,-min,-min-light}.png` and `history-mismatch{,-light,-min,-min-light}.png` and looked at them: the list, and a dialog whose four buttons now fit.
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all tests pass.
+2. Look at `docs/screenshots/history-list.png` and `docs/screenshots/history-mismatch.png` (or re-render with `scripts/ui_shots.sh`).
+3. Live (needs root, DNS takeover and a VPN — I could not do it here): unlock the history, browse a few sites, change the exit IP, browse one of them → the dialog appears; try Allow once (site loads, warning returns after another IP change), Remember (site loads and is no longer flagged), Block (site stays refused and the rule is on the Rules page). Then Forget a site on the history page, Export the list and open the file, and Wipe with the confirmation.
+
+**UI delivered**
+The three actions on the existing mismatch dialog, and the Site history page list with Forget per row, Export, Wipe with a confirmation dialog, loading/empty/error states, and the export warning.
+
+**Not tested / known gaps**
+- No live end-to-end run: this environment cannot bind port 53 or drive the real daemon socket without root. The chunk round trip daemon→IPC→client is covered by `test_daemon_controls`; the clicks by the UI test.
+- The virtual list is capped at a fixed 300 px inside the scrolling page; with the window at its minimum the page itself may need scrolling to reach it (screenshot `history-list-min.png` fits six rows).
+- "Allow once" is per identity: it survives until the IP changes, a lock/unlock or a daemon restart, not one request. That is what the label says in the docs, but it does allow every request to that site in the meantime.
+- A block rule is appended to the end of the ordered rule set, so an earlier rule that matches the same site still wins; the block list is in the plaintext rules file.
+- Forgetting a site that is currently on the allow list leaves the allowance in place until the identity changes.
+- Export writes whatever the UI last read; the button stays disabled until a read succeeds, so it cannot export a stale or empty list by accident.
+
+**Risks or decisions I made**
+- "Block" reuses the existing `site -> block` rule instead of a separate block list, so it is visible and editable on the Rules page (and stays in the plaintext rules file, as site rules already were).
+- "Allow once" is transient by design (never persisted) so a one-off decision cannot silently weaken later sessions.
+- I added tab escaping to the shared JSON helper: without it the tab separator was silently dropped in the paged list (caught by the daemon round-trip test).
+- The diff is about 966 lines, over the rough 300-line aim; roughly 250 are tests and images, and the rest is one task's four actions plus list/export/wipe across daemon, IPC, UI and docs. It is one milestone task, so I did not split it.
+
+**Proposed next task**
+M8.1: TZ backend (Linux `timedate1` D-Bus), store and revert the original timezone. (Not started; waiting for your confirmation of M7.4.)
+
+Confirmed by owner: 2026-12-15

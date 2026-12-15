@@ -1,6 +1,7 @@
 #define _DEFAULT_SOURCE
 
 #include "mw_test.h"
+#include <mw/history.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <errno.h>
@@ -481,6 +482,30 @@ int main(void)
 
             MW_CHECK(site && site[0] == '\0');
         }
+
+        /* Site list and the M7.4 actions. The store is empty, so the list has
+         * no records and its chunk is empty; acting on a site the daemon did
+         * not just report and forgetting an unknown host are refused. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":18,\"cmd\":\"history-sites\","
+                           "\"offset\":0}", 18, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "total", &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, "next", &value) && value == 0);
+        {
+            const char *chunk = mw_json_str(&reply, "chunk");
+
+            MW_CHECK(chunk && chunk[0] == '\0');
+        }
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":19,\"cmd\":\"forget-site\","
+                           "\"host\":\"unknown.example\"}", 19, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":20,\"cmd\":\"wipe-history\"}",
+                           20, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":21,\"cmd\":\"site-action\","
+                           "\"site\":\"unknown.example\",\"mode\":1}",
+                           21, &reply) == -1);
     }
 
     {
@@ -794,6 +819,19 @@ int main(void)
         MW_CHECK(waitpid(pid, &status_code, 0) == pid);
         MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
 
+        /* Seed one record, so the site list and Forget see a real store and
+         * not only the empty case. */
+        {
+            mw_history store;
+
+            MW_CHECK(mw_history_open(&store, history_path) == MW_OK);
+            MW_CHECK(mw_history_unlock(&store, "test passphrase") == MW_OK);
+            MW_CHECK(mw_history_put(&store, "bank.example",
+                                    "203.0.113.7") == MW_OK);
+            MW_CHECK(mw_history_save(&store) == MW_OK);
+            MW_CHECK(mw_history_lock(&store) == MW_OK);
+        }
+
         pid = start_daemon_with_config(socket_path, log_path, profiles_path,
                                        rules_path, history_path, config_path);
         MW_CHECK(pid > 0);
@@ -819,6 +857,32 @@ int main(void)
         MW_CHECK(mw_json_uint(&reply, "theme", &value) && value == 0);
         MW_CHECK(mw_json_uint(&reply, "accent", &value) && value == 4);
         MW_CHECK(mw_json_uint(&reply, "reduce_motion", &value) && value == 1);
+
+        /* The remembered site comes back over the paged list (M7.4), an
+         * offset past the end is an empty page, and Forget removes it. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":14,\"cmd\":\"unlock-history\","
+                           "\"passphrase_hex\":\"746573742070617373706872617365\"}",
+                           14, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":18,\"cmd\":\"history-sites\","
+                           "\"offset\":0}", 18, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "total", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "next", &value) && value == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "chunk"),
+                     "bank.example\t203.0.113.7\n");
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":18,\"cmd\":\"history-sites\","
+                           "\"offset\":9}", 18, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "total", &value) && value == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "chunk"), "");
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":19,\"cmd\":\"forget-site\","
+                           "\"host\":\"bank.example\"}", 19, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":18,\"cmd\":\"history-sites\","
+                           "\"offset\":0}", 18, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "total", &value) && value == 0);
     }
 
     {

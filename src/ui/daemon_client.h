@@ -52,5 +52,16 @@ int history_lock(const char *socket_path);
 /* The newest site mismatch (M7.3). 1 on success; mismatch->seq stays 0 and
  * site empty when none was reported since the daemon started. */
 int read_mismatch(const char *socket_path, site_mismatch *mismatch);
+/* The remembered sites (M7.4), paged into history->sites. Returns 1 when the
+ * whole list arrived and its length matches the daemon's count. */
+int read_sites(const char *socket_path, history_state *history);
+int forget_site(const char *socket_path, const char *host);
+int wipe_history(const char *socket_path);
+/* The mismatch action: mode 0 allow once, 1 remember the current IP, 2 block.
+ * Returns 1 on success, 0 unreachable, -1 refused. */
+int site_action(const char *socket_path, const char *site, int mode);
+/* Writes the loaded site list as "host<TAB>ip" lines, atomically and mode
+ * 0600. Returns 1 on success. */
+int export_sites(const history_state *history, const char *out_path);
 
 #endif /* MW_UI_DAEMON_CLIENT_H */
