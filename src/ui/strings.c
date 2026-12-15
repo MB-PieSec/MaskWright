@@ -388,5 +388,12 @@ const ui_strings text = {
     "The reputation service flagged this address. See Settings -> Network for the detail; switching servers may clear it.",
     "Fill with suggested sources",
     "Suggested sources filled in (IPFighter, Scamalytics). Press Save to use them.",
-    "Checking services…"
+    "Checking services…",
+    "Global panic shortcut",
+    "Super+Shift+P anywhere blocks all traffic and reverts the timezone, even when this window is not focused. Needs the small helper program below running; on Wayland, bind `maskwrightctl panic` in your desktop's shortcut settings instead.",
+    "Start helper",
+    "Stop helper",
+    "Helper running (pid %d).",
+    "Helper not running.",
+    "Could not start the helper. Is the daemon reachable?"
 };

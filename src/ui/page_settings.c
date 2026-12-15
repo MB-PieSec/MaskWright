@@ -1,9 +1,18 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <mw/branding.h>
 #include <mw/killswitch.h>
 #include <mw/netmon.h>
 #include <mw/tz.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#ifndef MW_HOTKEY_BINARY
+#define MW_HOTKEY_BINARY MW_PRODUCT_SLUG "-hotkey"
+#endif
 
 #include "daemon_client.h"
 #include "palette.h"
@@ -46,6 +55,46 @@ static void save_done(cui_ctx *ui, int rc, const char *saved,
     }
     *notice = rc < 0 ? invalid : unavailable;
     *tone = CUI_TONE_DANGER;
+}
+
+/* Reaps the hotkey helper when it exits on its own (or after Stop). */
+static void hotkey_poll(dashboard_state *dashboard)
+{
+    int status;
+
+    if (dashboard->hotkey_pid > 0 &&
+        waitpid(dashboard->hotkey_pid, &status, WNOHANG) ==
+            dashboard->hotkey_pid)
+        dashboard->hotkey_pid = 0;
+}
+
+/* Starts the helper detached (it must outlive this window: a global
+ * shortcut that dies with the window is useless) or asks it to stop. */
+static void hotkey_toggle(const char *socket_path,
+                          dashboard_state *dashboard)
+{
+    pid_t pid;
+
+    if (dashboard->hotkey_pid > 0) {
+        (void)kill(dashboard->hotkey_pid, SIGTERM);
+        return; /* hotkey_poll reaps it next frame */
+    }
+    if (access(MW_HOTKEY_BINARY, X_OK) != 0)
+        goto fail;
+    pid = fork();
+    if (pid == 0) {
+        (void)setsid();
+        execl(MW_HOTKEY_BINARY, MW_HOTKEY_BINARY, "--socket", socket_path,
+              (char *)NULL);
+        _exit(127);
+    }
+    if (pid < 0)
+        goto fail;
+    dashboard->hotkey_pid = (int)pid;
+    return;
+fail:
+    dashboard->kill_switch.notice = text.hotkey_failed;
+    dashboard->kill_switch.notice_tone = CUI_TONE_DANGER;
 }
 
 static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
@@ -176,6 +225,26 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
             if (kill_switch->notice)
                 cui_alert(ui, kill_switch->notice,
                           .tone = kill_switch->notice_tone);
+            hotkey_poll(dashboard);
+            cui_label(ui, text.hotkey_title);
+            cui_secondary(ui, text.hotkey_description);
+            if (dashboard->hotkey_pid > 0) {
+                char line[96];
+
+                (void)snprintf(line, sizeof line,
+                               text.hotkey_running_format,
+                               dashboard->hotkey_pid);
+                cui_secondary(ui, line);
+            } else {
+                cui_secondary(ui, text.hotkey_not_running);
+            }
+            cui_row(ui, .justify = CUI_JUSTIFY_END) {
+                if (cui_button(ui, dashboard->hotkey_pid > 0
+                                        ? text.hotkey_stop
+                                        : text.hotkey_start,
+                               .variant = CUI_BUTTON_OUTLINE))
+                    hotkey_toggle(socket_path, dashboard);
+            }
         }
     }
 }

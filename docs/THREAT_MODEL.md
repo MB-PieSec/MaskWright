@@ -215,6 +215,15 @@ public IP. It does not change the IP; it aligns everything around it.
   does not cover: each listed service learns the IP, sources disagree and
   can be wrong, and a site redesign silently turns that source unknown.
 
+- Global panic hotkey (M11.5): an optional X11 helper (`maskwright-hotkey`,
+  off until started from Settings) grabs Super+Shift+P on the root window
+  and sends the daemon the ordinary panic command over IPC — same trust as
+  the UI button, no new daemon surface. It runs as the user's own session,
+  is visible as its own process, and stops on SIGTERM. What this does not
+  cover: autostart/packaging (M13.2), and Wayland, where the grab cannot
+  see the session (the documented path there is a desktop shortcut bound
+  to `maskwrightctl panic`, see `docs/HOTKEY.md`).
+
 - Fingerprint consistency (M10.6): the daemon derives a deterministic
   per-profile seed (profile name hash); the extension derives stable
   canvas/audio perturbation, screen properties, same-family UA version

@@ -6200,3 +6200,69 @@ The spinner beside Check now, with the buttons disabled while checking — exact
 M11.5: Panic shortcut / global hotkey helper (separate approval). Not started; waiting for your confirmation of M11.4 revision 4.
 
 Confirmed by owner: 2026-12-15
+
+## Task M11.5: Panic shortcut / global hotkey helper — 2026-12-15 23:12 +0330 — awaiting your confirmation
+
+**What I did**
+Added the global panic shortcut from F21. A new tiny program, `maskwright-hotkey`, grabs **Super+Shift+P** on the X11 root window and, wherever you press it, sends the daemon the same panic command as the Panic button (block everything, revert the timezone). Settings → Kill switch gains a "Global panic shortcut" section with Start/Stop helper buttons and a running status; the helper detaches from the window so it keeps working after Maskwright closes, and it runs as your normal user talking only to the daemon socket. I also added the missing `maskwrightctl panic` command (F21 listed it; only the UI button existed). On Wayland there is no X11 grab: the helper detects the session, warns, and the docs point you at binding `maskwrightctl panic` in your desktop's shortcut settings instead.
+
+**Files changed**
+- `src/hotkey/main.c` — new helper: combo parser (modifiers + one key, at least one modifier required), X11 grab incl. CapsLock/NumLock combinations, IPC panic send, clean SIGTERM exit.
+- `CMakeLists.txt` — libX11 find (up top, shared with tests) and the `maskwright-hotkey` target, passed to the UI like the launcher binary.
+- `src/cli/main.c` — `maskwrightctl panic` command and usage line.
+- `src/ui/page_settings.c` — helper Start/Stop section on the Kill switch tab (fork/exec detached, pid tracked, reaped on exit).
+- `src/ui/state.h`, `src/ui/ui.h`, `src/ui/strings.c` — helper pid state and all new strings.
+- `tests/test_hotkey.c` — new: combo parser cases, including refusal of modifier-less combos.
+- `tests/test_settings_ui.c` — Start launches the fake helper, pid tracked, Stop reaps it (fake binary wired via CMake like the browser launcher tests).
+- `tests/CMakeLists.txt` — hotkey parser test; helper-binary define for the settings UI test.
+- `docs/HOTKEY.md` — new: how to run it, custom combos, the Wayland path, limits.
+- `docs/THREAT_MODEL.md` — hotkey entry.
+- `docs/screenshots/settings*.png` — re-rendered (Kill switch tab gained the section; it sits below the fold at captured sizes, verified with a taller one-off render).
+- `docs/PROGRESS.md` — M11.5 status.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror`.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — **52/52 pass** (51 run, `integration_killswitch` skipped as designed), including the new `hotkey` parser test and the Start/Stop click test.
+- Live end-to-end under a nested Xephyr display with a mock-backend daemon: started the helper, sent a synthetic Super+Shift+P via XTest, and the daemon log recorded `panic: kill switch forced to blocked` while the helper reported `panic sent`. `maskwrightctl panic` against the same daemon exited 0 and logged a second panic. SIGTERM stopped the helper cleanly.
+- Rendered the Kill switch settings state taller than usual and inspected it: the Global panic shortcut section, status line, and Start helper button render as intended.
+
+**How YOU can verify it**
+Build and run the tests:
+```
+cd ~/MaskWright
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j
+ctest --test-dir build -R 'hotkey|settings_ui' --output-on-failure
+```
+Live check (mock firewall backend daemon, same setup as before; restart both sides on the new build first):
+```
+kill "$(cat /tmp/mw-reputation-live/pid)"
+d=/tmp/mw-reputation-live
+./build/maskwright-daemon --socket /run/maskwright/daemon.sock --log $d/events.log \
+  --profiles $d/profiles.conf --rules $d/rules.conf --apps $d/apps.conf \
+  --history $d/history.bin --config $d/settings.conf \
+  --kill-switch --expect-ip 198.51.100.7 --fw-backend mock > $d/out.log 2>&1 &
+echo $! > $d/pid
+./build/maskwright
+```
+Open Settings -> Kill switch, scroll down, press **Start helper** — the status line shows the running pid. Press Super+Shift+P anywhere: the Dashboard should flip to the panic/blocked state and the event log gains a panic line. Press **Stop helper** to stop it. Note the mock daemon has no real firewall, so "blocked" here is state only — the panic path, timezone revert call, and logging are the real code. To undo the test panic afterwards, use Resume on the Dashboard.
+
+**UI delivered**
+The Global panic shortcut section (status + Start/Stop) on the Kill switch settings tab, plus `maskwrightctl panic` for terminal users. The combo shown is the fixed default Super+Shift+P; custom combos are available to the helper binary by hand (`--combo`), not yet from this screen.
+
+**Not tested / known gaps**
+- Wayland: the helper only warns and grabs X11 windows there; the documented desktop-shortcut path is untested by me (this machine's session is X11).
+- No autostart: if you want the helper always on, start it from your session startup until packaging (M13.2) provides for it. Stopping it from outside the UI means terminating the `maskwright-hotkey` process.
+- The combo is fixed in the UI; changing it means running the helper manually with `--combo`. Persisting a custom combo is a possible follow-up, not built here.
+- The synthetic-keypress proof used XTest under Xephyr; a physical keyboard on a real X11 desktop should behave the same, but I did not test on bare metal.
+
+**Risks or decisions I made**
+- The helper is a separate user-space process rather than daemon- or UI-resident, so it survives UI crashes and never runs privileged — matching the "UI never root" rule.
+- Modifier-less combos are refused outright: a plain letter grab would swallow that key everywhere.
+- If another program already owns Super+Shift+P, the helper exits with a clear "already taken" message instead of fighting over the grab.
+- The helper trusts the daemon socket exactly like the UI and CLI do (same local IPC); it adds no new daemon surface.
+
+**Proposed next task**
+M12.1: Windows build of UI/CUI. Not started; waiting for your confirmation of M11.5.
+
+Confirmed by owner: 2026-12-15

@@ -221,6 +221,9 @@ add_test(NAME dashboard_ui COMMAND test_dashboard_ui)
 add_executable(test_settings_ui test_settings_ui.c
     ${CMAKE_SOURCE_DIR}/src/ui/palette.c)
 target_link_libraries(test_settings_ui PRIVATE mw_common mw_hardening cui::cui)
+target_compile_definitions(test_settings_ui PRIVATE
+    MW_HOTKEY_BINARY="$<TARGET_FILE:test_fake_run>")
+add_dependencies(test_settings_ui test_fake_run)
 add_test(NAME settings_ui COMMAND test_settings_ui)
 
 add_executable(test_eventlog_ui test_eventlog_ui.c)
@@ -291,3 +294,7 @@ add_test(NAME reconnect COMMAND test_reconnect)
 add_executable(test_reputation test_reputation.c)
 target_link_libraries(test_reputation PRIVATE mw_common mw_hardening)
 add_test(NAME reputation COMMAND test_reputation)
+
+add_executable(test_hotkey test_hotkey.c)
+target_link_libraries(test_hotkey PRIVATE mw_common mw_hardening ${MW_X11_LIBRARY})
+add_test(NAME hotkey COMMAND test_hotkey)

@@ -26,6 +26,13 @@ if(NOT MW_MAXMINDDB_INCLUDE OR NOT MW_MAXMINDDB_LIBRARY)
         "libmaxminddb not found; install libmaxminddb-dev (Ubuntu/Debian)")
 endif()
 
+# X11 for the global panic hotkey helper (F21, M11.5): system library, no
+# download. The helper is the only X11 client we add on purpose.
+find_library(MW_X11_LIBRARY X11)
+if(NOT MW_X11_LIBRARY)
+    message(FATAL_ERROR "libX11 not found; install libx11-dev (Ubuntu/Debian)")
+endif()
+
 # Encrypts the site history (F6/M7.1). libsodium, owner-approved in AGENTS.md §3.
 find_path(MW_SODIUM_INCLUDE sodium.h)
 find_library(MW_SODIUM_LIBRARY sodium)
@@ -158,6 +165,15 @@ target_link_libraries(${MW_PRODUCT_SLUG}-run PRIVATE mw_common mw_hardening)
 target_compile_definitions(${MW_PRODUCT_SLUG} PRIVATE
     MW_RUN_BINARY="$<TARGET_FILE:${MW_PRODUCT_SLUG}-run>")
 add_dependencies(${MW_PRODUCT_SLUG} ${MW_PRODUCT_SLUG}-run)
+
+# Global panic hotkey helper (F21, M11.5): a tiny X11 grabber that sends the
+# daemon a panic request. Linux/X11 only for now (Wayland has no grab).
+add_executable(${MW_PRODUCT_SLUG}-hotkey src/hotkey/main.c)
+target_link_libraries(${MW_PRODUCT_SLUG}-hotkey PRIVATE mw_common mw_hardening
+    ${MW_X11_LIBRARY})
+target_compile_definitions(${MW_PRODUCT_SLUG} PRIVATE
+    MW_HOTKEY_BINARY="$<TARGET_FILE:${MW_PRODUCT_SLUG}-hotkey>")
+add_dependencies(${MW_PRODUCT_SLUG} ${MW_PRODUCT_SLUG}-hotkey)
 
 # Native messaging host (Tier 3, M10.1): the browser extension's only path
 # to the daemon. A small standalone relay, like the launcher.

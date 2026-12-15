@@ -281,6 +281,7 @@ typedef struct dashboard_state {
     int eventlog_section; /* event log page: 0 log, 1 unsafe moments */
     bool pause_dialog;
     bool resume_dialog;
+    int hotkey_pid; /* panic hotkey helper child, 0 when not running */
     int refresh_now;
     cui_tone notice_tone;
     const char *notice;

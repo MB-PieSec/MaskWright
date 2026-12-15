@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 /* The Settings page's Apply gating (task R7a): a clean form must not save,
  * and a failed save must stay inline so the user can retry. Drives the real
  * drawing code with synthetic mouse input. */
@@ -105,6 +107,18 @@ int main(void)
     CHECK(d.kill_switch.notice == text.ks_unavailable);
     CHECK(d.kill_switch.notice_tone == CUI_TONE_DANGER);
     CHECK(d.kill_switch.dirty == 1);
+
+    /* Panic hotkey helper (M11.5): Start launches the fake helper and the
+     * running pid is tracked; Stop asks it to quit and the next frames
+     * reap it. The fake ignores its arguments and then exits on SIGTERM. */
+    CHECK(d.hotkey_pid == 0);
+    click(ui, &d, text.hotkey_start);
+    CHECK(d.hotkey_pid > 0);
+    frames(ui, &d, 2);
+    CHECK(d.hotkey_pid > 0);
+    click(ui, &d, text.hotkey_stop);
+    frames(ui, &d, 4);
+    CHECK(d.hotkey_pid == 0);
 
     /* The Appearance tab is gated the same way: a clean form saves nothing,
      * a dirty one reports the unreachable daemon inline. */

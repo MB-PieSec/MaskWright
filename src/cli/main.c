@@ -34,10 +34,11 @@ static void usage(void)
             "       %sctl disarm\n"
             "       %sctl dns-restore [PATH]\n"
             "       %sctl selftest [--drill]\n"
+            "       %sctl panic\n"
             "       %sctl events-export [FILE]\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
-            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
+            MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
 }
 
 static int require_root(void)
@@ -458,6 +459,33 @@ static int selftest_fetch(const char *path, uint64_t index, int drill,
     return 1;
 }
 
+static int panic_cmd(const char *sock_opt)
+{
+    char default_sock[128];
+    const char *path;
+    int rc;
+
+    if (sock_opt) {
+        path = sock_opt;
+    } else {
+        if (mw_ipc_default_path(default_sock, sizeof default_sock) != MW_OK) {
+            fprintf(stderr, "%sctl: socket path too long\n",
+                    MW_PRODUCT_SLUG);
+            return 1;
+        }
+        path = default_sock;
+    }
+    rc = send_control(path, "{\"id\":2,\"cmd\":\"panic\"}", 2);
+    if (rc == 1) {
+        printf("panic sent: all traffic blocked until you resume\n");
+        return 0;
+    }
+    fprintf(stderr, "%sctl: panic %s\n", MW_PRODUCT_SLUG,
+            rc < 0 ? "refused by the daemon (kill switch off?)"
+                   : "failed: daemon unreachable");
+    return 1;
+}
+
 static int selftest_cmd(const char *sock_opt, int drill)
 {
     char default_sock[128];
@@ -607,6 +635,13 @@ int main(int argc, char **argv)
                 return 2;
             }
             return selftest_cmd(sock_opt, drill);
+        }
+        if (strcmp(cmd, "panic") == 0) {
+            if (extra_count || drill) {
+                usage();
+                return 2;
+            }
+            return panic_cmd(sock_opt);
         }
         if (drill) {
             usage();

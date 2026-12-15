@@ -395,6 +395,13 @@ typedef struct ui_strings {
     const char *reputation_suggested;
     const char *reputation_suggested_filled;
     const char *reputation_checking;
+    const char *hotkey_title;
+    const char *hotkey_description;
+    const char *hotkey_start;
+    const char *hotkey_stop;
+    const char *hotkey_running_format;
+    const char *hotkey_not_running;
+    const char *hotkey_failed;
 } ui_strings;
 
 extern const ui_strings text;

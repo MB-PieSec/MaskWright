@@ -1,3 +1,5 @@
+#define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 /* The sidebar registry: every page is one entry, and each is reachable with
  * the mouse and with Tab + Enter (DESIGN.md §3.2, task R4). Drives the real
  * shell. */
