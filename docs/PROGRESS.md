@@ -68,7 +68,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M10.2 | Extension: WebRTC policy                                                                                                                        | confirmed             |
 | M10.3 | Extension: geolocation + timezone + locale overrides                                                                                            | confirmed             |
 | M10.4 | Extension: hostname reporting + interstitial page                                                                                               | confirmed             |
-| M10.5 | Hardened browser profile launcher                                                                                                               | pending   |
+| M10.5 | Hardened browser profile launcher                                                                                                               | confirmed             |
 | M10.6 | Fingerprint consistency (fixed per-profile seed)                                                                                                | pending   |
 | M10.7 | UI: browser protection panel (extension status, mode choice, hardened launch)                                                                   | pending   |
 | M11.1 | Leak self-test + kill switch drill (daemon + `maskwrightctl selftest`)                                                                          | pending   |

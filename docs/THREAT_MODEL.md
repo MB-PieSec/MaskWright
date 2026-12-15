@@ -140,6 +140,18 @@ public IP. It does not change the IP; it aligns everything around it.
   addresses at the browser layer -- whether candidates really are clean is
   verified by the leak self-test's ICE check (M11.1), not assumed here.
 
+- Hardened browser launch (M10.5): `maskwright-run --browser …` starts
+  Firefox/Chromium through the Tier 2 launcher with a dedicated
+  per-profile browser directory (mode 0700) and preset prefs/flags
+  (Firefox `user.js`; Chromium `--user-data-dir`/`--lang` only — its
+  Preferences file is deliberately not edited).
+  `privacy.resistFingerprinting` is never set: it forces UTC and would
+  break alignment.
+  What this does not cover: preset efficacy and `TZ`-env honoring are
+  browser-version behaviour not live-tested by the developer, and a
+  second instance on the same directory can corrupt the profile (the
+  browsers' single-instance locking is the user's to respect).
+
 - Extension hostname reporting (M10.4): the content script reports each
   main-frame hostname to the daemon (`site-visit`), which applies the
   resolver's site-memory judgement (locked/unknown-IP/exempt/allowed-once

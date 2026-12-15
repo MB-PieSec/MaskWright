@@ -17,6 +17,7 @@
 #include <mw/profile.h>
 #include <mw/tz.h>
 #include <errno.h>
+#include <limits.h>
 #include <net/if.h>
 #include <sched.h>
 #include <stdio.h>
@@ -80,12 +81,23 @@ static int profile_tz(const mw_profile *profile, const char *geo_tz,
     return 1;
 }
 
-/* Parses [--socket PATH] [--cgroup-root PATH] [--netns] <profile> -- <cmd>...
- * in any option order. On success the two path options are NULL when not
- * given, netns_out is 0/1, profile_out the profile name and cmd_at the first
- * command argument (the rest of argv belongs to the command). 0 on error. */
+/* Browser kinds for --browser (M10.5). */
+#define MW_BROWSER_NONE     0
+#define MW_BROWSER_FIREFOX  1
+#define MW_BROWSER_CHROMIUM 2
+
+/* Parses [--socket PATH] [--cgroup-root PATH] [--netns]
+ * [--browser firefox|chromium] [--browser-root PATH]
+ * <profile> -- <cmd>... in any option order. On success the path options
+ * are NULL when not given, netns_out is 0/1, browser_kind_out is
+ * MW_BROWSER_*, profile_out the profile name and cmd_at the first command
+ * argument (the rest of argv belongs to the command). With --browser the
+ * `--` and the command are optional: cmd_at then points at the first extra
+ * browser argument, or argc when there are none. 0 on error. */
 static int parse_run_args(int argc, char **argv, const char **socket_path,
                           const char **cgroup_root, int *netns_out,
+                          int *browser_kind_out,
+                          const char **browser_root_out,
                           const char **profile, int *cmd_at)
 {
     int i = 1;
@@ -93,21 +105,36 @@ static int parse_run_args(int argc, char **argv, const char **socket_path,
     *socket_path = NULL;
     *cgroup_root = NULL;
     *netns_out = 0;
+    *browser_kind_out = MW_BROWSER_NONE;
+    *browser_root_out = NULL;
     *profile = NULL;
     *cmd_at = -1;
     while (i < argc) {
         if (strcmp(argv[i], "--socket") == 0 ||
-            strcmp(argv[i], "--cgroup-root") == 0) {
+            strcmp(argv[i], "--cgroup-root") == 0 ||
+            strcmp(argv[i], "--browser-root") == 0) {
             if (i + 1 >= argc)
                 return 0;
             if (strcmp(argv[i], "--socket") == 0)
                 *socket_path = argv[i + 1];
-            else
+            else if (strcmp(argv[i], "--cgroup-root") == 0)
                 *cgroup_root = argv[i + 1];
+            else
+                *browser_root_out = argv[i + 1];
             i += 2;
         } else if (strcmp(argv[i], "--netns") == 0) {
             *netns_out = 1;
             i++;
+        } else if (strcmp(argv[i], "--browser") == 0) {
+            if (i + 1 >= argc)
+                return 0;
+            if (strcmp(argv[i + 1], "firefox") == 0)
+                *browser_kind_out = MW_BROWSER_FIREFOX;
+            else if (strcmp(argv[i + 1], "chromium") == 0)
+                *browser_kind_out = MW_BROWSER_CHROMIUM;
+            else
+                return 0;
+            i += 2;
         } else {
             break;
         }
@@ -115,6 +142,12 @@ static int parse_run_args(int argc, char **argv, const char **socket_path,
     if (i >= argc)
         return 0;
     *profile = argv[i++];
+    if (*browser_kind_out != MW_BROWSER_NONE) {
+        if (i < argc && strcmp(argv[i], "--") == 0)
+            i++;
+        *cmd_at = i;
+        return 1;
+    }
     if (i >= argc || strcmp(argv[i], "--") != 0)
         return 0;
     i++;
@@ -196,12 +229,16 @@ static int enter_netns(void)
 static void usage(void)
 {
     fprintf(stderr,
-            "usage: %s-run [--socket PATH] [--cgroup-root PATH] [--netns]"
-            " <profile> -- <command> [args...]\n"
+            "usage: %s-run [--socket PATH] [--cgroup-root PATH] [--netns]\n"
+            "            [--browser firefox|chromium] [--browser-root PATH]\n"
+            "            <profile> -- <command> [args...]\n"
             "  Runs the command with the profile's timezone and locale in its\n"
             "  environment, in the profile's cgroup group when the daemon\n"
             "  prepared one. --netns isolates it in a private network\n"
-            "  namespace with loopback only (no external connectivity).\n",
+            "  namespace with loopback only (no external connectivity).\n"
+            "  --browser launches that browser kind with a dedicated\n"
+            "  per-profile profile directory and preset prefs/flags instead\n"
+            "  of a command (extra args after -- go to the browser).\n",
             MW_PRODUCT_SLUG);
 }
 
@@ -236,9 +273,115 @@ static void join_cgroup(const char *group_abs)
     (void)fclose(fp);
 }
 
+/* mkdir -p with 0700: browser profile directories hold history and
+ * cookies, so they are not world-readable. Existing components are fine. */
+static int mkdir_p(const char *path)
+{
+    char tmp[PATH_MAX];
+    size_t len = strlen(path);
+    size_t i;
+
+    if (len == 0 || len >= sizeof tmp)
+        return -1;
+    memcpy(tmp, path, len + 1);
+    for (i = 1; i <= len; i++) {
+        if (tmp[i] == '/' || tmp[i] == '\0') {
+            char save = tmp[i];
+
+            tmp[i] = '\0';
+            if (mkdir(tmp, 0700) != 0 && errno != EEXIST)
+                return -1;
+            tmp[i] = save;
+        }
+    }
+    return 0;
+}
+
+/* de_DE.UTF-8 -> de-DE (cuts the encoding/modifier suffix). 0 when the
+ * locale is empty or has characters a browser language tag cannot. */
+static int locale_bcp47(const char *locale, char *out, size_t cap)
+{
+    size_t i, o = 0;
+
+    if (!locale || !locale[0])
+        return 0;
+    for (i = 0; locale[i] && locale[i] != '.' && locale[i] != '@'; i++) {
+        char ch = locale[i];
+
+        if (ch == '_')
+            ch = '-';
+        if (!((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') ||
+              (ch >= '0' && ch <= '9') || ch == '-'))
+            return 0;
+        if (o + 1 >= cap)
+            return 0;
+        out[o++] = ch;
+    }
+    out[o] = '\0';
+    return o > 0;
+}
+
+/* Firefox preset prefs for a hardened launch (M10.5), rewritten every
+ * launch so locale changes in the profile take effect. Deliberately NOT
+ * privacy.resistFingerprinting: it forces UTC and would break timezone
+ * alignment (documented conflict). Unknown-to-a-version prefs are
+ * harmless: Firefox ignores them. */
+static int write_firefox_user_js(const char *dir, const char *lang)
+{
+    char path[PATH_MAX];
+    FILE *fp;
+    int n;
+
+    n = snprintf(path, sizeof path, "%s/user.js", dir);
+    if (n < 0 || (size_t)n >= sizeof path)
+        return -1;
+    fp = fopen(path, "w");
+    if (!fp)
+        return -1;
+    (void)fputs("/* Generated by " MW_PRODUCT_SLUG "-run (hardened browser"
+                " launch); rewritten on every launch. */\n", fp);
+    if (lang && lang[0]) {
+        const char *dash = strchr(lang, '-');
+        char base[16];
+        size_t blen = dash ? (size_t)(dash - lang) : strlen(lang);
+
+        if (blen >= sizeof base)
+            blen = sizeof base - 1;
+        memcpy(base, lang, blen);
+        base[blen] = '\0';
+        if (strcmp(base, lang) == 0)
+            (void)fprintf(fp, "user_pref(\"intl.accept_languages\", "
+                              "\"%s\");\n", lang);
+        else
+            (void)fprintf(fp, "user_pref(\"intl.accept_languages\", "
+                              "\"%s,%s\");\n", lang, base);
+    }
+    (void)fputs("user_pref(\"privacy.trackingprotection.enabled\", true);\n"
+                "user_pref(\"media.peerconnection.ice.no_host\", true);\n"
+                "user_pref(\"media.peerconnection.ice.default_address_only\""
+                ", true);\n", fp);
+    return fclose(fp) == 0 ? 0 : -1;
+}
+
+static const char *const MW_BROWSER_FIREFOX_NAMES[] = { "firefox", NULL };
+static const char *const MW_BROWSER_CHROMIUM_NAMES[] = {
+    "chromium", "chromium-browser", "google-chrome", "brave-browser",
+    "brave", NULL
+};
+
 int main(int argc, char **argv)
 {
     const char *socket_opt, *cgroup_root_opt, *profile_name;
+    const char *browser_root_opt;
+    int browser_kind = MW_BROWSER_NONE;
+    char browser_dir[PATH_MAX] = "";
+    char browser_root[PATH_MAX] = "";
+    char lang_value[48] = "";
+    char user_data_arg[PATH_MAX + 32] = "";
+    char lang_arg[64] = "";
+    char *bargv[64];
+    int bargc = 0;
+    const char *const *browser_names = NULL;
     char socket_path[256];
     char cgroup_root_buf[512];
     char group_rel[MW_PROFILE_NAME_MAX + 64] = "";
@@ -255,7 +398,8 @@ int main(int argc, char **argv)
     pid_t pid;
 
     if (!parse_run_args(argc, argv, &socket_opt, &cgroup_root_opt, &netns,
-                        &profile_name, &cmd_at)) {
+                        &browser_kind, &browser_root_opt, &profile_name,
+                        &cmd_at)) {
         usage();
         return 2;
     }
@@ -295,6 +439,97 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s-run: no such profile '%s'\n", MW_PRODUCT_SLUG,
                 profile_name);
         return 1;
+    }
+
+    /* Hardened browser launch (M10.5): a dedicated per-profile browser
+     * directory with preset prefs/flags. Everything else (environment,
+     * cgroup, netns) is the normal launcher path below. Failures here
+     * refuse the launch: a hardened launch without its presets would be
+     * a lie. */
+    if (browser_kind != MW_BROWSER_NONE) {
+        const char *home = getenv("HOME");
+        const char *xdg = getenv("XDG_DATA_HOME");
+        const char *kind_name =
+            browser_kind == MW_BROWSER_FIREFOX ? "firefox" : "chromium";
+        int extra = argc - cmd_at;
+        int n;
+
+        if (strchr(profile_name, '/') || strcmp(profile_name, ".") == 0 ||
+            strcmp(profile_name, "..") == 0) {
+            fprintf(stderr, "%s-run: profile names with '/' or '.'/'..' "
+                            "cannot have a dedicated browser directory\n",
+                    MW_PRODUCT_SLUG);
+            return 1;
+        }
+        if (extra > 48) {
+            fprintf(stderr, "%s-run: too many browser arguments\n",
+                    MW_PRODUCT_SLUG);
+            return 1;
+        }
+        if (browser_root_opt) {
+            if (strlen(browser_root_opt) >= sizeof browser_root) {
+                fprintf(stderr, "%s-run: browser root path too long\n",
+                        MW_PRODUCT_SLUG);
+                return 2;
+            }
+            (void)snprintf(browser_root, sizeof browser_root, "%s",
+                           browser_root_opt);
+        } else if (xdg && xdg[0]) {
+            n = snprintf(browser_root, sizeof browser_root, "%s/%s/browsers",
+                         xdg, MW_PRODUCT_SLUG);
+            if (n < 0 || (size_t)n >= sizeof browser_root)
+                return 2;
+        } else if (home && home[0]) {
+            n = snprintf(browser_root, sizeof browser_root,
+                         "%s/.local/share/%s/browsers", home,
+                         MW_PRODUCT_SLUG);
+            if (n < 0 || (size_t)n >= sizeof browser_root)
+                return 2;
+        } else {
+            fprintf(stderr, "%s-run: no HOME/XDG_DATA_HOME to put the "
+                            "browser profile under (see --browser-root)\n",
+                    MW_PRODUCT_SLUG);
+            return 1;
+        }
+        n = snprintf(browser_dir, sizeof browser_dir, "%s/%s/%s",
+                     browser_root, profile_name, kind_name);
+        if (n < 0 || (size_t)n >= sizeof browser_dir) {
+            fprintf(stderr, "%s-run: browser profile path too long\n",
+                    MW_PRODUCT_SLUG);
+            return 2;
+        }
+        if (mkdir_p(browser_dir) != 0) {
+            fprintf(stderr, "%s-run: cannot create browser profile dir "
+                            "%s: %s\n",
+                    MW_PRODUCT_SLUG, browser_dir, strerror(errno));
+            return 1;
+        }
+        (void)locale_bcp47(profile->locale, lang_value, sizeof lang_value);
+        bargc = 1; /* slot 0 is reserved for the browser binary name */
+        if (browser_kind == MW_BROWSER_FIREFOX) {
+            if (write_firefox_user_js(browser_dir, lang_value) != 0) {
+                fprintf(stderr, "%s-run: cannot write firefox prefs in "
+                                "%s: %s\n",
+                        MW_PRODUCT_SLUG, browser_dir, strerror(errno));
+                return 1;
+            }
+            browser_names = MW_BROWSER_FIREFOX_NAMES;
+            bargv[bargc++] = (char *)"-profile";
+            bargv[bargc++] = browser_dir;
+        } else {
+            browser_names = MW_BROWSER_CHROMIUM_NAMES;
+            (void)snprintf(user_data_arg, sizeof user_data_arg,
+                           "--user-data-dir=%s", browser_dir);
+            bargv[bargc++] = user_data_arg;
+            if (lang_value[0]) {
+                (void)snprintf(lang_arg, sizeof lang_arg, "--lang=%s",
+                               lang_value);
+                bargv[bargc++] = lang_arg;
+            }
+        }
+        while (cmd_at < argc)
+            bargv[bargc++] = argv[cmd_at++];
+        bargv[bargc] = NULL;
     }
 
     /* Geo timezone for follow-ip profiles; absence just means unset. */
@@ -375,6 +610,20 @@ int main(int argc, char **argv)
         if (profile->locale[0]) {
             (void)setenv("LANG", profile->locale, 1);
             (void)setenv("LC_ALL", profile->locale, 1);
+        }
+        if (browser_kind != MW_BROWSER_NONE) {
+            const char *kind_name = browser_kind == MW_BROWSER_FIREFOX
+                                        ? "firefox"
+                                        : "chromium";
+            size_t ci;
+
+            for (ci = 0; browser_names[ci]; ci++) {
+                bargv[0] = (char *)browser_names[ci];
+                execvp(browser_names[ci], bargv);
+            }
+            (void)dprintf(2, "%s-run: no %s browser found on PATH\n",
+                          MW_PRODUCT_SLUG, kind_name);
+            _exit(127);
         }
         execvp(argv[cmd_at], &argv[cmd_at]);
         (void)dprintf(2, "%s-run: cannot run '%s': %s\n", MW_PRODUCT_SLUG,

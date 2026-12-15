@@ -57,3 +57,10 @@ running untracked), and apps started from the command line never show as
 running here. Deleting a card removes its stored entry; a still-running
 child is not killed (Delete is disabled while running, so this only matters
 after a UI restart).
+
+## Hardened browser launch (M10.5)
+
+`maskwright-run --browser firefox|chromium <profile> -- [args...]` launches
+that browser kind with a dedicated per-profile browser directory and preset
+prefs/flags, everything else (env, cgroup, netns) unchanged. See
+[docs/BROWSER.md](BROWSER.md).

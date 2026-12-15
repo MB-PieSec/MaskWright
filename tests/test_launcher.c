@@ -98,7 +98,8 @@ int main(void)
     /* Argument parsing. */
     {
         const char *socket_path, *cgroup_root, *profile;
-        int cmd_at, netns;
+        const char *browser_root;
+        int cmd_at, netns, browser_kind;
         char *ok1[] = { "run", "work", "--", "/bin/true", NULL };
         char *ok2[] = { "run", "--socket", "/tmp/s.sock", "work", "--",
                         "cmd", "-x", NULL };
@@ -108,29 +109,56 @@ int main(void)
         char *bad_opt[] = { "run", "work", "--socket", "/tmp/s.sock", NULL };
         char *ns_late[] = { "run", "work", "--", "--netns", NULL };
 
-        MW_CHECK(parse_run_args(5, ok1, &socket_path, &cgroup_root, &netns,
+        MW_CHECK(parse_run_args(5, ok1, &socket_path, &cgroup_root, &netns, &browser_kind, &browser_root,
                                 &profile, &cmd_at));
         MW_CHECK(socket_path == NULL && cgroup_root == NULL && !netns &&
+                 browser_kind == MW_BROWSER_NONE && browser_root == NULL &&
                  strcmp(profile, "work") == 0 && cmd_at == 3);
-        MW_CHECK(parse_run_args(7, ok2, &socket_path, &cgroup_root, &netns,
+        MW_CHECK(parse_run_args(7, ok2, &socket_path, &cgroup_root, &netns, &browser_kind, &browser_root,
                                 &profile, &cmd_at));
         MW_CHECK(strcmp(socket_path, "/tmp/s.sock") == 0 && cmd_at == 5);
-        MW_CHECK(parse_run_args(9, ok3, &socket_path, &cgroup_root, &netns,
+        MW_CHECK(parse_run_args(9, ok3, &socket_path, &cgroup_root, &netns, &browser_kind, &browser_root,
                                 &profile, &cmd_at));
         MW_CHECK(strcmp(cgroup_root, "/tmp/cg") == 0 && cmd_at == 7);
-        MW_CHECK(parse_run_args(6, ok4, &socket_path, &cgroup_root, &netns,
+        MW_CHECK(parse_run_args(6, ok4, &socket_path, &cgroup_root, &netns, &browser_kind, &browser_root,
                                 &profile, &cmd_at));
         MW_CHECK(netns && cmd_at == 4);
         /* After --, --netns is the command, not our flag. */
         MW_CHECK(parse_run_args(5, ns_late, &socket_path, &cgroup_root,
-                                &netns, &profile, &cmd_at));
+                                &netns, &browser_kind, &browser_root, &profile, &cmd_at));
         MW_CHECK(!netns && cmd_at == 3);
-        MW_CHECK(!parse_run_args(1, ok1, &socket_path, &cgroup_root, &netns,
+        /* Hardened browser mode (M10.5): kind/root parsing, bare profile
+         * (no `--`, no extras) allowed only in browser mode. */
+        {
+            char *b_ff[] = { "run", "--browser", "firefox", "work", "--",
+                             "-headless", NULL };
+            char *b_ch[] = { "run", "--browser", "chromium",
+                             "--browser-root", "/tmp/br", "work", NULL };
+            char *b_bad[] = { "run", "--browser", "safari", "work", NULL };
+            char *b_noval[] = { "run", "--browser", NULL };
+
+            MW_CHECK(parse_run_args(6, b_ff, &socket_path, &cgroup_root,
+                                    &netns, &browser_kind, &browser_root,
+                                    &profile, &cmd_at));
+            MW_CHECK(browser_kind == MW_BROWSER_FIREFOX && cmd_at == 5);
+            MW_CHECK(parse_run_args(6, b_ch, &socket_path, &cgroup_root,
+                                    &netns, &browser_kind, &browser_root,
+                                    &profile, &cmd_at));
+            MW_CHECK(browser_kind == MW_BROWSER_CHROMIUM &&
+                     strcmp(browser_root, "/tmp/br") == 0 && cmd_at == 6);
+            MW_CHECK(!parse_run_args(4, b_bad, &socket_path, &cgroup_root,
+                                     &netns, &browser_kind, &browser_root,
+                                     &profile, &cmd_at));
+            MW_CHECK(!parse_run_args(2, b_noval, &socket_path, &cgroup_root,
+                                     &netns, &browser_kind, &browser_root,
+                                     &profile, &cmd_at));
+        }
+        MW_CHECK(!parse_run_args(1, ok1, &socket_path, &cgroup_root, &netns, &browser_kind, &browser_root,
                                  &profile, &cmd_at));
-        MW_CHECK(!parse_run_args(3, ok1, &socket_path, &cgroup_root, &netns,
+        MW_CHECK(!parse_run_args(3, ok1, &socket_path, &cgroup_root, &netns, &browser_kind, &browser_root,
                                  &profile, &cmd_at));
         MW_CHECK(!parse_run_args(5, bad_opt, &socket_path, &cgroup_root,
-                                 &netns, &profile, &cmd_at));
+                                 &netns, &browser_kind, &browser_root, &profile, &cmd_at));
         {
             char *no_dash[] = { "run", "work", "/bin/true", NULL };
             char *no_cmd[] = { "run", "work", "--", NULL };
@@ -139,15 +167,15 @@ int main(void)
             char *ns_no_profile[] = { "run", "--netns", NULL };
 
             MW_CHECK(!parse_run_args(3, no_dash, &socket_path, &cgroup_root,
-                                     &netns, &profile, &cmd_at));
+                                     &netns, &browser_kind, &browser_root, &profile, &cmd_at));
             MW_CHECK(!parse_run_args(3, no_cmd, &socket_path, &cgroup_root,
-                                     &netns, &profile, &cmd_at));
+                                     &netns, &browser_kind, &browser_root, &profile, &cmd_at));
             MW_CHECK(!parse_run_args(4, empty_cmd, &socket_path, &cgroup_root,
-                                     &netns, &profile, &cmd_at));
+                                     &netns, &browser_kind, &browser_root, &profile, &cmd_at));
             MW_CHECK(!parse_run_args(2, sock_no_val, &socket_path,
-                                     &cgroup_root, &netns, &profile, &cmd_at));
+                                     &cgroup_root, &netns, &browser_kind, &browser_root, &profile, &cmd_at));
             MW_CHECK(!parse_run_args(2, ns_no_profile, &socket_path,
-                                     &cgroup_root, &netns, &profile, &cmd_at));
+                                     &cgroup_root, &netns, &browser_kind, &browser_root, &profile, &cmd_at));
         }
     }
 
@@ -288,6 +316,109 @@ int main(void)
             MW_CHECK(run_launcher(argv_iso, out, sizeof out) == 0);
         } else {
             printf("launcher: netns unavailable on this host, skipped\n");
+        }
+
+        /* Hardened browser mode (M10.5): fake firefox/chromium binaries
+         * record argv + the profile environment; the launcher must
+         * create the dedicated profile dir, write firefox prefs, and
+         * pass the preset flags. PATH is restored afterwards. */
+        {
+            char fakebin[256], fpath[320], browsers_root[256];
+            char expect[512];
+            char userjs[512];
+            const char *orig_path = getenv("PATH");
+            char saved_path[1024];
+            FILE *fp;
+            int k;
+
+            (void)snprintf(fakebin, sizeof fakebin, "%s/fakebin", dir);
+            (void)snprintf(browsers_root, sizeof browsers_root,
+                           "%s/browsers", dir);
+            MW_CHECK(mkdir(fakebin, 0755) == 0);
+            for (k = 0; k < 2; k++) {
+                const char *name = k == 0 ? "firefox" : "chromium";
+
+                (void)snprintf(fpath, sizeof fpath, "%s/%s", fakebin, name);
+                fp = fopen(fpath, "w");
+                MW_CHECK(fp != NULL);
+                if (fp) {
+                    (void)fputs("#!/bin/sh\n"
+                                "printf 'ARGS:%s\\n' \"$*\"\n"
+                                "printf 'TZ=%s LANG=%s\\n' \"$TZ\" \"$LANG\"\n"
+                                "exit 0\n", fp);
+                    fclose(fp);
+                    MW_CHECK(chmod(fpath, 0755) == 0);
+                }
+            }
+            (void)snprintf(saved_path, sizeof saved_path, "%s",
+                           orig_path ? orig_path : "");
+            {
+                char new_path[1400];
+                int nn = snprintf(new_path, sizeof new_path, "%s:%s",
+                                  fakebin, saved_path);
+
+                MW_CHECK(nn > 0 && (size_t)nn < sizeof new_path);
+                MW_CHECK(setenv("PATH", new_path, 1) == 0);
+            }
+
+            {
+                char *argv[] = { MW_RUN_PATH, "--socket", socket_path,
+                                 "--browser-root", browsers_root,
+                                 "--browser", "firefox", "work", "--",
+                                 "--headless", NULL };
+
+                rc = run_launcher(argv, out, sizeof out);
+                MW_CHECK(rc == 0);
+                (void)snprintf(expect, sizeof expect,
+                               "ARGS:-profile %s/work/firefox --headless",
+                               browsers_root);
+                MW_CHECK(strstr(out, expect) != NULL);
+                MW_CHECK(strstr(out, "TZ=Europe/Berlin") != NULL);
+                MW_CHECK(strstr(out, "LANG=de_DE.UTF-8") != NULL);
+                (void)snprintf(userjs, sizeof userjs,
+                               "%s/work/firefox/user.js", browsers_root);
+                fp = fopen(userjs, "r");
+                MW_CHECK(fp != NULL);
+                if (fp) {
+                    char content[1024];
+                    size_t got = fread(content, 1, sizeof content - 1, fp);
+
+                    fclose(fp);
+                    content[got] = '\0';
+                    MW_CHECK(strstr(content,
+                                    "\"de-DE,de\"") != NULL);
+                    MW_CHECK(strstr(content, "ice.no_host") != NULL);
+                    MW_CHECK(strstr(content,
+                                    "resistFingerprinting") == NULL);
+                }
+            }
+            {
+                char *argv[] = { MW_RUN_PATH, "--socket", socket_path,
+                                 "--browser-root", browsers_root,
+                                 "--browser", "chromium", "work", NULL };
+
+                rc = run_launcher(argv, out, sizeof out);
+                MW_CHECK(rc == 0);
+                (void)snprintf(expect, sizeof expect,
+                               "--user-data-dir=%s/work/chromium",
+                               browsers_root);
+                MW_CHECK(strstr(out, expect) != NULL);
+                MW_CHECK(strstr(out, "--lang=de-DE") != NULL);
+            }
+            /* No browser on PATH: exit 127, never a silent fallback. */
+            {
+                char *argv[] = { MW_RUN_PATH, "--socket", socket_path,
+                                 "--browser-root", browsers_root,
+                                 "--browser", "firefox", "work", NULL };
+
+                MW_CHECK(setenv("PATH", "/nonexistent", 1) == 0);
+                rc = run_launcher(argv, out, sizeof out);
+                MW_CHECK(rc == 127);
+            }
+            if (saved_path[0])
+                (void)setenv("PATH", saved_path, 1);
+            else
+                (void)unsetenv("PATH");
         }
 
         (void)kill(pid, SIGTERM);

@@ -5450,3 +5450,42 @@ Live test worked (block logged, interstitial shown with correct IPs, Allow once 
 **Proposed next task** M10.5 as before. (Not started; waiting for your confirmation of M10.4 revision 2.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M10.5: Hardened browser profile launcher — 2026-12-15 18:24 +0330 — awaiting your confirmation
+
+**What I did**
+`maskwright-run` can now launch a browser hardened by profile: `maskwright-run --browser firefox berlin` (or `chromium`) starts that browser through the existing Tier 2 machinery — profile `TZ`/`LANG` environment, cgroup group, optional `--netns` — but with a dedicated per-profile browser directory (`~/.local/share/<slug>/browsers/<profile>/<kind>/`, mode 0700, overridable with `--browser-root`). Firefox gets `-profile <dir>` plus a `user.js` rewritten on every launch (accept-languages from the profile locale, tracking protection on, ICE host candidates hidden) — deliberately never `privacy.resistFingerprinting`, which forces UTC and would fight timezone alignment. Chromium gets `--user-data-dir` and `--lang`; its Preferences file is deliberately not edited. Preset/directory failures refuse the launch instead of silently launching unhardened, and a missing browser exits 127. Two test-caught bugs were fixed along the way: an argc miscount in the new parse tests, and the child overwriting argv[0] (the `-profile` flag) when substituting the browser candidate name.
+
+**Files changed**
+- `src/launcher/main.c` — `--browser`/`--browser-root` parsing, per-profile dir creation (0700, `mkdir -p`), Firefox `user.js` generation, Chromium flag argv construction, PATH candidate search in the child, usage text.
+- `tests/test_launcher.c` — new parse cases (kinds, root, bare-profile browser mode, bad kind, dangling flag) and end-to-end fake-`firefox`/`chromium` runs asserting argv, env, `user.js` contents, and the 127 path.
+- `docs/BROWSER.md` (new), `docs/LAUNCHER.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md`.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror`.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 46 pass; `integration_killswitch` skipped by design.
+- `test_launcher` end-to-end with fake browser binaries on PATH: Firefox receives `-profile <root>/work/firefox --headless` with `TZ=Europe/Berlin`/`LANG=de_DE.UTF-8` in env, `user.js` contains `"de-DE,de"`, `ice.no_host`, and no `resistFingerprinting`; Chromium receives `--user-data-dir=<root>/work/chromium` and `--lang=de-DE`; with no browser on PATH the launcher exits 127.
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all pass, incl. `launcher`.
+2. With the daemon running: `build/maskwright-run --browser firefox berlin` → a Firefox window with its own fresh profile (sign-ins/history separate from your everyday Firefox). Same for `--browser chromium berlin`. Check `~/.local/share/maskwright/browsers/berlin/firefox/user.js` exists with the locale languages line.
+
+**UI delivered**
+None in this task: the launcher is CLI-only. The browser-protection panel (extension status, mode choice, one-click hardened launch) is the named later task M10.7.
+
+**Not tested / known gaps**
+- No live browser launch by me (none on the dev host): whether Firefox creates/uses a bare `-profile` dir as expected, whether either browser honours the launcher's `TZ` for its internal clock, and the preset prefs' current effect are all unverified live. Fake-binary tests cover our side (argv, env, files).
+- Chromium hardened mode is flags-only by design; its WebRTC policy in that mode relies on the extension (both-modes) or browser settings.
+- Running a second instance on the same dedicated directory is the browser's single-instance problem (locking/corruption risk documented in BROWSER.md).
+- Profile names containing `/` are refused for browser mode (directory safety).
+
+**Risks or decisions I made**
+- Fail-closed on preset/directory errors; exit 127 when no browser binary exists (same code the launcher already uses for unknown commands).
+- Chromium candidate order: chromium, chromium-browser, google-chrome, brave-browser, brave (your Brave counts as chromium-kind).
+- Skipped: editing Chromium Preferences, any `--incognito`/ephemeral mode, and the M10.7 panel.
+- The diff is about 480 lines including tests and docs.
+
+**Proposed next task**
+M10.6: Fingerprint consistency (fixed per-profile seed). (Not started; waiting for your confirmation of M10.5.)
+
+Confirmed by owner: 2026-12-15
