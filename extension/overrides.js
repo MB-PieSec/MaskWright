@@ -277,4 +277,184 @@ window.__mzApply = function (cfg) {
   } else if (tz) {
     wrapIntl("DateTimeFormat", null, tz);
   }
+
+  // Fingerprint consistency (M10.6, F17): everything below is derived
+  // deterministically from the daemon's per-profile seed -- the same
+  // profile presents the same values on every visit and session (stable
+  // beats random). These are script-level overrides: detectable by
+  // fingerprinting that looks for them. HTTP-layer headers are separate:
+  // Accept-Language is set by a declarativeNetRequest rule in the
+  // background; the UA pinning here is JS-visible only.
+  const seed = (typeof cfg.seed === "number" && Number.isFinite(cfg.seed))
+    ? (cfg.seed >>> 0) : null;
+
+  if (seed !== null) {
+    // Stateless deterministic noise in [-1, 1] for a coordinate/index.
+    function fpNoise(a, b, c) {
+      let h = seed | 0;
+      h = Math.imul(h ^ Math.imul(a | 0, 374761393), 668265263);
+      h = Math.imul(h ^ Math.imul(b | 0, 2246822519), 3266489917);
+      h = Math.imul(h ^ Math.imul(c | 0, 668265263), 374761393);
+      h ^= h >>> 13;
+      h = Math.imul(h, 1274126177);
+      h ^= h >>> 16;
+      return ((h >>> 0) % 3) - 1;
+    }
+
+    // Canvas: perturb readbacks (±1 per channel, alpha untouched).
+    // getImageData returns a caller-owned copy, so perturbing its pixels
+    // is safe. toDataURL/toBlob export a perturbed copy (built with the
+    // saved originals, so no double perturbation and no recursion);
+    // tainted canvases throw in the copy path and fall back to the
+    // original behaviour.
+    if (typeof HTMLCanvasElement !== "undefined" &&
+        HTMLCanvasElement.prototype &&
+        typeof CanvasRenderingContext2D !== "undefined" &&
+        CanvasRenderingContext2D.prototype) {
+      const perturbPixels = (data, w, x0, y0) => {
+        const pixels = Math.floor(data.length / 4);
+        for (let p = 0; p < pixels; p++) {
+          const i = p * 4;
+          const px = x0 + (p % w);
+          const py = y0 + Math.floor(p / w);
+          data[i] += fpNoise(px, py, i);
+          data[i + 1] += fpNoise(px, py, i + 1);
+          data[i + 2] += fpNoise(px, py, i + 2);
+        }
+      };
+      const origGetImageData =
+        CanvasRenderingContext2D.prototype.getImageData;
+      if (typeof origGetImageData === "function") {
+        CanvasRenderingContext2D.prototype.getImageData =
+          function (x, y, w, h) {
+            const img = origGetImageData.call(this, x, y, w, h);
+            try {
+              perturbPixels(img.data, img.width, x, y);
+            } catch (err) { /* return the unperturbed copy */ }
+            return img;
+          };
+      }
+      const perturbedCopy = (canvas) => {
+        const copy = document.createElement("canvas");
+        copy.width = canvas.width;
+        copy.height = canvas.height;
+        const cctx = copy.getContext("2d");
+        cctx.drawImage(canvas, 0, 0);
+        const img = origGetImageData.call(cctx, 0, 0,
+                                          copy.width, copy.height);
+        perturbPixels(img.data, img.width, 0, 0);
+        cctx.putImageData(img, 0, 0);
+        return copy;
+      };
+      const tune = (canvas) => {
+        try { return perturbedCopy(canvas); } catch (err) { return canvas; }
+      };
+      const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+      if (typeof origToDataURL === "function") {
+        HTMLCanvasElement.prototype.toDataURL = function (type, quality) {
+          return origToDataURL.call(tune(this), type, quality);
+        };
+      }
+      const origToBlob = HTMLCanvasElement.prototype.toBlob;
+      if (typeof origToBlob === "function") {
+        HTMLCanvasElement.prototype.toBlob = function (cb, type, quality) {
+          return origToBlob.call(tune(this), cb, type, quality);
+        };
+      }
+    }
+
+    // Audio: one tiny deterministic perturbation per buffer (WeakSet, so
+    // repeated reads never accumulate), plus per copyFromChannel call.
+    if (typeof AudioBuffer !== "undefined" && AudioBuffer.prototype) {
+      const tuned = new WeakSet();
+      const perturbSamples = (data, channel) => {
+        for (let i = 0; i < data.length; i++) {
+          data[i] += fpNoise(i, channel, 12207031) * 0.0001;
+        }
+      };
+      const origGetChannelData = AudioBuffer.prototype.getChannelData;
+      if (typeof origGetChannelData === "function") {
+        AudioBuffer.prototype.getChannelData = function (channel) {
+          const data = origGetChannelData.call(this, channel);
+          if (!tuned.has(this)) {
+            tuned.add(this);
+            perturbSamples(data, channel || 0);
+          }
+          return data;
+        };
+      }
+      const origCopyFromChannel = AudioBuffer.prototype.copyFromChannel;
+      if (typeof origCopyFromChannel === "function") {
+        AudioBuffer.prototype.copyFromChannel =
+          function (target, channel, offset) {
+            const r = origCopyFromChannel.call(this, target, channel,
+                                               offset);
+            perturbSamples(target, channel || 0);
+            return r;
+          };
+      }
+    }
+
+    // Screen coherence: a plausible fixed display picked by the seed.
+    // window.innerWidth/innerHeight are left alone (the real window).
+    {
+      const RES = [[1920, 1080], [1536, 864], [2560, 1440],
+                   [1366, 768], [1440, 900], [1680, 1050]];
+      const DPR = [1, 1, 1, 1.25, 1.5];
+      const res = RES[seed % RES.length];
+      const dpr = DPR[Math.floor(seed / 7) % DPR.length];
+      if (W.screen) {
+        defineGlobal(W.screen, "width", res[0]);
+        defineGlobal(W.screen, "height", res[1]);
+        defineGlobal(W.screen, "availWidth", res[0]);
+        defineGlobal(W.screen, "availHeight", res[1]);
+        defineGlobal(W.screen, "colorDepth", 24);
+        defineGlobal(W.screen, "pixelDepth", 24);
+      }
+      defineGlobal(W, "devicePixelRatio", dpr);
+    }
+
+    // User-agent: pin the version of the *same* family/platform the
+    // browser already presents (never a cross-browser costume, which
+    // would incohere with every other signal). JS-visible only; the
+    // HTTP header keeps the real version -- documented limit.
+    {
+      const ua = W.navigator.userAgent || "";
+      let pinned = null;
+      let major = 0;
+      let ff = /Firefox\/(\d+)/.exec(ua);
+      let ch = /Chrome\/(\d+)/.exec(ua);
+      if (ff && !ch) {
+        major = 115 + (seed % 28);
+        pinned = ua.replace(/Firefox\/[\d.]+/, "Firefox/" + major + ".0")
+                   .replace(/rv:[\d.]+/, "rv:" + major + ".0");
+      } else if (ch) {
+        major = 120 + (seed % 15);
+        pinned = ua.replace(/Chrome\/[\d.]+/, "Chrome/" + major + ".0.0.0");
+      }
+      if (pinned && pinned !== ua) {
+        defineGlobal(W.navigator, "userAgent", pinned);
+        const uad = W.navigator.userAgentData;
+        if (uad && typeof uad.getHighEntropyValues === "function") {
+          const origGEHV = uad.getHighEntropyValues.bind(uad);
+          uad.getHighEntropyValues = (hints) =>
+            origGEHV(hints).then((data) => {
+              if (Array.isArray(data.brands)) {
+                data.brands = data.brands.map((b) => {
+                  if (/Chrome|Chromium|Google Chrome|Microsoft Edge|Brave/
+                      .test(b.brand)) {
+                    return { brand: b.brand, version: String(major) };
+                  }
+                  return b;
+                });
+              }
+              if (typeof data.uaFullVersion === "string") {
+                data.uaFullVersion = major + ".0.0.0";
+              }
+              return data;
+            });
+        }
+      }
+    }
+  }
 };

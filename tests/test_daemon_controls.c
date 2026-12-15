@@ -667,6 +667,25 @@ int main(void)
         MW_CHECK_STR(mw_json_str(&reply, "tz"), "");
         MW_CHECK_STR(mw_json_str(&reply, "lat"), "");
         MW_CHECK_STR(mw_json_str(&reply, "lon"), "");
+        {
+            uint64_t seed1 = 0, seed2 = 0, seed_other = 0;
+
+            /* Fingerprint seed (M10.6): present, stable for the same
+             * profile across calls, different for another identity. */
+            MW_CHECK(mw_json_uint(&reply, "seed", &seed1) && seed1 > 0);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":32,\"cmd\":\"browser-context\","
+                               "\"host\":\"example.com\"}",
+                               32, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "seed", &seed2) &&
+                     seed2 == seed1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":32,\"cmd\":\"browser-context\","
+                               "\"host\":\"other.example\"}",
+                               32, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "seed", &seed_other) &&
+                     seed_other > 0 && seed_other != seed1);
+        }
 
         /* Case and a trailing dot do not change the answer. */
         MW_CHECK(send_json(socket_path,

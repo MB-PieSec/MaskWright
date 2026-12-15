@@ -165,6 +165,18 @@ public IP. It does not change the IP; it aligns everything around it.
   the hard halt when the resolver is in the path), subframe navigations
   are not reported, and a checked mismatch needs a known current IP.
 
+- Fingerprint consistency (M10.6): the daemon derives a deterministic
+  per-profile seed (profile name hash); the extension derives stable
+  canvas/audio perturbation, screen properties, same-family UA version
+  pinning, and a per-host `Accept-Language` header rule from it. What
+  this does not cover: HTTP `User-Agent` still carries the real version
+  (JS pinning only); on Brave public sites the header is normalized
+  back to `en-US,…` despite a correct rule (verified headlessly:
+  public hostname vs local name; mechanism unresolved, tracked as a
+  known issue in docs/BROWSER.md); and all of it is script-level —
+  detectable by fingerprinting
+  that looks for overrides. Stability, not stealth.
+
 - Browser overrides (M10.3): the extension fetches a per-host context
   from the daemon (`browser-context`: rule-matched or identity-matched
   profile, resolved timezone, locale, jittered city coordinates) through

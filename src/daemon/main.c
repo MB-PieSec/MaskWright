@@ -1419,15 +1419,22 @@ static int browser_host_ok(const char *in, char *out, size_t cap)
 /* Deterministic small jitter (F2: city-level, fixed per profile so a site
  * sees one stable approximate location per identity). FNV-1a over the seed;
  * offsets in [-0.030, 0.030] degrees. */
-static void geo_jitter(const char *seed, double *lat_off, double *lon_off)
+static uint32_t fnv1a32(const char *text)
 {
     uint32_t h = 2166136261u;
-    const unsigned char *p = (const unsigned char *)seed;
+    const unsigned char *p = (const unsigned char *)text;
 
     while (*p) {
         h ^= *p++;
         h *= 16777619u;
     }
+    return h;
+}
+
+static void geo_jitter(const char *seed, double *lat_off, double *lon_off)
+{
+    uint32_t h = fnv1a32(seed);
+
     *lat_off = (double)((int)(h % 61u) - 30) / 1000.0;
     *lon_off = (double)((int)((h >> 8) % 61u) - 30) / 1000.0;
 }
@@ -1512,6 +1519,30 @@ static void handle_browser_context(struct daemon *d, mw_ipc_conn *conn,
         (void)snprintf(lon, sizeof lon, "%.4f", lo);
     }
 
+    /* Fingerprint seed (M10.6): deterministic per profile (or per geo
+     * place / current IP when there is no profile), so the extension's
+     * canvas/audio/screen/UA presentation is stable across visits and
+     * sessions -- stable beats random (F17). Numeric, like ids. */
+    uint32_t fp_seed;
+
+    if (profile)
+        fp_seed = fnv1a32(profile->name);
+    else if (d->geo_valid && (d->geo.city[0] || d->geo.country[0])) {
+        char seed_text[MW_GEO_TEXT_MAX * 2 + 4];
+
+        (void)snprintf(seed_text, sizeof seed_text, "%s,%s", d->geo.city,
+                       d->geo.country);
+        fp_seed = fnv1a32(seed_text);
+    } else {
+        char seed_text[80];
+
+        (void)snprintf(seed_text, sizeof seed_text, "ip:%s",
+                       (d->state.flags & MW_IPSTATE_VALID) != 0
+                           ? d->state.ip.address
+                           : "");
+        fp_seed = fnv1a32(seed_text);
+    }
+
     json_escape(e_profile, sizeof e_profile, profile_name, strlen(profile_name));
     json_escape(e_tz, sizeof e_tz, tz, strlen(tz));
     json_escape(e_locale, sizeof e_locale, locale, strlen(locale));
@@ -1519,9 +1550,9 @@ static void handle_browser_context(struct daemon *d, mw_ipc_conn *conn,
     n = snprintf(buf, sizeof buf,
                  "{\"id\":%llu,\"ok\":1,\"profile\":\"%s\",\"tz\":\"%s\","
                  "\"locale\":\"%s\",\"lat\":\"%s\",\"lon\":\"%s\","
-                 "\"country\":\"%s\"}",
+                 "\"country\":\"%s\",\"seed\":%llu}",
                  (unsigned long long)id, e_profile, e_tz, e_locale, lat, lon,
-                 e_country);
+                 e_country, (unsigned long long)fp_seed);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "browser context too large");
         return;

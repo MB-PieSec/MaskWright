@@ -21,6 +21,7 @@ Firefox: `about:debugging` → This Firefox → Load Temporary Add-on → pick
 | Permission | Why | Since |
 |---|---|---|
 | `privacy` | Required to read/write `privacy.network.webRTCIPHandlingPolicy`. Nothing else in the privacy API is touched. | M10.2 |
+| `declarativeNetRequestWithHostAccess` (Chromium only) | Sets the `Accept-Language` request header per host from the profile locale (M10.6). The plain `declarativeNetRequest` permission is **not** enough: header-modifying rules silently never apply without the WithHostAccess variant (verified live in Brave). Firefox gets the same via its declarativeNetRequest API without this permission line. | M10.6 |
 | Host access to all sites (`<all_urls>`) | The `document_start` content script must run on every site to fetch that site's browser context and inject overrides before page scripts. It reads only `location.hostname` and injects nothing when the daemon has no context for the host. | M10.3 |
 
 M10.4 (hostname reporting + interstitial, below) needed **no new
@@ -87,6 +88,26 @@ only ever acts on the newest blocked site. The daemon receives hostnames
 only, never URLs; the original URL exists only as a transient parameter
 of the interstitial tab so Allow can return you to the page.
 
+## Fingerprint consistency (M10.6)
+
+Everything is derived from the daemon's per-profile seed (deterministic
+from the profile name; stable beats random — the same profile presents
+the same values every session):
+
+- **Canvas:** `getImageData`/`toDataURL`/`toBlob` readbacks get a
+  deterministic ±1-per-channel perturbation (tainted canvases fall back
+  untouched).
+- **Audio:** one tiny deterministic perturbation per `AudioBuffer`
+  (never accumulating) and per `copyFromChannel`.
+- **Screen:** a fixed plausible resolution/color depth/devicePixelRatio
+  picked by the seed (real window size is left alone).
+- **User agent:** the version is pinned by seed *within the browser
+  family and platform already presented* (never a cross-browser costume);
+  Chromium's `userAgentData` brands follow. JS-visible only — the HTTP
+  `User-Agent` header keeps the real version.
+- **Accept-Language header:** a per-host declarativeNetRequest rule set
+  by the background from the profile locale.
+
 ## Limits
 
 - No live-browser test yet: script logic is covered by
@@ -112,8 +133,21 @@ of the interstitial tab so Allow can return you to the page.
   detectable by fingerprinting that looks for overrides (F17 — documented,
   not promised away). The hardened-profile launcher (M10.5) avoids the
   JS layer entirely by running the browser with the profile's `TZ`.
-- The `Accept-Language` header is **not** changed by M10.3 (that needs
-  `declarativeNetRequest` rules; consistency of the header is part of
-  fingerprint consistency, M10.6).
+- Headers: `Accept-Language` is aligned by declarativeNetRequest rule
+  (Chromium needs the permission above; older browsers without the API
+  are skipped with a warning). **Brave exception (open known issue):**
+  on public hostnames in Brave the header is normalized back to
+  `en-US,…` despite a correct, granted rule — verified headlessly
+  (public hostname vs local name, same browser/extension/rule);
+  lowering Shields fingerprinting for the site did not restore it in
+  the owner's profile, so the mechanism is unresolved. Tracked in
+  `docs/BROWSER.md` ("Known issue"). The JS-visible language stays
+  aligned regardless. The HTTP
+  `User-Agent` header is **not**
+  rewritten — only the JS-visible value is pinned, so a header-vs-JS
+  comparison can still tell. Script-level overrides overall (canvas,
+  audio, `Date`, UA) are detectable by fingerprinting that looks for
+  them; M10.6 aligns the common signals stably, it does not promise
+  undetectability (F17).
 - Coordinates require a geo source with coordinates (M2.4 settings); with
   none configured, nothing is spoofed rather than guessing.

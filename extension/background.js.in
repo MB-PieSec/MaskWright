@@ -95,6 +95,80 @@ function fetchContext(host) {
   return fetchNative({ id: 1, cmd: "browser-context", host });
 }
 
+/* Accept-Language header (M10.6): one dynamic declarativeNetRequest rule
+ * per host we have seen a locale for, matching by request domain. The
+ * rule set lives in the browser; we reconcile against getDynamicRules()
+ * each time so service-worker restarts need no extension storage. API
+ * absence (old browsers) just skips the header; JS-visible language
+ * overrides still apply. */
+function acceptLanguageHeader(locale) {
+  if (typeof locale !== "string" || !locale) return null;
+  const clean = locale.split("@")[0].split(".")[0].replace(/_/g, "-");
+  if (!/^[A-Za-z]{2,3}(-[A-Za-z0-9]+)*$/.test(clean)) return null;
+  const base = clean.split("-")[0];
+  const parts = [clean];
+  if (base !== clean) parts.push(base + ";q=0.9");
+  if (base !== "en") parts.push("en;q=0.8");
+  return parts.join(",");
+}
+
+async function syncAcceptLanguageRule(host, locale) {
+  const dnr = api && api.declarativeNetRequest;
+  if (!dnr || typeof dnr.getDynamicRules !== "function" ||
+      typeof dnr.updateDynamicRules !== "function") {
+    return;
+  }
+  try {
+    const rules = await dnr.getDynamicRules();
+    const wanted = host.toLowerCase();
+    // Every rule already covering this host: duplicates can accumulate
+    // (our own earlier installs, manual experiments) and an equal-
+    // priority stale rule can shadow the fresh one, so reconciliation
+    // removes them all and adds back exactly one.
+    const matching = [];
+    let maxId = 0;
+    for (const rule of rules) {
+      if (typeof rule.id === "number" && rule.id > maxId) maxId = rule.id;
+      const domains = rule.condition && rule.condition.requestDomains;
+      if (Array.isArray(domains) &&
+          domains.some((d) => d.toLowerCase() === wanted)) {
+        matching.push(rule);
+      }
+    }
+    const value = acceptLanguageHeader(locale);
+    if (!value) {
+      if (matching.length > 0) {
+        await dnr.updateDynamicRules({
+          removeRuleIds: matching.map((r) => r.id),
+        });
+      }
+      return;
+    }
+    // Always remove + re-add in one atomic update, even when the stored
+    // value already matches: a rule installed under a weaker permission
+    // (e.g. plain declarativeNetRequest before a manifest upgrade to
+    // WithHostAccess) is stored but silently never applied by Brave/
+    // Chromium, and only a re-add under the current permission fixes it
+    // (reproduced live in headless Brave, M10.6 revision 3).
+    await dnr.updateDynamicRules({
+      removeRuleIds: matching.map((r) => r.id),
+      addRules: [{
+        id: matching.length > 0 ? matching[0].id : maxId + 1,
+        priority: 1,
+        action: {
+          type: "modifyHeaders",
+          requestHeaders: [{
+            header: "Accept-Language", operation: "set", value,
+          }],
+        },
+        condition: { requestDomains: [wanted] },
+      }],
+    });
+  } catch (err) {
+    console.warn("maskwright: Accept-Language rule failed", err);
+  }
+}
+
 /* Site visit (M10.4): report the hostname to the daemon's site memory.
  * A blocked reply carries the mismatch details for the interstitial. */
 function fetchVisit(host) {
@@ -121,7 +195,15 @@ if (api && api.runtime && api.runtime.onMessage) {
     }
     let work = null;
     if (msg.mz === "context" && typeof msg.host === "string" && msg.host) {
-      work = fetchContext(msg.host);
+      work = fetchContext(msg.host).then(async (reply) => {
+        if (reply && reply.ok === 1) {
+          // Awaited, not fire-and-forget: the service worker may be put
+          // to sleep once the response is sent, which could abandon the
+          // rule install mid-flight.
+          await syncAcceptLanguageRule(msg.host, reply.locale);
+        }
+        return reply;
+      });
     } else if (msg.mz === "visit" && typeof msg.host === "string" && msg.host) {
       work = fetchVisit(msg.host).then((reply) => {
         if (reply && reply.ok === 1 && reply.blocked === 1 &&

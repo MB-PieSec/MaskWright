@@ -51,6 +51,50 @@ maskwright-run --browser chromium berlin -- --new-window https://example.com
   by design. Use one window per profile, or the browser's new-window
   flags.
 
+## Fingerprint consistency (M10.6)
+
+The extension derives a stable presentation from the daemon's
+per-profile seed (deterministic from the profile name): canvas/audio
+perturbation, fixed screen properties, same-family UA version pinning,
+plus a per-host `Accept-Language` declarativeNetRequest header rule.
+Stable beats random: the same profile looks the same every session.
+These are script-level overrides — detectable by fingerprinting that
+looks for them, and the HTTP `User-Agent` header is not rewritten.
+Documented honestly in `extension/README.md`; no invisibility promised.
+
+## Known issue (open): Brave public-host `Accept-Language`
+
+**Status: open, to return to.** Filed 2026-12-15 during M10.6 live testing.
+
+Observed behaviour, all with the same extension and rule
+(`modifyHeaders` set `Accept-Language: de-DE,de;q=0.9,en;q=0.8`,
+condition `requestDomains: ["example.com"]`, permission
+`declarativeNetRequestWithHostAccess` granted):
+
+- Headless Brave, local test host (`example.test`, HTTP and HTTPS):
+  rule applies; server-side log shows `de-DE,…` on post-context requests.
+- Headless Brave, public hostname (`example.com` host-resolver-mapped
+  to a local TLS server): requests stay `en-US,…`.
+- Owner's GUI Brave profile, real `example.com`: rule present and
+  correct (`getDynamicRules()` verified), permission granted, header
+  still `en-US,en;q=0.8` — including after lowering Shields
+  fingerprinting for the site.
+
+Working hypothesis was Brave Shields fingerprinting normalization; the
+owner's Shields test did **not** flip the header, so the mechanism is
+unconfirmed (candidates: Brave's own language handling in its network
+stack, a Shields layer beyond the per-site fingerprinting toggle, or a
+public-suffix-specific dNR limitation in this Brave build).
+
+Returned-to when: someone can test (a) stock Chromium GUI on a public
+site, (b) Brave with Shields globally down, (c) Brave language settings
+(`brave://settings/languages`) influence, and (d) whether other
+`modifyHeaders` values (e.g. `User-Agent`) apply on public hosts in the
+owner profile (earlier experiment: inert under the old permission;
+unreached under the new one). Until then: JS-visible language is
+aligned; the HTTP header on Brave public sites may carry the real
+`en-US` — documented in `extension/README.md`, not hidden.
+
 ## Honest limits
 
 - Preset pref names are from documented Firefox/Chromium surface and a

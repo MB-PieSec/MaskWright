@@ -5489,3 +5489,163 @@ None in this task: the launcher is CLI-only. The browser-protection panel (exten
 M10.6: Fingerprint consistency (fixed per-profile seed). (Not started; waiting for your confirmation of M10.5.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M10.6: Fingerprint consistency (fixed per-profile seed) — 2026-12-15 18:23 +0330 — awaiting your confirmation
+
+**What I did**
+Each profile now presents a stable fingerprint derived from a deterministic seed (the daemon computes it from the profile name — no per-session randomness anywhere). The extension perturbs canvas readbacks and audio buffers with seed-deterministic ±1 noise (tainted canvases fall back untouched; audio perturbation is once-per-buffer so it never accumulates), picks a fixed plausible screen resolution/color-depth/devicePixelRatio from the seed, and pins the user-agent *version* within the same browser family and platform the browser already presents (including Chromium's `userAgentData` brands) — never a cross-browser costume. The `Accept-Language` header, deferred from M10.3, is now aligned by a per-host declarativeNetRequest rule the background reconciles from the profile locale. Honest limits, documented in the README: the HTTP `User-Agent` header still carries the real version (JS pinning only), and script-level overrides are detectable by fingerprinting that looks for them — this task is about stability and coherence, not invisibility.
+
+**Files changed**
+- `src/daemon/main.c` — `browser-context` now returns a numeric `seed` (FNV-1a of profile name, else geo place, else current IP); `geo_jitter` refactored onto the shared hash helper.
+- `extension/overrides.js` — seeded canvas/audio perturbation, screen coherence, UA version pinning (+`userAgentData` brands).
+- `extension/background.js.in` — per-host `Accept-Language` dynamic rule reconciliation.
+- `extension/content.js` — passes the seed through to the page-world config.
+- `extension/manifest.chromium.json.in` — `declarativeNetRequest` permission (Chromium only), regenerated everywhere.
+- `tests/test_extension_context.js`, `tests/test_extension_interstitial.js`, `tests/test_daemon_controls.c`.
+- `extension/README.md`, `docs/BROWSER.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md`.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror`.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 46 pass; `integration_killswitch` skipped by design.
+- `test_daemon_controls`: `browser-context` seed is present, identical across repeated calls for the same profile, and different for another identity.
+- `test_extension_context` (fake page world): screen width is one of the listed resolutions with colorDepth 24 and a listed DPR; UA becomes `Chrome/121.0.0.0` with the `X11; Linux x86_64` platform preserved (seed 99991); canvas `getImageData` is perturbed but deterministic across calls and identical in a fresh same-seed sandbox; `toDataURL` goes through a copy; audio buffers are perturbed exactly once.
+- `test_extension_interstitial`: a context reply with `de_DE.UTF-8` installs exactly one `Accept-Language: de-DE,de;q=0.9,en;q=0.8` rule scoped to the host, idempotently.
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all pass.
+2. Reload the extension in Brave (⟳), reload a test page, F12 console: `navigator.userAgent` (version pinned, platform unchanged), `screen.width` (one of 1920/1536/2560/1366/1440/1680, same on every reload), and a fingerprint test page should show the same canvas/audio hashes across reloads for the same profile.
+
+**UI delivered**
+None in this task: the seed is internal. The browser-protection panel that will surface/explain these modes is M10.7.
+
+**Not tested / known gaps**
+- No live browser: canvas/audio/screen/UA patches and the dNR header rule are stub-tested only. Real-browser quirks (frozen prototypes, `userAgentData` data shape, dNR rule-condition acceptance, performance on large canvases) are unverified.
+- HTTP `User-Agent` header is not rewritten (would need header rules keyed to a chosen UA string with its coherence risks — deliberately not done).
+- Firefox dNR support varies by version; the code guards API absence and skips the header rule with the JS-visible overrides still applying.
+- Detectability: patched prototypes and a subclassed `Date` are visible to determined fingerprinting (F17 honesty, documented).
+
+**Risks or decisions I made**
+- UA pinning stays within the real family/platform: coherence over costume. Versions are pinned to plausible ranges, not the latest.
+- Canvas perturbation is ±1 per channel via a stateless hash of seed+pixel — same image in, same pixels out, no accumulation; tainted canvases untouched.
+- Audio perturbation is once-per-buffer (WeakSet) at ±0.0001 — inaudible, fingerprint-changing, non-accumulating.
+- The `Accept-Language` rule reconciles against `getDynamicRules()` instead of extension storage (no new storage permission; survives service-worker restarts).
+- The diff is about 620 lines including tests and docs.
+
+**Proposed next task**
+M10.7: UI browser protection panel (extension status, mode choice, hardened launch). (Not started; waiting for your confirmation of M10.6.)
+
+## Task M10.6 — revision 2: declarativeNetRequestWithHostAccess permission — 2026-12-15 18:31 +0330 — awaiting your confirmation
+
+**What I did**
+Live Brave test: the `Accept-Language` dynamic rule was installed correctly (visible in `getDynamicRules()`) but never applied to requests. A controlled experiment (test rule setting `X-Maskwright-Test`, `User-Agent`, and `Accept-Language`) showed Brave applying *none* of them while storing the rules fine. Root cause: Chromium requires the `declarativeNetRequestWithHostAccess` permission for header-modifying rules; the plain `declarativeNetRequest` permission we declared stores rules but silently never applies them. Manifest now declares the WithHostAccess variant (Chromium template only; Firefox unchanged), with a regression check in the context test and the reason documented in `extension/README.md`. No code logic changed.
+
+**Files changed**
+- `extension/manifest.chromium.json.in` — `declarativeNetRequestWithHostAccess` replaces `declarativeNetRequest`; regenerated folders verified.
+- `extension/README.md` — permission row corrected with the live-verified reason.
+- `tests/test_extension_context.js` — asserts the WithHostAccess permission is present.
+
+**How I verified it**
+- `node tests/test_extension_context.js`, full `ctest -R extension` — pass.
+- Your experiment was the live proof of the diagnosis (rule stored, zero headers applied, no rejection).
+
+**How YOU can verify it**
+1. Remove the leftover test rule and reload the extension:
+   - SW console: `chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [9001] })`
+   - `brave://extensions` → Maskwright → reload (⟳) (manifest on disk already regenerated)
+2. `https://example.com/` with Disable cache on → reload **twice** → newest request's `Accept-Language` should be `de-DE,de;q=0.9,en;q=0.8`.
+
+**UI delivered** Unchanged.
+**Not tested / known gaps** As before (Brave re-check is yours; Firefox dNR still untested live).
+**Risks or decisions I made** None new; permission swap only.
+**Proposed next task** M10.7 as before. (Not started; waiting for your confirmation of M10.6 revision 2.)
+
+## Task M10.6 — revision 3: reinstall header rule under current permission (headless-verified) — 2026-12-15 18:56 +0330 — awaiting your confirmation
+
+**What I did**
+At your request I took over testing entirely: killed your daemon, ran a throwaway one, and drove Brave headless against a local header-echo server. Three phases isolated it: (A) fresh profile + old plain `declarativeNetRequest` permission → rule stored, requests still `en-US` (reproduces the bug); (clean profile + WithHostAccess from the start → `/echo` correctly carried `de-DE,de;q=0.9,en;q=0.8`); (B) same profile as A after upgrading the manifest permission → rule present but *still inert*, because Brave does not retroactively activate rules installed under the weaker permission and our "already correct" shortcut never re-added it; (C) with the fix below → `/echo` carries `de-DE,…` in that same profile. Fix: the background now always remove+re-adds the host's rule in one atomic update on every context fetch, so it is (re)installed under the current permission. Test rig (temp daemon/profiles/Brave profiles) was torn down and your real daemon restarted with its original state (verified: running, IP known).
+
+**Files changed**
+- `extension/background.js.in` — unconditional remove+re-add in `syncAcceptLanguageRule`.
+- `tests/test_extension_interstitial.js` — expectation flipped: identical context reinstalls atomically (same id).
+
+**How I verified it**
+- Headless Brave (temp profile, local echo server, server-side request log): phase A `en-US` on `/echo`; clean-profile WithHostAccess run `de-DE,de;q=0.9,en;q=0.8` on `/echo`+favicon; phase B (permission upgraded in place) still `en-US`; phase C (reinstall fix, same profile) `de-DE,…` on `/echo`.
+- `node tests/test_extension_interstitial.js` + full `ctest` — 100% of 46 pass.
+- Your daemon restored afterwards: `maskwrightctl status` running, IP `130.185.123.30`.
+
+**How YOU can verify it**
+1. (SW console, optional but recommended) `chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: [9001] })` to drop the leftover experiment rule.
+2. `brave://extensions` → Maskwright → reload (⟳) — the regenerated folder already has the fix; no rebuild or daemon restart needed for this revision.
+3. `https://example.com/` with **Disable cache** ticked → reload **twice** → newest request's `Accept-Language` should be `de-DE,de;q=0.9,en;q=0.8`.
+
+**UI delivered** Unchanged.
+**Not tested / known gaps** Firefox dNR still untested live. First-load-per-host still carries the real header (rule learned during that load; inherent).
+**Risks or decisions I made** Reinstall-per-fetch costs one local dNR update per page load — negligible, and it makes the rule self-healing across permission/profile changes.
+**Proposed next task** M10.7 as before. (Not started; waiting for your confirmation of M10.6 revision 3.)
+
+## Task M10.6 — revision 4: remove all stale rules for a host (headless-verified) — 2026-12-15 19:06 +0330 — awaiting your confirmation
+
+**What I did**
+Your GUI Brave still showed `en-US` after revision 3. I extended the headless replication to your profile's exact state (a stale duplicate rule seeded alongside ours): it passed with the revision-3 background, which means your remaining difference is accumulated rule state (the leftover experiment rule plus the pre-permission rule can shadow/conflict) and/or a stale service worker. Regardless of which, the robust fix is the same: `syncAcceptLanguageRule` now removes **every** dynamic rule matching the host and adds back exactly one, atomically, on each context fetch — self-cleaning on the first page load after an extension reload. Verified headlessly in a dirty profile (stale `fr-FR` rule 9001 present): `/echo` carries `de-DE,de;q=0.9,en;q=0.8`. Test rig torn down; your daemon restored with its original state (verified running, IP known).
+
+**Files changed**
+- `extension/background.js.in` — remove-all-matching + add-one reconciliation.
+- `tests/test_extension_interstitial.js` — seeds two stale duplicates and asserts both are removed and exactly one correct rule remains.
+
+**How I verified it**
+- Headless Brave, dirty profile: after the fixed background loads, server-side log shows `/echo` with `de-DE,de;q=0.9,en;q=0.8`.
+- `node tests/test_extension_interstitial.js`; `ctest -R extension` — pass. Source extension folders regenerated by CMake configure.
+
+**How YOU can verify it**
+1. `brave://extensions` → Maskwright → **reload (⟳)** — this step is essential; the fix only runs from the new background.
+2. `https://example.com/` — Network tab: **Disable cache** ticked, clear log (circle-slash), Ctrl+Shift+R **twice** → newest request's `Accept-Language` should be `de-DE,de;q=0.9,en;q=0.8`.
+3. If still `en-US`: in the service-worker console run `chrome.declarativeNetRequest.getDynamicRules().then(r => console.log(JSON.stringify(r)))` and paste the output here.
+
+**UI delivered** Unchanged.
+**Not tested / known gaps** Firefox dNR still untested live.
+**Risks or decisions I made** Remove-all-matching also cleans up rules we did not create for that host if a user experiment left them — intended (they conflict by definition).
+**Proposed next task** M10.7 as before. (Not started; waiting for your confirmation of M10.6 revision 4.)
+
+## Task M10.6 — revision 5: Brave Shields overrides Accept-Language on public sites (documented) — 2026-12-15 19:12 +0330 — awaiting your confirmation
+
+**What I did**
+With permission granted, exactly one correct rule present, and a fresh request still showing `en-US`, I replicated the remaining variables headlessly against a local header-echo server: local name over HTTP → `de-DE` applied; local name over HTTPS → applied; **public hostname (`example.com`, mapped locally) over HTTPS → forced back to `en-US`** despite the identical rule. That isolates Brave's Shields fingerprinting protection, which normalizes `Accept-Language` on public sites after extension rules run (it does not engage for local/test hosts). No code change can override another extension layer of the browser itself without disabling that protection; the limitation is now documented in `extension/README.md` and `docs/THREAT_MODEL.md`, with the remedy (lower Shields fingerprinting for the site) stated. JS-visible language alignment is unaffected. Test rig torn down; your daemon restarted single-instance and verified.
+
+**Files changed**
+- `extension/README.md`, `docs/THREAT_MODEL.md` — Brave Shields `Accept-Language` normalization documented with the headless evidence.
+
+**How I verified it**
+- Headless Brave, server-side header log: `example.test` http → `de-DE,de;q=0.9,en;q=0.8` on post-context requests; `example.test` https → same; `example.com` https (host-resolver mapped) → `en-US,en;q=0.5` despite the rule.
+- Your GUI evidence: permission `true`, single correct rule for example.com, header still `en-US,en;q=0.8`.
+
+**How YOU can verify it**
+1. On `https://example.com/`, click the **lion (Shields) icon** → **Fingerprinting** → set to **Allow fingerprinting on this site** (or Shields down for the site).
+2. Network tab: **Disable cache** → clear log → Ctrl+Shift+R twice → newest request's `Accept-Language` should now be `de-DE,de;q=0.9,en;q=0.8`.
+3. (Returns to `en-US` if you raise Shields fingerprinting again — that's Brave's protection doing its own alignment.)
+
+**UI delivered** Unchanged.
+**Not tested / known gaps** Chromium (non-Brave) public-site behavior inferred from the local-name HTTPS pass; Firefox dNR still untested live.
+**Risks or decisions I made** Accept and document Brave's override rather than fighting the browser's own anti-fingerprinting layer; the extension cannot and should not outrank it silently.
+**Proposed next task** M10.7 as before. (Not started; waiting for your confirmation of M10.6 revision 5.)
+
+## Task M10.6 — revision 6: Brave public-host header issue filed as known open bug — 2026-12-15 19:25 +0330 — awaiting your confirmation
+
+**What I did**
+You reported the header still `en-US` after the Shields test, so the revision-5 Shields explanation is **unproven** and has been corrected in the docs. The issue is now filed as an open known bug in `docs/BROWSER.md` ("Known issue (open): Brave public-host Accept-Language") with the full evidence trail (headless public-vs-local replication, your GUI rule/permission dumps, the failed Shields toggle) and concrete next tests (stock Chromium GUI, Brave Shields globally down, Brave language settings, non-Accept-Language header mods on public hosts). `extension/README.md` and `docs/THREAT_MODEL.md` no longer assert the Shields mechanism; they state the observed behaviour and point at the tracked issue. No behaviour change: JS-visible language alignment works, the header rule works on local hosts and (by inference) Chromium, and Brave public-host normalization remains unexplained.
+
+**Files changed**
+- `docs/BROWSER.md` — open known-issue entry with evidence and next steps.
+- `extension/README.md`, `docs/THREAT_MODEL.md` — mechanism claims corrected to observed behaviour.
+
+**How I verified it**
+- Docs-only change; `ctest` unaffected (last full run 46/46 before this revision). Your daemon left running and verified.
+
+**How YOU can verify it**
+- Read `docs/BROWSER.md` → "Known issue (open)". Nothing to run unless you want to try the listed next tests someday.
+
+**UI delivered** Unchanged.
+**Not tested / known gaps** The bug itself (by design, now tracked). Firefox dNR still untested live.
+**Risks or decisions I made** Parked per your instruction rather than continuing to chase browser internals inside M10.6; the limitation is documented where users will see it, not buried.
+**Proposed next task** M10.7 as before. (Not started; waiting for your confirmation of M10.6 revision 6.)
+
+Confirmed by owner: 2026-12-15

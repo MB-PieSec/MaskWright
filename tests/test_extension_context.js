@@ -84,6 +84,11 @@ async function testBackgroundRelay() {
   // {ok: 0} with a warning, never a hang or a throw into the page.
   check(extFile("manifest.chromium.json.in").includes('"nativeMessaging"'),
         "manifest: chromium lacks nativeMessaging permission");
+  // Header-modifying dNR rules silently never apply under the plain
+  // declarativeNetRequest permission; WithHostAccess is required.
+  check(extFile("manifest.chromium.json.in")
+          .includes('"declarativeNetRequestWithHostAccess"'),
+        "manifest: chromium lacks declarativeNetRequestWithHostAccess");
 
   const warnings = [];
   let failListener = null;
@@ -291,6 +296,93 @@ function testOverrides() {
     "new Intl.NumberFormat().resolvedOptions().locale", sandbox);
   check(localeDefault.startsWith("de"),
         `overrides: Intl default locale=${localeDefault}`);
+
+  // Fingerprint consistency (M10.6): seeded canvas/audio perturbation,
+  // screen coherence and UA version pinning, stable across "sessions"
+  // (fresh sandbox, same seed, same presentation).
+  {
+    const makeFpSandbox = () => {
+      class FakeCtx {
+        getImageData(x, y, w, h) {
+          return { width: w, height: h,
+                   data: new Uint8ClampedArray(w * h * 4).fill(128) };
+        }
+        drawImage() {}
+        putImageData(img) { this._img = img; }
+      }
+      class FakeCanvas {
+        constructor() {
+          this.width = 4;
+          this.height = 4;
+          this._id = (FakeCanvas._n = (FakeCanvas._n || 0) + 1);
+          this._ctx = new FakeCtx();
+        }
+        getContext() { return this._ctx; }
+        toDataURL() { return "url-" + this._id; }
+        toBlob(cb) { cb({}); }
+      }
+      class FakeAudioBuffer {
+        constructor() { this._d = new Float32Array([0.25, 0.25, 0.25, 0.25]); }
+        getChannelData() { return this._d; }
+        copyFromChannel(target) { target.set(this._d); }
+      }
+      const sb = {
+        console,
+        HTMLCanvasElement: FakeCanvas,
+        CanvasRenderingContext2D: FakeCtx,
+        AudioBuffer: FakeAudioBuffer,
+        screen: {},
+        navigator: {
+          userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 " +
+                     "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        },
+        document: { createElement: () => new FakeCanvas() },
+      };
+      sb.window = sb;
+      vm.createContext(sb);
+      vm.runInContext(extFile("overrides.js"), sb);
+      return { sb, FakeCanvas, FakeAudioBuffer };
+    };
+
+    const a = makeFpSandbox();
+    a.sb.__mzApply({ tz: "", locale: "", lat: null, lon: null, seed: 99991 });
+    check([1920, 1536, 2560, 1366, 1440, 1680].includes(a.sb.screen.width),
+          `fp: screen width ${a.sb.screen.width} not a listed resolution`);
+    check(a.sb.screen.colorDepth === 24, "fp: colorDepth not 24");
+    check([1, 1.25, 1.5].includes(a.sb.devicePixelRatio),
+          `fp: devicePixelRatio ${a.sb.devicePixelRatio}`);
+    check(a.sb.navigator.userAgent.includes("Chrome/121.0.0.0") &&
+          a.sb.navigator.userAgent.includes("X11; Linux x86_64"),
+          `fp: UA not version-pinned in family: ${a.sb.navigator.userAgent}`);
+
+    const canvas = new a.FakeCanvas();
+    const img1 = canvas.getContext().getImageData(0, 0, 4, 4);
+    const img2 = canvas.getContext().getImageData(0, 0, 4, 4);
+    check(!img1.data.every((v) => v === 128),
+          "fp: canvas readback not perturbed");
+    check(img1.data.every((v, i) => v === img2.data[i]),
+          "fp: canvas perturbation not deterministic");
+    check(canvas.toDataURL() !== "url-" + canvas._id,
+          "fp: toDataURL did not go through a perturbed copy");
+
+    const buf = new a.FakeAudioBuffer();
+    const d1 = buf.getChannelData(0);
+    check(d1.some((v) => v !== 0.25), "fp: audio buffer not perturbed");
+    const firstVals = Array.from(d1);
+    const d2 = buf.getChannelData(0);
+    check(d2.every((v, i) => v === firstVals[i]),
+          "fp: audio perturbation accumulated on re-read");
+
+    // Same seed in a fresh "session" presents identically.
+    const b = makeFpSandbox();
+    b.sb.__mzApply({ tz: "", locale: "", lat: null, lon: null, seed: 99991 });
+    check(b.sb.screen.width === a.sb.screen.width &&
+          b.sb.navigator.userAgent === a.sb.navigator.userAgent,
+          "fp: same seed presented differently across sessions");
+    const imgB = new b.FakeCanvas().getContext().getImageData(0, 0, 4, 4);
+    check(imgB.data.every((v, i) => v === img1.data[i]),
+          "fp: canvas noise differs across sessions for same seed");
+  }
 
   // The generated MAIN-world file (overrides core + bridge) must listen
   // for the mz:cfg event and apply the config it carries.

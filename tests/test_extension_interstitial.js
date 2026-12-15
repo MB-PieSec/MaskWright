@@ -34,6 +34,8 @@ function loadBackground() {
     onDisconnect: { addListener: () => {} },
   };
   const updates = [];
+  const dnrUpdates = [];
+  let dnrRules = [];
   let messageListener = null;
   const sandbox = {
     console: { warn: () => {}, log: () => {}, error: () => {} },
@@ -44,6 +46,16 @@ function loadBackground() {
         set: async () => {},
       } } },
       tabs: { update: (tabId, opts) => { updates.push([tabId, opts]); } },
+      declarativeNetRequest: {
+        getDynamicRules: async () => dnrRules,
+        updateDynamicRules: async (arg) => {
+          dnrUpdates.push(arg);
+          for (const id of arg.removeRuleIds || []) {
+            dnrRules = dnrRules.filter((r) => r.id !== id);
+          }
+          for (const r of arg.addRules || []) dnrRules.push(r);
+        },
+      },
       runtime: {
         getURL: (p) => "chrome-extension://testext/" + p,
         onInstalled: { addListener: () => {} },
@@ -56,11 +68,13 @@ function loadBackground() {
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
   vm.runInContext(extFile("background.js.in"), sandbox);
-  return { messageListener: () => messageListener, updates };
+  return { messageListener: () => messageListener, updates, dnrUpdates,
+           getDnrRules: () => dnrRules };
 }
 
 async function testBackground() {
-  const { messageListener, updates } = loadBackground();
+  const { messageListener, updates, dnrUpdates, getDnrRules } =
+    loadBackground();
   const listener = messageListener();
   check(typeof listener === "function", "bg: onMessage registered");
 
@@ -101,6 +115,46 @@ async function testBackground() {
                  {}, () => {});
   await tick();
   check(updates.length === 0, "bg: redirected without a tab");
+
+  // Accept-Language header rule (M10.6): a context reply with a locale
+  // installs one modifyHeaders dynamic rule for the host. Seed two stale
+  // duplicates first (revision 4): reconciliation must remove ALL of
+  // them and add back exactly one.
+  getDnrRules().push(
+    { id: 9001, priority: 1,
+      action: { type: "modifyHeaders", requestHeaders: [
+        { header: "Accept-Language", operation: "set", value: "fr-FR" }] },
+      condition: { requestDomains: ["bank.example"] } },
+    { id: 1, priority: 1,
+      action: { type: "modifyHeaders", requestHeaders: [
+        { header: "Accept-Language", operation: "set",
+          value: "de-DE,de;q=0.9,en;q=0.8" }] },
+      condition: { requestDomains: ["bank.example"] } });
+  nativeReply = { id: 1, ok: 1, tz: "", locale: "de_DE.UTF-8" };
+  await listener({ mz: "context", host: "bank.example" }, {}, () => {});
+  await tick();
+  check(dnrUpdates.length === 1 &&
+        JSON.stringify([...dnrUpdates[0].removeRuleIds].sort((a, b) => a - b)) ===
+          JSON.stringify([1, 9001]) &&
+        dnrUpdates[0].addRules.length === 1 &&
+        dnrUpdates[0].addRules[0].action.requestHeaders[0].value ===
+          "de-DE,de;q=0.9,en;q=0.8" &&
+        dnrUpdates[0].addRules[0].condition.requestDomains[0] ===
+          "bank.example",
+        `bg: Accept-Language rule wrong: ${JSON.stringify(dnrUpdates)}`);
+  await listener({ mz: "context", host: "bank.example" }, {}, () => {});
+  await tick();
+  // Reinstall (remove+add, same id) on every context fetch: a rule
+  // installed under a weaker permission must be re-added to take effect.
+  check(dnrUpdates.length === 2 &&
+        dnrUpdates[1].removeRuleIds.length === 1 &&
+        dnrUpdates[1].addRules.length === 1 &&
+        dnrUpdates[1].addRules[0].id === dnrUpdates[0].addRules[0].id,
+        `bg: rule not reinstalled atomically: ${JSON.stringify(dnrUpdates)}`);
+  check(getDnrRules().length === 1 &&
+        getDnrRules()[0].action.requestHeaders[0].value ===
+          "de-DE,de;q=0.9,en;q=0.8",
+        `bg: stale duplicates survived: ${JSON.stringify(getDnrRules())}`);
 
   // Site-action relay (interstitial buttons).
   nativePosted = [];

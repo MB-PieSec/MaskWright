@@ -36,10 +36,13 @@ function askContext(host) {
  * arrive as strings (flat IPC shape) and are parsed here; a non-numeric
  * pair is dropped rather than spoofed. */
 function pickConfig(ctx) {
-  const cfg = { tz: "", locale: "", lat: null, lon: null };
+  const cfg = { tz: "", locale: "", lat: null, lon: null, seed: null };
   if (!ctx || ctx.ok !== 1) return cfg;
   if (typeof ctx.tz === "string") cfg.tz = ctx.tz;
   if (typeof ctx.locale === "string") cfg.locale = ctx.locale;
+  if (typeof ctx.seed === "number" && Number.isFinite(ctx.seed)) {
+    cfg.seed = ctx.seed >>> 0;
+  }
   const lat = parseFloat(ctx.lat);
   const lon = parseFloat(ctx.lon);
   if (Number.isFinite(lat) && Number.isFinite(lon)) {
@@ -72,7 +75,7 @@ async function applyContext() {
     return; // background/host problem: apply nothing
   }
   const cfg = pickConfig(ctx);
-  if (!cfg.tz && !cfg.locale && cfg.lat === null) {
+  if (!cfg.tz && !cfg.locale && cfg.lat === null && cfg.seed === null) {
     console.warn("maskwright: no browser context for this host", ctx);
     return;
   }
