@@ -58,7 +58,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M7.4  | Allow once / remember / block actions, wipe/export/forget                                                                                       | confirmed |
 | M8.1  | TZ backend (Linux timedate1 D-Bus), store/revert original                                                                                       | confirmed |
 | M8.2  | Global toggle + auto-revert + panic revert                                                                                                      | confirmed |
-| M8.3  | Profile-driven timezone modes                                                                                                                   | pending   |
+| M8.3  | Profile-driven timezone modes                                                                                                                   | confirmed |
 | M8.4  | UI: system-wide timezone toggle, original vs current timezone, instant revert, per-profile mode selector, per-site timezone in the rules screen | pending   |
 | M9.1  | cgroup v2 launcher + env (TZ, LANG)                                                                                                             | pending   |
 | M9.2  | Per-app firewall rules via cgroup match                                                                                                         | pending   |

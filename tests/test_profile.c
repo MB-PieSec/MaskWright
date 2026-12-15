@@ -60,6 +60,35 @@ int main(void)
     MW_CHECK(guard.items[1].tz_mode == MW_TZ_CUSTOM);
     MW_CHECK_STR(guard.items[1].tz, "America/New_York");
 
+    /* Matching (M8.3): first profile whose expect_ip/country accept the
+     * identity; unknown ip/country match only empty fields. */
+    {
+        const mw_profile *p;
+
+        p = mw_profile_match(&set, "203.0.113.7", "DE");
+        MW_CHECK(p && strcmp(p->name, "home") == 0);
+        p = mw_profile_match(&set, "203.0.113.7", "US");
+        MW_CHECK(p && strcmp(p->name, "work") == 0);
+        p = mw_profile_match(&set, "198.51.100.9", "US");
+        MW_CHECK(p && strcmp(p->name, "work") == 0);
+        MW_CHECK(mw_profile_match(&set, "198.51.100.9", "FR") == NULL);
+        MW_CHECK(mw_profile_match(&set, "", "") == NULL);
+        MW_CHECK(mw_profile_match(&set, NULL, NULL) == NULL);
+        MW_CHECK(mw_profile_match(NULL, "203.0.113.7", "DE") == NULL);
+        {
+            mw_profile_set any;
+
+            MW_CHECK(mw_profiles_parse(&any,
+                                       "a|||system||\n"
+                                       "b|||custom|Europe/Berlin|\n",
+                                       strlen("a|||system||\n"
+                                              "b|||custom|Europe/Berlin|\n")) ==
+                         MW_OK);
+            p = mw_profile_match(&any, "", "");
+            MW_CHECK(p && strcmp(p->name, "a") == 0); /* first match wins */
+        }
+    }
+
     /* Invalid text is refused and changes nothing. */
 #define CHECK_BAD(t)                                                        \
     do {                                                                    \

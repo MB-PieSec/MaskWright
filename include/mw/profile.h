@@ -70,4 +70,10 @@ mw_err mw_profiles_save(const char *path, const mw_profile_set *set);
 /* Wire name of a timezone mode; never NULL. */
 const char *mw_tz_mode_name(mw_tz_mode mode);
 
+/* The first profile accepting this identity, or NULL: expect_ip empty or
+ * equal to ip, and country empty or equal to country. An empty ip or country
+ * (unknown yet) matches only profiles that leave that field empty. */
+const mw_profile *mw_profile_match(const mw_profile_set *set, const char *ip,
+                                   const char *country);
+
 #endif /* MW_PROFILE_H */

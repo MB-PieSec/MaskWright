@@ -106,7 +106,7 @@ public IP. It does not change the IP; it aligns everything around it.
   settings file, reverts automatically on shutdown unless turned off,
   reverts on panic, and retries a leftover applied zone at the next start.
   What this does not cover: while the history is locked no zone is changed at
-  all, profile-driven modes arrive in M8.3, and a user who manually changes
+  all, and a user who manually changes
   the zone while one is applied is overwritten by the next restore.
 
 ## Update policy

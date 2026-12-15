@@ -598,6 +598,104 @@ int main(void)
                 }
             }
         }
+
+        /* Profile-driven zones (M8.3): with follow_profile on, a custom
+         * profile applies its zone and a system profile restores. Uses the
+         * zone already in effect so it is accepted unprivileged. */
+        {
+            char zone_now[MW_TZ_ID_MAX];
+            char request[4608];
+            char saved_profiles[4096];
+            const char *current;
+
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "follow_profile", &value) &&
+                     value == 0);
+            current = mw_json_str(&reply, "current");
+            MW_CHECK(current != NULL);
+            (void)snprintf(zone_now, sizeof zone_now, "%s",
+                           current ? current : "");
+
+            /* Remember the profiles in place so this can be undone. */
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":27,\"cmd\":\"profiles\"}",
+                               27, &reply) == 1);
+            {
+                const char *text = mw_json_str(&reply, "profiles");
+
+                MW_CHECK(text != NULL);
+                (void)snprintf(saved_profiles, sizeof saved_profiles, "%s",
+                               text ? text : "");
+            }
+
+            /* A custom profile for the current zone, then turn following on:
+             * enabling evaluates immediately and applies it. */
+            (void)snprintf(request, sizeof request,
+                           "{\"id\":28,\"cmd\":\"set-profiles\","
+                           "\"profiles\":\"any|||custom|%s|\\n\"}",
+                           zone_now);
+            MW_CHECK(send_json(socket_path, request, 28, &reply) == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "changed", &value) && value == 0);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":24,\"cmd\":\"tz-settings\","
+                               "\"follow_profile\":1}",
+                               24, &reply) == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "changed", &value) && value == 1);
+            MW_CHECK(mw_json_uint(&reply, "follow_profile", &value) &&
+                     value == 1);
+            MW_CHECK_STR(mw_json_str(&reply, "applied"), zone_now);
+
+            /* A system profile restores the original. */
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":28,\"cmd\":\"set-profiles\","
+                               "\"profiles\":\"any|||system||\\n\"}",
+                               28, &reply) == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "changed", &value) && value == 0);
+
+            /* Settings validation and undo. */
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":24,\"cmd\":\"tz-settings\","
+                               "\"follow_profile\":2}",
+                               24, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":24,\"cmd\":\"tz-settings\"}",
+                               24, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":24,\"cmd\":\"tz-settings\","
+                               "\"follow_profile\":0}",
+                               24, &reply) == 1);
+            {
+                char *w = request;
+                const char *r;
+
+                w += snprintf(w, sizeof request,
+                              "{\"id\":28,\"cmd\":\"set-profiles\","
+                              "\"profiles\":\"");
+                for (r = saved_profiles; *r && w < request + sizeof request - 4;
+                     r++) {
+                    if (*r == '\n') {
+                        *w++ = '\\';
+                        *w++ = 'n';
+                    } else {
+                        *w++ = *r;
+                    }
+                }
+                (void)snprintf(w, sizeof request - (size_t)(w - request),
+                               "\"}");
+                MW_CHECK(send_json(socket_path, request, 28, &reply) == 1);
+            }
+        }
     }
 
     {

@@ -165,6 +165,12 @@ struct daemon {
     char tz_saved_original[MW_TZ_ID_MAX];
     char tz_saved_applied[MW_TZ_ID_MAX];
     int tz_revert_on_exit;
+    /* Profile-driven zones (M8.3): when on, the first matching profile's
+     * timezone mode sets the system zone on identity/profile changes.
+     * tz_failed remembers the last zone that could not be applied so the
+     * warning is logged once, not on every poll. */
+    int tz_follow_profile;
+    char tz_failed[MW_TZ_ID_MAX];
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -314,6 +320,7 @@ static void log_line(struct daemon *d, mw_log_level level, const char *fmt, ...)
 
 static void save_config(struct daemon *d);
 static mw_err tz_restore_logged(struct daemon *d, const char *why);
+static void tz_follow_profile(struct daemon *d, const char *why);
 
 /* Endpoints come from argv or IPC, so they are validated before use: https
  * only, bounded length, and no bytes that would break the JSON reply. */
@@ -1139,6 +1146,7 @@ static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
     }
     d->profiles = set;
     apply_rules(d); /* a profile edit changes what rules resolve to */
+    tz_follow_profile(d, "profiles changed");
     log_line(d, MW_LOG_INFO, "profiles changed over ipc: %zu profile(s)",
              set.count);
     reply_ok(conn, id);
@@ -1258,11 +1266,11 @@ static void reply_tz_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     json_escape(cur_esc, sizeof cur_esc, current, strlen(current));
     n = snprintf(buf, sizeof buf,
                  "{\"id\":%llu,\"ok\":1,\"readable\":%d,\"changed\":%d,"
-                 "\"revert_on_exit\":%d,"
+                 "\"revert_on_exit\":%d,\"follow_profile\":%d,"
                  "\"original\":\"%s\",\"applied\":\"%s\",\"current\":\"%s\"}",
                  (unsigned long long)id, d->tz.original[0] != '\0',
-                 mw_tz_changed(&d->tz), d->tz_revert_on_exit, orig_esc,
-                 applied_esc, cur_esc);
+                 mw_tz_changed(&d->tz), d->tz_revert_on_exit,
+                 d->tz_follow_profile, orig_esc, applied_esc, cur_esc);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "timezone reply too large");
         return;
@@ -1304,6 +1312,56 @@ static mw_err tz_restore_logged(struct daemon *d, const char *why)
     return MW_OK;
 }
 
+/* Profile-driven zone (M8.3): when follow-profile is on, the first profile
+ * matching the current identity decides the system zone: custom applies its
+ * id, follow-ip the geo timezone, system restores the original. Called on
+ * startup, identity changes and profile edits; applying the zone already in
+ * effect is skipped, and a zone that cannot be applied warns once. */
+static void tz_follow_profile(struct daemon *d, const char *why)
+{
+    const mw_profile *p;
+    const char *desired;
+    char where[96];
+    mw_err rc;
+
+    if (!d->tz_follow_profile || !d->tz.original[0])
+        return;
+    p = mw_profile_match(&d->profiles,
+                         (d->state.flags & MW_IPSTATE_VALID) != 0
+                             ? d->state.ip.address
+                             : "",
+                         d->geo_valid ? d->geo.country : "");
+    if (!p)
+        return;
+    if (p->tz_mode == MW_TZ_SYSTEM) {
+        (void)snprintf(where, sizeof where, "profile %s (system)", p->name);
+        (void)tz_restore_logged(d, where);
+        d->tz_failed[0] = '\0';
+        return;
+    }
+    desired = p->tz_mode == MW_TZ_CUSTOM
+                  ? p->tz
+                  : (d->geo_valid ? d->geo.timezone : "");
+    if (!desired[0])
+        return; /* follow-ip with no geo timezone yet: nothing to apply */
+    if (mw_tz_changed(&d->tz) && strcmp(d->tz.applied, desired) == 0)
+        return;
+    rc = mw_tz_apply(&d->tz, desired);
+    if (rc != MW_OK) {
+        if (strcmp(d->tz_failed, desired) != 0) {
+            (void)snprintf(d->tz_failed, sizeof d->tz_failed, "%s", desired);
+            log_line(d, MW_LOG_WARN,
+                     "timezone: profile %s wants %s: %s", p->name, desired,
+                     mw_strerror(rc));
+        }
+        return;
+    }
+    d->tz_failed[0] = '\0';
+    tz_persist(d);
+    log_line(d, MW_LOG_INFO, "timezone: profile %s sets %s (%s, %s)",
+             p->name, desired, mw_tz_mode_name(p->tz_mode), why);
+}
+
 /* The global toggle's set half (M8.2): apply one validated zone. Profile
  * driven modes (follow-ip, custom) build on this in M8.3. */
 static void handle_tz_set(struct daemon *d, mw_ipc_conn *conn,
@@ -1341,16 +1399,27 @@ static void handle_tz_restore(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 static void handle_tz_settings(struct daemon *d, mw_ipc_conn *conn,
                                const mw_json_obj *req, uint64_t id)
 {
-    uint64_t value;
+    uint64_t revert = 0, follow = 0;
+    int have_revert = mw_json_uint(req, "revert_on_exit", &revert);
+    int have_follow = mw_json_uint(req, "follow_profile", &follow);
 
-    if (!mw_json_uint(req, "revert_on_exit", &value) || value > 1) {
+    if ((have_revert && revert > 1) || (have_follow && follow > 1) ||
+        (!have_revert && !have_follow)) {
         reply_error(d, conn, id, "invalid timezone setting");
         return;
     }
-    d->tz_revert_on_exit = (int)value;
+    if (have_revert)
+        d->tz_revert_on_exit = (int)revert;
+    if (have_follow)
+        d->tz_follow_profile = (int)follow;
     save_config(d);
-    log_line(d, MW_LOG_INFO, "timezone: revert on exit %s",
-             value ? "on" : "off");
+    log_line(d, MW_LOG_INFO,
+             "timezone settings changed over ipc: revert_on_exit %s, "
+             "follow_profile %s",
+             d->tz_revert_on_exit ? "on" : "off",
+             d->tz_follow_profile ? "on" : "off");
+    if (have_follow && follow)
+        tz_follow_profile(d, "tz-settings");
     reply_ok(conn, id);
 }
 
@@ -1925,6 +1994,7 @@ static void check_ip(struct daemon *d, const char *reason)
         broadcast(d);
     }
     apply_rules(d); /* identity may have changed: refresh resolver policy */
+    tz_follow_profile(d, reason); /* identity may make a profile's zone apply */
 }
 
 static void expire_pause(struct daemon *d)
@@ -2274,6 +2344,12 @@ done:
         if (value && mw_tz_validate(value) == MW_OK)
             (void)snprintf(d->tz_saved_applied, sizeof d->tz_saved_applied,
                            "%s", value);
+        {
+            int follow = 0;
+
+            if (config_int(cfg, "tz_follow_profile", 0, 1, &follow))
+                d->tz_follow_profile = follow;
+        }
     }
     mw_config_free(cfg);
 }
@@ -2323,6 +2399,8 @@ static void save_config(struct daemon *d)
 
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->tz_revert_on_exit);
     (void)mw_config_set(cfg, "tz_revert_on_exit", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->tz_follow_profile);
+    (void)mw_config_set(cfg, "tz_follow_profile", nbuf);
     (void)mw_config_set(cfg, "tz_original", d->tz_saved_original);
     (void)mw_config_set(cfg, "tz_applied", d->tz_saved_applied);
 
@@ -3143,6 +3221,7 @@ int main(int argc, char **argv)
                          "changing it is off");
         }
     }
+    tz_follow_profile(&d, "startup");
     apply_rules(&d); /* rules and history loaded: push the resolver policy */
     sigemptyset(&stop_set);
     sigaddset(&stop_set, SIGINT);

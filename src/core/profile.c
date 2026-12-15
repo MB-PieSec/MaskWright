@@ -25,6 +25,27 @@ const char *mw_tz_mode_name(mw_tz_mode mode)
     return tz_modes[0];
 }
 
+const mw_profile *mw_profile_match(const mw_profile_set *set, const char *ip,
+                                   const char *country)
+{
+    size_t i;
+
+    if (!set)
+        return NULL;
+    ip = ip ? ip : "";
+    country = country ? country : "";
+    for (i = 0; i < set->count; i++) {
+        const mw_profile *p = &set->items[i];
+
+        if (p->expect_ip[0] && strcmp(p->expect_ip, ip) != 0)
+            continue;
+        if (p->country[0] && strcmp(p->country, country) != 0)
+            continue;
+        return p;
+    }
+    return NULL;
+}
+
 /* Accepts printable ASCII minus the three characters that would need escaping
  * in the line format or in JSON. Empty fields are the caller's business. */
 static int text_ok(const char *s, size_t len)
