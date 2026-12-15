@@ -23,11 +23,10 @@ Firefox: `about:debugging` → This Firefox → Load Temporary Add-on → pick
 | `privacy` | Required to read/write `privacy.network.webRTCIPHandlingPolicy`. Nothing else in the privacy API is touched. | M10.2 |
 | Host access to all sites (`<all_urls>`) | The `document_start` content script must run on every site to fetch that site's browser context and inject overrides before page scripts. It reads only `location.hostname` and injects nothing when the daemon has no context for the host. | M10.3 |
 
-Later tasks add permissions as their features land, each explained here in
-the same commit:
-
-- M10.4 (hostname reporting + interstitial) — `webNavigation` or tabs
-  access for navigations; hostname only, never full URLs.
+M10.4 (hostname reporting + interstitial, below) needed **no new
+permission**: reporting rides on the existing host access and the
+content script's hostname, and the interstitial redirect uses
+`tabs.update` on the sender's own tab id.
 
 `overrides.js` is a web-accessible resource so the content script can load
 it into the page; the file contains no secrets or user data, just the
@@ -71,6 +70,23 @@ can block. The overrides themselves:
 - `navigator.language(s)` and Intl defaults follow the profile locale
   (`de_DE.UTF-8` → `de-DE`).
 
+## Hostname reporting + interstitial (M10.4)
+
+At `document_start` the content script first reports the hostname to the
+daemon (`site-visit`, via background → native host). The daemon applies
+the same judgement as its DNS resolver (site memory M7.3): locked
+history, unknown current IP, an exempt endpoint host, or a site allowed
+once all pass silently; a new site is remembered with the current IP; a
+site remembered on a different IP answers *blocked* with the mismatch
+details. On blocked, the background redirects the tab to
+`interstitial.html`, which shows the site, the remembered and current
+address (with region when known), why it matters, and four actions —
+**Go back**, **Allow once**, **Allow and remember this IP**, **Block this
+site** — wired to the daemon's existing `site-action` command, which
+only ever acts on the newest blocked site. The daemon receives hostnames
+only, never URLs; the original URL exists only as a transient parameter
+of the interstitial tab so Allow can return you to the page.
+
 ## Limits
 
 - No live-browser test yet: script logic is covered by
@@ -83,6 +99,11 @@ can block. The overrides themselves:
   locked-down page CSP can block the `<script>` injection entirely
   (real values then show; observed live on example.com in Brave before
   the Chromium MAIN-world path existed).
+- The interstitial redirect is best-effort at the extension layer: the
+  page load races the daemon round-trip. The hard halt remains the
+  daemon DNS resolver's REFUSED (M7.3) when system DNS points at it;
+  the interstitial covers setups where DNS enforcement is off or a
+  name was cached. It also only sees main-frame navigations.
 - Timezone spoofing virtualizes `Date`: local getters,
   `getTimezoneOffset`, and the `toString`/`toLocale*` family are computed
   in the target zone from the real instant, so no system-zone label

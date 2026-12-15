@@ -1,0 +1,280 @@
+/* Hostname reporting + interstitial (M10.4): background visit relay and
+ * tab redirect, site-action relay, content-script short-circuit on a
+ * blocked visit, and the interstitial page's buttons. All with stubbed
+ * browser APIs under Node vm. */
+"use strict";
+
+const fs = require("fs");
+const path = require("path");
+const vm = require("vm");
+
+let failures = 0;
+function check(cond, label) {
+  if (!cond) {
+    failures++;
+    console.error(`FAIL: ${label}`);
+  }
+}
+const tick = () => new Promise((resolve) => setTimeout(resolve, 30));
+const extFile = (name) =>
+  fs.readFileSync(path.join(__dirname, "..", "extension", name), "utf8");
+
+let nativeReply = null;
+let nativePosted = [];
+
+function loadBackground() {
+  const port = {
+    postMessage: (msg) => {
+      nativePosted.push(msg);
+      // Reply asynchronously like the real host would.
+      setTimeout(() => { if (port._onMsg) port._onMsg(nativeReply); }, 0);
+    },
+    disconnect: () => {},
+    onMessage: { addListener: (fn) => { port._onMsg = fn; } },
+    onDisconnect: { addListener: () => {} },
+  };
+  const updates = [];
+  let messageListener = null;
+  const sandbox = {
+    console: { warn: () => {}, log: () => {}, error: () => {} },
+    chrome: {
+      privacy: { network: { webRTCIPHandlingPolicy: {
+        get: async () => ({ value: "disable_non_proxied_udp",
+                            levelOfControl: "controlled_by_this_extension" }),
+        set: async () => {},
+      } } },
+      tabs: { update: (tabId, opts) => { updates.push([tabId, opts]); } },
+      runtime: {
+        getURL: (p) => "chrome-extension://testext/" + p,
+        onInstalled: { addListener: () => {} },
+        onStartup: { addListener: () => {} },
+        onMessage: { addListener: (fn) => { messageListener = fn; } },
+        connectNative: () => port,
+      },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(extFile("background.js.in"), sandbox);
+  return { messageListener: () => messageListener, updates };
+}
+
+async function testBackground() {
+  const { messageListener, updates } = loadBackground();
+  const listener = messageListener();
+  check(typeof listener === "function", "bg: onMessage registered");
+
+  // Blocked visit redirects the sender tab to the interstitial.
+  nativePosted = [];
+  nativeReply = { id: 2, ok: 1, blocked: 1, checked: 1, site: "bank.example",
+                  seen_ip: "203.0.113.7", now_ip: "198.51.100.9",
+                  seen_where: "Berlin, DE", now_where: "" };
+  const responses = [];
+  const ret = listener(
+    { mz: "visit", host: "bank.example", url: "https://bank.example/login?x=1" },
+    { tab: { id: 7 } },
+    (r) => responses.push(r));
+  check(nativePosted.length === 1 && nativePosted[0].cmd === "site-visit" &&
+        nativePosted[0].host === "bank.example",
+        `bg: visit not forwarded: ${JSON.stringify(nativePosted)}`);
+  await ret;
+  await tick();
+  check(updates.length === 1 && updates[0][0] === 7 &&
+        updates[0][1].url.includes("interstitial.html?") &&
+        updates[0][1].url.includes("site=bank.example") &&
+        updates[0][1].url.includes("seen_ip=203.0.113.7"),
+        `bg: no interstitial redirect: ${JSON.stringify(updates)}`);
+  check(responses.length === 1 && responses[0].blocked === 1,
+        "bg: visit reply not passed to content script");
+
+  // Unblocked visit: no redirect.
+  updates.length = 0;
+  nativeReply = { id: 2, ok: 1, blocked: 0, checked: 1 };
+  await listener({ mz: "visit", host: "ok.example", url: "https://ok.example/" },
+                 { tab: { id: 7 } }, () => {});
+  await tick();
+  check(updates.length === 0, "bg: unblocked visit redirected anyway");
+
+  // Blocked but no sender tab (should not crash or redirect).
+  nativeReply = { id: 2, ok: 1, blocked: 1, checked: 1, site: "x.example" };
+  await listener({ mz: "visit", host: "x.example", url: "https://x.example/" },
+                 {}, () => {});
+  await tick();
+  check(updates.length === 0, "bg: redirected without a tab");
+
+  // Site-action relay (interstitial buttons).
+  nativePosted = [];
+  nativeReply = { id: 3, ok: 1 };
+  const actionResponses = [];
+  await listener({ mz: "site-action", site: "bank.example", mode: 1 }, {},
+                 (r) => actionResponses.push(r));
+  check(nativePosted.length === 1 && nativePosted[0].cmd === "site-action" &&
+        nativePosted[0].site === "bank.example" && nativePosted[0].mode === 1,
+        `bg: site-action not forwarded: ${JSON.stringify(nativePosted)}`);
+  check(actionResponses.length === 1 && actionResponses[0].ok === 1,
+        "bg: site-action reply not passed through");
+}
+
+async function testContentBlocked() {
+  const sent = [];
+  const sandbox = {
+    console: { warn: () => {}, log: () => {}, error: () => {} },
+    setTimeout,
+    location: { hostname: "bank.example",
+                href: "https://bank.example/login" },
+    document: {
+      createElement: () => ({ textContent: "", remove: () => {} }),
+      documentElement: { appendChild: () => {}, getAttribute: () => null },
+      head: { appendChild: () => {} },
+    },
+    fetch: async () => { throw new Error("must not fetch when blocked"); },
+    chrome: {
+      runtime: {
+        getURL: (p) => "chrome-extension://x/" + p,
+        sendMessage: (msg, cb) => {
+          sent.push(msg.mz);
+          const reply = msg.mz === "visit"
+            ? { id: 2, ok: 1, blocked: 1, checked: 1 }
+            : { id: 1, ok: 1, tz: "Europe/Berlin" };
+          if (cb) { cb(reply); return; }
+          return Promise.resolve(reply); // MV3 promise style
+        },
+      },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(extFile("content.js"), sandbox);
+  await tick();
+  check(JSON.stringify(sent) === JSON.stringify(["visit"]),
+        `content: blocked visit should stop after visit, got ${JSON.stringify(sent)}`);
+}
+
+async function testContentAllowed() {
+  const sent = [];
+  const sandbox = {
+    console: { warn: () => {}, log: () => {}, error: () => {} },
+    setTimeout,
+    location: { hostname: "bank.example",
+                href: "https://bank.example/" },
+    document: {
+      createElement: () => ({ textContent: "", remove: () => {} }),
+      documentElement: { appendChild: () => {}, getAttribute: () => "1" },
+      head: { appendChild: () => {} },
+    },
+    fetch: async () => { throw new Error("MAIN path must not fetch"); },
+    CustomEvent: class {
+      constructor(type, init) { this.type = type; this.detail = init.detail; }
+    },
+    chrome: {
+      runtime: {
+        getURL: (p) => "chrome-extension://x/" + p,
+        sendMessage: (msg, cb) => {
+          sent.push(msg.mz);
+          const reply = msg.mz === "visit"
+            ? { id: 2, ok: 1, blocked: 0, checked: 1 }
+            : { id: 1, ok: 1, tz: "Europe/Berlin", locale: "",
+                lat: "", lon: "" };
+          if (cb) { cb(reply); return; }
+          return Promise.resolve(reply);
+        },
+      },
+    },
+  };
+  sandbox.window = sandbox;
+  sandbox.dispatchEvent = () => true;
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(extFile("content.js"), sandbox);
+  await tick();
+  check(JSON.stringify(sent) === JSON.stringify(["visit", "context"]),
+        `content: visit should precede context, got ${JSON.stringify(sent)}`);
+}
+
+async function testInterstitial() {
+  const elements = {};
+  const mkEl = (id) => {
+    const el = {
+      textContent: "",
+      _click: null,
+      addEventListener: (type, fn) => { el._click = fn; },
+    };
+    elements[id] = el;
+    return el;
+  };
+  ["mz-site", "mz-seen", "mz-now", "mz-status",
+   "mz-back", "mz-allow", "mz-remember", "mz-block"].forEach(mkEl);
+
+  const sent = [];
+  let navigated = null;
+  const sandbox = {
+    URLSearchParams,
+    console: { warn: () => {}, log: () => {}, error: () => {} },
+    document: { getElementById: (id) => elements[id] },
+    history: { back: () => { navigated = "<back>"; } },
+    chrome: {
+      runtime: {
+        sendMessage: (msg, cb) => {
+          sent.push(msg);
+          if (cb) { cb({ id: 3, ok: 1 }); return; }
+          return Promise.resolve({ id: 3, ok: 1 });
+        },
+      },
+    },
+  };
+  sandbox.location = {
+    search: "?site=bank.example&seen_ip=203.0.113.7&now_ip=198.51.100.9" +
+            "&seen_where=Berlin%2C%20DE&now_where=" +
+            "&url=https%3A%2F%2Fbank.example%2Flogin%3Fx%3D1",
+  };
+  Object.defineProperty(sandbox.location, "href", {
+    set: (v) => { navigated = v; },
+    get: () => navigated,
+  });
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(extFile("interstitial.js"), sandbox);
+
+  check(elements["mz-site"].textContent === "bank.example",
+        `interstitial: site not shown: ${elements["mz-site"].textContent}`);
+  check(elements["mz-seen"].textContent.includes("203.0.113.7") &&
+        elements["mz-seen"].textContent.includes("Berlin, DE"),
+        `interstitial: seen text=${elements["mz-seen"].textContent}`);
+  check(elements["mz-now"].textContent.includes("198.51.100.9"),
+        `interstitial: now text=${elements["mz-now"].textContent}`);
+
+  elements["mz-allow"]._click();
+  await tick();
+  check(sent.length === 1 && sent[0].mz === "site-action" &&
+        sent[0].site === "bank.example" && sent[0].mode === 0,
+        `interstitial: allow-once msg=${JSON.stringify(sent)}`);
+  check(navigated === "https://bank.example/login?x=1",
+        `interstitial: did not return to target: ${navigated}`);
+
+  navigated = null;
+  elements["mz-block"]._click();
+  await tick();
+  check(sent.length === 2 && sent[1].mode === 2,
+        `interstitial: block msg=${JSON.stringify(sent)}`);
+  check(navigated === "about:blank",
+        `interstitial: block did not blank the tab: ${navigated}`);
+
+  navigated = null;
+  elements["mz-back"]._click();
+  check(navigated === "<back>", "interstitial: back button broken");
+}
+
+(async () => {
+  await testBackground();
+  await testContentBlocked();
+  await testContentAllowed();
+  await testInterstitial();
+  if (failures > 0) {
+    console.error(`extension interstitial: ${failures} check(s) failed`);
+    process.exit(1);
+  }
+  console.log("extension interstitial: all checks passed");
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

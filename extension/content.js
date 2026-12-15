@@ -14,8 +14,7 @@ const api = globalThis.browser || globalThis.chrome;
 
 let overridesText = null;
 
-function askContext(host) {
-  const msg = { mz: "context", host };
+function askContextWith(msg) {
   let attempt;
   try {
     attempt = api.runtime.sendMessage(msg);
@@ -27,6 +26,10 @@ function askContext(host) {
   return new Promise((resolve) => {
     api.runtime.sendMessage(msg, (reply) => resolve(reply));
   });
+}
+
+function askContext(host) {
+  return askContextWith({ mz: "context", host });
 }
 
 /* Only fields the daemon actually provided become overrides. Coordinates
@@ -47,6 +50,20 @@ function pickConfig(ctx) {
 }
 
 async function applyContext() {
+  // Visit first (M10.4): if the daemon's site memory says this site was
+  // last seen on a different IP, the background redirects this tab to the
+  // interstitial page and there is nothing to override on this load.
+  try {
+    const visit = await askContextWith({ mz: "visit",
+                                         host: location.hostname,
+                                         url: location.href });
+    if (visit && visit.ok === 1 && visit.blocked === 1) {
+      return;
+    }
+  } catch (err) {
+    console.warn("maskwright: site-visit report failed", err);
+  }
+
   let ctx;
   try {
     ctx = await askContext(location.hostname);

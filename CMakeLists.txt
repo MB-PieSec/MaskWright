@@ -238,6 +238,30 @@ configure_file(
 configure_file(
     extension/overrides.js
     ${CMAKE_SOURCE_DIR}/extension/firefox/overrides.js COPYONLY)
+configure_file(
+    extension/interstitial.html
+    ${CMAKE_BINARY_DIR}/extension/chromium/interstitial.html COPYONLY)
+configure_file(
+    extension/interstitial.html
+    ${CMAKE_BINARY_DIR}/extension/firefox/interstitial.html COPYONLY)
+configure_file(
+    extension/interstitial.html
+    ${CMAKE_SOURCE_DIR}/extension/chromium/interstitial.html COPYONLY)
+configure_file(
+    extension/interstitial.html
+    ${CMAKE_SOURCE_DIR}/extension/firefox/interstitial.html COPYONLY)
+configure_file(
+    extension/interstitial.js
+    ${CMAKE_BINARY_DIR}/extension/chromium/interstitial.js COPYONLY)
+configure_file(
+    extension/interstitial.js
+    ${CMAKE_BINARY_DIR}/extension/firefox/interstitial.js COPYONLY)
+configure_file(
+    extension/interstitial.js
+    ${CMAKE_SOURCE_DIR}/extension/chromium/interstitial.js COPYONLY)
+configure_file(
+    extension/interstitial.js
+    ${CMAKE_SOURCE_DIR}/extension/firefox/interstitial.js COPYONLY)
 
 # overrides-main.js (Chromium MAIN world, M10.3 revision 4): the shared
 # overrides core plus a small bridge that waits for the config event the

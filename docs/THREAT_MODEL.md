@@ -140,6 +140,19 @@ public IP. It does not change the IP; it aligns everything around it.
   addresses at the browser layer -- whether candidates really are clean is
   verified by the leak self-test's ICE check (M11.1), not assumed here.
 
+- Extension hostname reporting (M10.4): the content script reports each
+  main-frame hostname to the daemon (`site-visit`), which applies the
+  resolver's site-memory judgement (locked/unknown-IP/exempt/allowed-once
+  pass; new sites are remembered; a site remembered on another IP is
+  blocked) and, on blocked, the background redirects the tab to a local
+  interstitial page offering Go back / Allow once / Remember / Block via
+  the existing `site-action` command (newest blocked site only). Only
+  hostnames ever reach the daemon or the log; the original URL is a
+  transient interstitial parameter. What this does not cover: the
+  extension-layer redirect races the page load (the DNS REFUSED remains
+  the hard halt when the resolver is in the path), subframe navigations
+  are not reported, and a checked mismatch needs a known current IP.
+
 - Browser overrides (M10.3): the extension fetches a per-host context
   from the daemon (`browser-context`: rule-matched or identity-matched
   profile, resolved timezone, locale, jittered city coordinates) through

@@ -24,6 +24,7 @@
 #include <mw/netmon.h>
 #include <mw/nft_rules.h>
 #include <mw/profile.h>
+#include <mw/psl.h>
 #include <mw/rules.h>
 #include <mw/resolvconf.h>
 #include <mw/resolved.h>
@@ -1528,6 +1529,115 @@ static void handle_browser_context(struct daemon *d, mw_ipc_conn *conn,
     (void)mw_ipc_conn_send(conn, buf, (size_t)n);
 }
 
+/* Whether host (full name) is one of the daemon's own endpoint hosts or
+ * site is a site the user allowed once: the same exemptions the resolver
+ * applies (M7.3/M7.4), mirrored here for extension reports. */
+static int site_visit_exempt(struct daemon *d, const char *host,
+                             const char *site)
+{
+    char buf[MW_DNS_HOST_MAX];
+    size_t i;
+
+    for (i = 0; i < d->allow_count; i++) {
+        if (strcmp(site, d->allow_sites[i]) == 0)
+            return 1;
+    }
+    for (i = 0; i < d->endpoint_count; i++) {
+        if (url_host(d->endpoints[i], buf, sizeof buf) &&
+            strcmp(host, buf) == 0)
+            return 1;
+    }
+    if (d->geo_mode == 1 && url_host(d->geo_url_text, buf, sizeof buf) &&
+        strcmp(host, buf) == 0)
+        return 1;
+    if (d->dns_mode == 1 && url_host(d->dns_doh_text, buf, sizeof buf) &&
+        strcmp(host, buf) == 0)
+        return 1;
+    if (d->dns_mode == 2 && url_host(d->dns_dot_text, buf, sizeof buf) &&
+        strcmp(host, buf) == 0)
+        return 1;
+    return 0;
+}
+
+/* Site visit report (M10.4): the extension reports the hostname it is
+ * loading. The judgement mirrors the resolver exactly (M7.3): locked
+ * history, unknown current IP, unusable site key, or an exempt/allowed
+ * site all answer blocked:0 with checked:0/1 as appropriate; a known
+ * site seen on another IP goes through on_site() like a refused DNS
+ * answer (which also arms the site-action commands) and answers
+ * blocked:1 with the mismatch details for the interstitial page; a new
+ * site is remembered with the current IP. Hostname only, never a URL. */
+static void handle_site_visit(struct daemon *d, mw_ipc_conn *conn,
+                              const mw_json_obj *req, uint64_t id)
+{
+    const char *host_in = mw_json_str(req, "host");
+    char host[254];
+    char site[MW_HISTORY_HOST_MAX];
+    const char *now_ip;
+    const mw_history_site *seen;
+    char e_site[MW_HISTORY_HOST_MAX * 2];
+    char e_seen_ip[MW_HISTORY_IP_MAX * 2];
+    char e_now_ip[MW_HISTORY_IP_MAX * 2];
+    char e_seen_where[2 * sizeof d->mismatch_seen_where];
+    char e_now_where[2 * sizeof d->mismatch_now_where];
+    char buf[1024];
+    int blocked = 0;
+    int checked = 0;
+    int n;
+
+    if (!host_in || !browser_host_ok(host_in, host, sizeof host)) {
+        reply_error(d, conn, id, "bad host");
+        return;
+    }
+    now_ip = (d->state.flags & MW_IPSTATE_VALID) != 0
+                 ? d->state.ip.address
+                 : "";
+    site[0] = '\0';
+    if (!d->history.locked && now_ip[0] &&
+        mw_psl_registrable(host, site, sizeof site) == MW_PSL_OK &&
+        strlen(site) < MW_HISTORY_HOST_MAX &&
+        !site_visit_exempt(d, host, site)) {
+        checked = 1;
+        seen = mw_history_find(&d->history, site);
+        if (seen && seen->ip[0] && strcmp(seen->ip, now_ip) != 0) {
+            on_site(d, site, seen->ip, now_ip);
+            blocked = 1;
+        } else if (!seen) {
+            on_site(d, site, NULL, now_ip);
+        } else if (strcmp(site, d->mismatch_site) == 0) {
+            /* The IP came back to the remembered one: the pending
+             * mismatch is resolved, so stale interstitial tabs must not
+             * find an actionable mismatch anymore. */
+            d->mismatch_site[0] = '\0';
+        }
+    }
+
+    json_escape(e_site, sizeof e_site, site, strlen(site));
+    json_escape(e_seen_ip, sizeof e_seen_ip, d->mismatch_seen_ip,
+                strlen(d->mismatch_seen_ip));
+    json_escape(e_now_ip, sizeof e_now_ip, d->mismatch_now_ip,
+                strlen(d->mismatch_now_ip));
+    json_escape(e_seen_where, sizeof e_seen_where, d->mismatch_seen_where,
+                strlen(d->mismatch_seen_where));
+    json_escape(e_now_where, sizeof e_now_where, d->mismatch_now_where,
+                strlen(d->mismatch_now_where));
+    /* The mismatch fields only describe this visit when it was blocked;
+     * otherwise they may still hold an older, unrelated mismatch. */
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"blocked\":%d,\"checked\":%d,"
+                 "\"site\":\"%s\",\"seen_ip\":\"%s\",\"now_ip\":\"%s\","
+                 "\"seen_where\":\"%s\",\"now_where\":\"%s\"}",
+                 (unsigned long long)id, blocked, checked,
+                 blocked ? e_site : "",
+                 blocked ? e_seen_ip : "", blocked ? e_now_ip : "",
+                 blocked ? e_seen_where : "", blocked ? e_now_where : "");
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "site visit reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
 static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char buf[192];
@@ -2004,6 +2114,26 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     if (strcmp(site, d->mismatch_site) != 0) {
+        /* Already resolved (e.g. a stale interstitial tab clicked after
+         * the IP returned to the remembered one): allow/remember are
+         * idempotent no-ops then, answered ok so the tab can proceed.
+         * Block stays strict: it writes a rule, so it may only ever act
+         * on the mismatch the daemon just reported. */
+        const mw_history_site *seen =
+            mode < 2 ? mw_history_find(&d->history, site) : NULL;
+        const char *now_ip = (d->state.flags & MW_IPSTATE_VALID) != 0
+                                 ? d->state.ip.address
+                                 : "";
+
+        if (seen && seen->ip[0] && now_ip[0] &&
+            strcmp(seen->ip, now_ip) == 0) {
+            log_line(d, MW_LOG_INFO,
+                     "site check: %s already matches current IP "
+                     "(late action ignored)",
+                     site);
+            reply_ok(conn, id);
+            return;
+        }
         reply_error(d, conn, id, "no such mismatch");
         return;
     }
@@ -2160,6 +2290,10 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "browser-context") == 0) {
         handle_browser_context(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "site-visit") == 0) {
+        handle_site_visit(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "history-status") == 0) {

@@ -128,6 +128,8 @@ if(MW_NODE_EXECUTABLE)
         COMMAND ${MW_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_extension_webrtc.js)
     add_test(NAME extension_context
         COMMAND ${MW_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_extension_context.js)
+    add_test(NAME extension_interstitial
+        COMMAND ${MW_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_extension_interstitial.js)
 else()
     message(STATUS "node not found: extension_webrtc test skipped")
 endif()

@@ -694,6 +694,32 @@ int main(void)
                            32, &reply) == -1);
     }
 
+    {
+        /* Site visit reports (M10.4): this daemon has no answering IP
+         * endpoint, so visits are unchecked (blocked 0, checked 0) and
+         * nothing is recorded; malformed hosts are refused. The checked
+         * mismatch path shares on_site() with the resolver case covered
+         * by test_dns. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":33,\"cmd\":\"site-visit\","
+                           "\"host\":\"example.com\"}",
+                           33, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 0);
+        MW_CHECK_STR(mw_json_str(&reply, "site"), "");
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":33,\"cmd\":\"site-visit\","
+                           "\"host\":\"bad_host!\"}",
+                           33, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":33,\"cmd\":\"site-visit\"}",
+                           33, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":33,\"cmd\":\"site-visit\","
+                           "\"host\":\"EXAMPLE.COM.\"}",
+                           33, &reply) == 1);
+    }
+
         /* launch-prep (M9.2) refuses an unknown profile (and a missing one)
          * before touching the cgroup tree; the success path needs a writable
          * cgroup root and is covered by the launcher test. */

@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Blocked — Maskwright</title>
+  <style>
+    body { font-family: system-ui, sans-serif; margin: 3rem auto; max-width: 42rem; padding: 0 1rem; line-height: 1.5; }
+    h1 { font-size: 1.4rem; }
+    .site { font-weight: 600; }
+    button { margin: 0.5rem 0.5rem 0.5rem 0; padding: 0.5rem 1rem; cursor: pointer; }
+    #mz-status { color: #b3261e; min-height: 1.2em; }
+  </style>
+</head>
+<body>
+  <h1>This site was seen from a different address</h1>
+  <p><span class="site" id="mz-site"></span> was last visited from
+     <span id="mz-seen"></span>, but your current connection is
+     <span id="mz-now"></span>.</p>
+  <p>Continuing would let this site link your visits on two different IPs
+     as one identity. That can connect your accounts and trip fraud
+     detection that flags sudden location changes. Nothing has loaded
+     from the site yet beyond this warning.</p>
+  <p>
+    <button id="mz-back" type="button">Go back</button>
+    <button id="mz-allow" type="button">Allow once</button>
+    <button id="mz-remember" type="button">Allow and remember this IP</button>
+    <button id="mz-block" type="button">Block this site</button>
+  </p>
+  <p id="mz-status"></p>
+  <script src="interstitial.js"></script>
+</body>
+</html>

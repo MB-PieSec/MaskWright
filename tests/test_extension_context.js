@@ -146,10 +146,14 @@ async function testContentScript() {
       runtime: {
         getURL: (p) => "chrome-extension://x/" + p,
         sendMessage: (msg, cb) => {
-          check(msg.mz === "context" && msg.host === "bank.example",
+          check(msg.host === "bank.example",
                 `content: asked wrong thing: ${JSON.stringify(msg)}`);
-          cb({ id: 1, ok: 1, tz: "Europe/Berlin", locale: "de_DE.UTF-8",
-               lat: "52.5200", lon: "13.4050", country: "DE" });
+          if (msg.mz === "visit") {
+            cb({ id: 2, ok: 1, blocked: 0, checked: 1 });
+          } else {
+            cb({ id: 1, ok: 1, tz: "Europe/Berlin", locale: "de_DE.UTF-8",
+                 lat: "52.5200", lon: "13.4050", country: "DE" });
+          }
         },
       },
     },
@@ -189,8 +193,11 @@ async function testContentMainBridge() {
     chrome: {
       runtime: {
         getURL: (fp) => "chrome-extension://x/" + fp,
-        sendMessage: (msg, cb) => cb({ id: 1, ok: 1, tz: "Europe/Berlin",
-                                      locale: "", lat: "", lon: "" }),
+        sendMessage: (msg, cb) => cb(
+          msg.mz === "visit"
+            ? { id: 2, ok: 1, blocked: 0, checked: 1 }
+            : { id: 1, ok: 1, tz: "Europe/Berlin", locale: "",
+                lat: "", lon: "" }),
       },
     },
     CustomEvent: class {

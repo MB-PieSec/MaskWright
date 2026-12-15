@@ -60,10 +60,10 @@ async function applyWebrtcPolicy() {
   return true;
 }
 
-/* One browser-context lookup via the native host. Resolves with the
- * daemon reply object, or {ok: 0} when the host/daemon cannot be reached:
- * the content script then simply applies no overrides. */
-function fetchContext(host) {
+/* One message via the native host. Resolves with the daemon reply
+ * object, or {ok: 0} when the host/daemon cannot be reached: callers then
+ * apply nothing (context) or leave the page alone (visit). */
+function fetchNative(payload) {
   return new Promise((resolve) => {
     let port;
     try {
@@ -87,19 +87,68 @@ function fetchContext(host) {
                    err ? err.message : "(no reason given)");
       done({ ok: 0 });
     });
-    port.postMessage({ id: 1, cmd: "browser-context", host });
+    port.postMessage(payload);
   });
+}
+
+function fetchContext(host) {
+  return fetchNative({ id: 1, cmd: "browser-context", host });
+}
+
+/* Site visit (M10.4): report the hostname to the daemon's site memory.
+ * A blocked reply carries the mismatch details for the interstitial. */
+function fetchVisit(host) {
+  return fetchNative({ id: 2, cmd: "site-visit", host });
+}
+
+function interstitialUrl(reply, originalUrl) {
+  const q = (k, v) =>
+    k + "=" + encodeURIComponent(v === undefined || v === null ? "" : v);
+  return api.runtime.getURL("interstitial.html") + "?" + [
+    q("site", reply.site),
+    q("seen_ip", reply.seen_ip),
+    q("now_ip", reply.now_ip),
+    q("seen_where", reply.seen_where),
+    q("now_where", reply.now_where),
+    q("url", originalUrl),
+  ].join("&");
 }
 
 if (api && api.runtime && api.runtime.onMessage) {
   api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
-    if (!msg || msg.mz !== "context" ||
-        typeof msg.host !== "string" || !msg.host) {
+    if (!msg || typeof msg.mz !== "string") {
       return undefined;
     }
-    const result = fetchContext(msg.host).then((ctx) => {
-      sendResponse(ctx);
-      return ctx;
+    let work = null;
+    if (msg.mz === "context" && typeof msg.host === "string" && msg.host) {
+      work = fetchContext(msg.host);
+    } else if (msg.mz === "visit" && typeof msg.host === "string" && msg.host) {
+      work = fetchVisit(msg.host).then((reply) => {
+        if (reply && reply.ok === 1 && reply.blocked === 1 &&
+            sender && sender.tab && sender.tab.id !== undefined &&
+            api.tabs && api.tabs.update) {
+          try {
+            const updated = api.tabs.update(
+              sender.tab.id,
+              { url: interstitialUrl(reply, msg.url) });
+            if (updated && updated.catch) updated.catch(() => {});
+          } catch (err) {
+            console.warn("maskwright: interstitial redirect failed", err);
+          }
+        }
+        return reply;
+      });
+    } else if (msg.mz === "site-action" && typeof msg.site === "string" &&
+               (msg.mode === 0 || msg.mode === 1 || msg.mode === 2)) {
+      work = fetchNative({ id: 3, cmd: "site-action",
+                           site: msg.site, mode: msg.mode });
+    }
+    if (!work) {
+      return undefined;
+    }
+    const result = work.then((reply) => {
+      sendResponse(reply);
+      return reply;
     });
     // Chrome MV3 accepts the returned promise; the sendResponse call above
     // covers callback-style receivers. Returning the promise is what

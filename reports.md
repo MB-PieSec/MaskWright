@@ -5386,3 +5386,67 @@ You spotted that `new Date().toString()` still carried the system zone's name (`
 **Proposed next task** M10.4 as before. (Not started; waiting for your confirmation of M10.3 revision 6.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M10.4: Extension hostname reporting + interstitial page — 2026-12-15 17:56 +0330 — awaiting your confirmation
+
+**What I did**
+The extension now reports every main-frame hostname it loads to the daemon before applying any overrides, and the daemon judges it with exactly the resolver's site-memory rules: locked history, unknown IP, exempt endpoint hosts, and allowed-once sites pass silently; a new site is remembered on the current IP; a site remembered on a different IP is blocked. On a block, the background redirects the tab to a local interstitial page naming the site, the address it was last seen on and the current one (with regions when known), why continuing matters (account/session linking and fraud flags), and four actions — Go back, Allow once, Allow and remember this IP, Block this site — wired to the existing `site-action` daemon command, which only ever acts on the newest blocked site. Only hostnames ever reach the daemon or its log; the original URL is a transient interstitial parameter so Allow can return you to the page. One bug was caught mid-build: the daemon handler read an uninitialised site buffer on the unchecked path; fixed before it ever ran.
+
+**Files changed**
+- `src/daemon/main.c` — `site-visit` IPC mirroring the resolver judgement (incl. exempt/allowed-once parity), reusing `on_site()` so extension blocks also arm the UI dialog and `site-action`; `<mw/psl.h>` included.
+- `extension/background.js.in` — generalized native relay; `visit` handling with interstitial redirect, `site-action` relay.
+- `extension/content.js` — visit-first flow: a blocked verdict stops overrides and lets the background redirect.
+- `extension/interstitial.html`, `extension/interstitial.js` (new) — descriptive warning page and its four actions (textContent only).
+- `CMakeLists.txt` — copies the interstitial files into all extension folders.
+- `tests/test_extension_interstitial.js` (new), `tests/test_extension_context.js`, `tests/test_daemon_controls.c`, `tests/CMakeLists.txt`.
+- `extension/README.md`, `docs/THREAT_MODEL.md`, `docs/NATIVE_HOST.md`, `docs/PROGRESS.md`.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror`.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 46 pass; `integration_killswitch` skipped by design.
+- `test_extension_interstitial` (Node vm, stubbed APIs): a blocked visit forwards `site-visit` and redirects the sender tab to `interstitial.html` with the mismatch parameters; unblocked and tab-less visits don't redirect; `site-action` forwards site+mode and passes the reply through; the content script stops after a blocked visit and otherwise reports visit-then-context; the interstitial page fills site/seen/now text, Allow-once sends mode 0 and returns to the target URL, Block sends mode 2 and blanks the tab, Go back goes back.
+- `test_daemon_controls`: `site-visit` validation (bad/missing host refused) and the unchecked path (this test daemon has no answering IP endpoint, so `blocked:0, checked:0`, uppercase/trailing-dot host accepted).
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all pass, including `extension_interstitial`.
+2. Live with your running daemon + Brave: reload the extension, unlock site history in the UI, make sure a current IP is known (Dashboard shows one; if not, add an endpoint in Settings). Visit a site once (it gets remembered), change IP (VPN switch), visit it again → the interstitial should replace the page; try Allow once and Remember from there.
+
+**UI delivered**
+The interstitial page itself (this task) inside the browser. The matching desktop dialog already shipped in M7.3/M7.4; the browser-protection panel that explains all of this in-app is M10.7.
+
+**Not tested / known gaps**
+- The checked mismatch/record paths of `site-visit` need a known current IP, which the daemon-controls test cannot produce (no answering endpoint); they share `on_site()` with the resolver path covered by `test_dns`, and the handler's unchecked/validation paths are covered directly. A live Brave run with a real IP is the remaining proof.
+- The extension-layer redirect races the page load (best effort); the hard halt remains the resolver REFUSED when system DNS uses the daemon. Subframe navigations are not reported.
+- `tabs.update` called without a `tabs` permission relies on the sender tab id + existing host access; untested in a live browser (stubbed here). If Brave refuses it, the fix is one permission line.
+- No new extension permission was needed (documented in `extension/README.md`).
+
+**Risks or decisions I made**
+- Reporting rides the existing content script instead of adding `webNavigation`: no new permission, main-frame only — accepted limit above.
+- Exempt-host parity is implemented for endpoint/geo/DoH/DoT hosts and the allow-once list; the DNS-SD/local-name exemptions stay resolver-only (extension reports only web hostnames anyway).
+- Skipped: pushing mismatch events to already-open tabs, and any service-worker keep-alive for the redirect.
+- The diff is about 650 lines including tests and docs.
+
+**Proposed next task**
+M10.5: Hardened browser profile launcher. (Not started; waiting for your confirmation of M10.4.)
+
+## Task M10.4 — revision 2: stale-mismatch handling after live Brave test — 2026-12-15 17:58 +0330 — awaiting your confirmation
+
+**What I did**
+Live test worked (block logged, interstitial shown with correct IPs, Allow once accepted, reload on the remembered IP loads directly), but a click on a stale interstitial was refused with a confusing "may have expired" message. Root cause: the pending mismatch stays armed after the IP returns to the remembered one. Two fixes: a matching `site-visit` now clears that site's pending mismatch, and `site-action` Allow/Remember answer ok (no state change) when the site already matches the current IP — Block stays strict because it writes a rule. The repeated IP-check timeouts in your log are unrelated to this task (the suggested endpoints are unreachable from your network at a 5 s interval; worth raising the interval or picking a reachable endpoint in Settings).
+
+**Files changed**
+- `src/daemon/main.c` — stale-mismatch clear in `handle_site_visit`; idempotent Allow/Remember in `handle_site_action`.
+
+**How I verified it**
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 46 pass; `./build` rebuilt so your daemon picks the fix up on restart. (The checked paths still lack an automated IP-known test, as noted in the original report; your live log exercised block + allow-once + matching reload.)
+
+**How YOU can verify it**
+1. Restart the daemon with the rebuilt binary (same command as before).
+2. Repeat the IP-change test: on mismatch, click Allow once → page loads; if a stale interstitial tab remains, its buttons now proceed instead of refusing when the IP matches again.
+
+**UI delivered** Unchanged.
+**Not tested / known gaps** As before (live-IP checked paths covered by your Brave run, not by automation).
+**Risks or decisions I made** Block deliberately does not get the idempotent path. Endpoint timeouts left alone (your Settings choice, not this task).
+**Proposed next task** M10.5 as before. (Not started; waiting for your confirmation of M10.4 revision 2.)
+
+Confirmed by owner: 2026-12-15

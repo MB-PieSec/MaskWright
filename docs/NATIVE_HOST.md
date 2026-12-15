@@ -54,7 +54,8 @@ the connection rather than talking to the wrong host.
 - Request/response only: daemon push events are not forwarded yet; the
   extension polls (M10.4 revisits this if needed). Since M10.3 the
   extension uses the host for `browser-context` lookups (per-host
-  profile/timezone/locale/coordinates).
+  profile/timezone/locale/coordinates) and, since M10.4, `site-visit`
+  reports and `site-action` interstitial buttons.
 - Messages are limited to the daemon parser's flat shape (≤18 members,
   string/uint values); nested payloads need a different encoding.
 - There is no extension yet, so nothing connects to this host in normal
