@@ -1,0 +1,71 @@
+/* VPN reconnect command (M11.3): validation, cooldown, and a real fork/exec
+ * of harmless programs. The timeout path would cost 15 s, so it is not
+ * exercised here; everything else in the module is. */
+#include "mw_test.h"
+#include <mw/reconnect.h>
+#include <string.h>
+
+int main(void)
+{
+    mw_reconnect rc;
+    const char *args[2];
+    char long_arg[MW_RECONNECT_ARG_MAX + 8];
+
+    memset(&rc, 0, sizeof rc);
+    MW_CHECK(mw_reconnect_due(&rc, 0) == 0); /* disabled and empty */
+
+    /* Enabling with no command must fail: it would promise a reconnect that
+     * can never run. */
+    MW_CHECK(mw_reconnect_set(&rc, 1, NULL, 0) == MW_ERR_INVALID);
+    MW_CHECK(mw_reconnect_set(&rc, 0, NULL, 0) == MW_OK);
+    MW_CHECK(mw_reconnect_due(&rc, 0) == 0);
+
+    args[0] = "/bin/true";
+    args[1] = "--config";
+    MW_CHECK(mw_reconnect_set(&rc, 1, args, 2) == MW_OK);
+    MW_CHECK(rc.enabled == 1 && rc.argc == 2);
+    MW_CHECK_STR(rc.args[0], "/bin/true");
+    MW_CHECK_STR(rc.args[1], "--config");
+    MW_CHECK(mw_reconnect_due(&rc, 0) == 1);
+    MW_CHECK(mw_reconnect_due(&rc, 1000) == 1); /* never attempted yet */
+
+    /* A bad array leaves the stored command alone. */
+    args[1] = "";
+    MW_CHECK(mw_reconnect_set(&rc, 1, args, 2) == MW_ERR_INVALID);
+    MW_CHECK_STR(rc.args[1], "--config");
+    args[1] = "bad\narg";
+    MW_CHECK(mw_reconnect_set(&rc, 1, args, 2) == MW_ERR_INVALID);
+    args[1] = "bad\"arg";
+    MW_CHECK(mw_reconnect_set(&rc, 1, args, 2) == MW_ERR_INVALID);
+    memset(long_arg, 'x', sizeof long_arg);
+    long_arg[sizeof long_arg - 1] = '\0';
+    args[1] = long_arg;
+    MW_CHECK(mw_reconnect_set(&rc, 1, args, 2) == MW_ERR_INVALID);
+    MW_CHECK(mw_reconnect_set(&rc, 2, args, 1) == MW_ERR_INVALID);
+
+    /* A real run, then the cooldown holds until it has passed. */
+    args[1] = "wg0";
+    MW_CHECK(mw_reconnect_set(&rc, 1, args, 2) == MW_OK);
+    MW_CHECK(mw_reconnect_run(&rc, 500) == 1);
+    MW_CHECK(rc.attempts == 1 && rc.last_ok == 1 && rc.last_at == 500);
+    MW_CHECK(mw_reconnect_due(&rc, 500) == 0);
+    MW_CHECK(mw_reconnect_due(&rc, 500 + MW_RECONNECT_COOLDOWN_S - 1) == 0);
+    MW_CHECK(mw_reconnect_due(&rc, 500 + MW_RECONNECT_COOLDOWN_S) == 1);
+
+    /* A non-zero exit, and a missing program, are failures, not crashes. */
+    args[0] = "/bin/false";
+    MW_CHECK(mw_reconnect_set(&rc, 1, args, 1) == MW_OK);
+    MW_CHECK(mw_reconnect_run(&rc, 900) == 0);
+    MW_CHECK(rc.attempts == 1 && rc.last_ok == 0 && rc.last_at == 900);
+    args[0] = "/nonexistent/reconnect-program";
+    MW_CHECK(mw_reconnect_set(&rc, 1, args, 1) == MW_OK);
+    MW_CHECK(mw_reconnect_run(&rc, 1000) == 0);
+    MW_CHECK(rc.attempts == 1 && rc.last_ok == 0); /* set() reset the counter */
+
+    /* Disabled means never due, even with a command stored. */
+    MW_CHECK(mw_reconnect_set(&rc, 0, args, 1) == MW_OK);
+    MW_CHECK(rc.enabled == 0 && rc.argc == 1);
+    MW_CHECK(mw_reconnect_due(&rc, 100000) == 0);
+
+    return mw_test_failures ? 1 : 0;
+}

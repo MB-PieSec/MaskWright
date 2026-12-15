@@ -5901,3 +5901,80 @@ This task is the UI: a Leak test screen reachable from the sidebar, with run/run
 M11.3: Reconnect command + endpoint pinning (daemon) and its settings UI. Not started; waiting for your confirmation of M11.2.
 
 Confirmed by owner: 2026-12-15
+
+## Task M11.3: Reconnect command + endpoint pinning (daemon) and its settings UI — 2026-12-15 21:44 +0330 — awaiting your confirmation
+
+**What I did**
+Added the owner-supplied VPN reconnect command end to end. In Settings there is a new Reconnect tab: a switch that turns automatic reconnect on or off, a text area holding the command with one argument per line, the result of the last attempt (never run, succeeded/failed and how long ago), a "Run now" button that runs the saved command on request, and the usual dirty-gated Save with an inline error if the daemon rejects it. The daemon stores the command as an argument array (never a shell string, so nothing is parsed or expanded), runs it without a shell when the kill switch newly blocks and auto-reconnect is on, at most once a minute, and kills it after 15 seconds; every attempt and setting change is logged. While blocked the firewall still only allows loopback and the pinned endpoints, so the command can only reconnect to a pinned server. I also fixed a pre-existing bug found along the way: pinned endpoints were saved to the settings file without their port, so the loader silently dropped every pin on restart; they are now saved in full `IP:port` form.
+
+**Files changed**
+- `include/mw/reconnect.h`, `src/net/reconnect.c` — new: command validation, cooldown, fork/exec without a shell with a 15 s kill timeout, attempt bookkeeping.
+- `include/mw/nft_rules.h`, `src/fw/nft_rules.c` — new `mw_nft_pin_format` (pin back to `IP:port` text).
+- `src/daemon/main.c` — IPC `reconnect-settings` / `set-reconnect` / `reconnect-run` (ids 35/36), auto-run when the kill switch newly blocks, settings load/save for the command, and the pin persistence fix (save and reply now use `mw_nft_pin_format`).
+- `src/ui/page_settings.c` — new Reconnect tab (switch, one-argument-per-line text area, last-attempt line, Run now, Save).
+- `src/ui/daemon_client.c`, `src/ui/daemon_client.h` — read/write/run for the reconnect settings; the form splits one argument per line and validates like the daemon.
+- `src/ui/state.h`, `src/ui/ui.h`, `src/ui/strings.c` — reconnect state, page strings (all user text stays in the table).
+- `src/ui/main.c` — load/unload the reconnect state with the other Settings tabs.
+- `src/ui/demo.c`, `scripts/ui_shots.sh` — demo state `settings-reconnect`.
+- `docs/screenshots/settings-reconnect*.png` — 4 new images (dark/light, 1280x800 and 900x600).
+- `tests/test_reconnect.c` — new: validation, cooldown, real `/bin/true`, `/bin/false` and missing-program runs.
+- `tests/test_daemon_controls.c` — live daemon: set/read/run, refusal cases, non-zero exit reported not failed-request, config file contents, and restart persistence for both the command and the pins (v4 and bracketed v6).
+- `tests/test_settings_ui.c` — Reconnect tab gating: clean form saves nothing, switch flips, Run now disabled while dirty or empty, failures stay inline.
+- `tests/test_nft_rules.c` — pin format round-trip.
+- `CMakeLists.txt`, `tests/CMakeLists.txt` — build the new module and test.
+- `docs/THREAT_MODEL.md` — reconnect command entry.
+- `docs/PROGRESS.md` — M11.3 status.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror`.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — **50/50 pass, 0 fail**; `integration_killswitch` skipped as designed. New `reconnect` unit test and the `daemon_controls`, `settings_ui` and `nft_rules` cases all pass.
+- Rendered `settings-reconnect` with the screenshot harness settings (nested Xephyr) and inspected the 1280x800 and 900x600 dark images by eye: switch on, three-line command, hint, "Last attempt succeeded, 42 s ago.", Run now and disabled Save all render as intended.
+
+**How YOU can verify it**
+Build and run the tests:
+```
+cd ~/MaskWright
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+cmake --build build -j
+ctest --test-dir build -R 'reconnect|daemon_controls|settings_ui|nft_rules' --output-on-failure
+```
+Look at the captured state:
+```
+xdg-open docs/screenshots/settings-reconnect.png
+```
+Optional live check (mock firewall backend, no root daemon, no network changes; the UI reads the default `/run/maskwright/daemon.sock`, so create that directory first):
+```
+sudo install -d -o "$USER" -g "$USER" /run/maskwright
+d=/tmp/mw-reconnect-live && rm -rf $d && mkdir -p $d
+./build/maskwright-daemon --socket /run/maskwright/daemon.sock --log $d/events.log \
+  --profiles $d/profiles.conf --rules $d/rules.conf --apps $d/apps.conf \
+  --history $d/history.bin --config $d/settings.conf \
+  --kill-switch --expect-ip 198.51.100.7 --fw-backend mock > $d/out.log 2>&1 &
+echo $! > $d/pid
+./build/maskwright
+```
+Open Settings -> Reconnect, type `/bin/true` as the only line, press Save, then Run now: you should get a "command exited normally" toast and the last-attempt line appears. Try `/bin/false` and Run now for the failure toast instead. Close the window, then:
+```
+kill "$(cat /tmp/mw-reconnect-live/pid)"
+```
+
+**UI delivered**
+This task is the UI half: a Reconnect tab in Settings with the enable switch, the one-argument-per-line command field, last-attempt status, Run now and Save. Endpoint pinning itself already had its UI on the Kill switch tab (M5.5); this task fixed its persistence across restarts.
+
+**Not tested / known gaps**
+- The automatic run on a real IP change was not live-tested: it needs an HTTPS IP-check endpoint whose answer changes. The trigger sits directly on the kill switch transition in `check_ip`; the manual run, validation, cooldown and persistence are covered by the unit and live-daemon tests.
+- The 15 s timeout kill path is implemented and reviewed, but not exercised by a test (it would cost 15 s).
+- I did not run the live GUI against a real daemon (the default socket lives under `/run`); the tab's clicks and failure paths are covered by `settings_ui`, and the visual state by the demo screenshots. Your optional live check above covers it.
+- A reconnect command needs no terminal: one that waits for interactive input will be killed after 15 s.
+
+**Risks or decisions I made**
+- Arguments are one per line, trimmed at the edges; spaces inside a line stay part of that argument. Quotes and backslashes are rejected (they would break the JSON and config text the command travels in).
+- Setting a new command clears the attempt history and cooldown, so a fix can be tried immediately.
+- "Run now" runs the saved command only (it is disabled while the form has unsaved edits), so what ran is never ambiguous.
+- The daemon runs the command synchronously in its main loop, up to the 15 s timeout; IPC waits during that time. This matches how the daemon already does IP checks.
+- The pin persistence fix changes the settings file format for `ks_pinN` from address-only to `IP:port`; a settings file written by an older build still loads (its pins are dropped, as they were before, but nothing breaks).
+
+**Proposed next task**
+M11.4: IP reputation check (optional, off by default) and its settings toggle with the "what will be sent" notice. Not started; waiting for your confirmation of M11.3.
+
+Confirmed by owner: 2026-12-15

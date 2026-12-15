@@ -180,6 +180,78 @@ static void kill_switch_tab(cui_ctx *ui, const char *socket_path,
     }
 }
 
+/* VPN reconnect command (M11.3). One argument per line is exactly the argv
+ * array the daemon runs; nothing is parsed by a shell. */
+static void reconnect_tab(cui_ctx *ui, const char *socket_path,
+                          dashboard_state *dashboard)
+{
+    reconnect_settings_state *rc = &dashboard->reconnect;
+    char line[96];
+
+    cui_card(ui, .id = "reconnect-settings", .pad = MW_UI_SPACE_4,
+             .gap = MW_UI_SPACE_3, .width = CUI_FILL) {
+        cui_heading(ui, text.settings_tab_reconnect, 3);
+        cui_secondary(ui, text.rc_description);
+        if (!rc->ok) {
+            cui_alert(ui, text.rc_unavailable, .tone = CUI_TONE_DANGER);
+        } else {
+            bool on = rc->enabled != 0;
+            int run_clicked = 0;
+
+            if (cui_switch(ui, text.rc_enable, &on, .description = NULL)) {
+                rc->enabled = on ? 1 : 0;
+                rc->dirty = 1;
+            }
+            note(ui, text.rc_enable_hint, 0);
+            if (cui_textarea(ui, "reconnect-command", rc->command,
+                             sizeof rc->command, .label = text.rc_command,
+                             .placeholder = "wg-quick", .height = 96,
+                             .width = CUI_FILL) & CUI_CHANGED)
+                rc->dirty = 1;
+            note(ui, text.rc_command_hint, 0);
+            if (rc->attempts == 0) {
+                cui_secondary(ui, text.rc_never);
+            } else {
+                (void)snprintf(line, sizeof line,
+                               rc->last_ok ? text.rc_last_ok_format
+                                           : text.rc_last_fail_format,
+                               rc->last_age);
+                cui_secondary(ui, line);
+            }
+            cui_row(ui, .justify = CUI_JUSTIFY_END) {
+                /* Runs the saved command, so unsaved edits must be saved
+                 * first; otherwise the user cannot tell what ran. */
+                if (cui_button(ui, text.rc_run,
+                               .disabled = rc->dirty || rc->command[0] == '\0'))
+                    run_clicked = 1;
+            }
+            if (apply_row(ui, text.rc_save, rc->dirty)) {
+                save_done(ui, write_reconnect_settings(socket_path, rc),
+                          text.rc_saved, text.rc_invalid, text.rc_unavailable,
+                          &rc->dirty, &rc->notice, &rc->notice_tone);
+                if (rc->dirty == 0)
+                    (void)read_reconnect_settings(socket_path, rc, 1);
+            }
+            if (run_clicked) {
+                int ran = run_reconnect(socket_path);
+
+                if (ran == 1)
+                    cui_toast(ui, text.rc_ran_ok, .tone = CUI_TONE_SUCCESS);
+                else if (ran == 0)
+                    cui_toast(ui, text.rc_ran_fail, .tone = CUI_TONE_DANGER);
+                else {
+                    rc->notice = text.rc_run_unavailable;
+                    rc->notice_tone = CUI_TONE_DANGER;
+                }
+                if (ran >= 0 && !rc->dirty)
+                    (void)read_reconnect_settings(socket_path, rc, 1);
+            }
+            if (rc->notice)
+                cui_alert(ui, rc->notice, .tone = rc->notice_tone);
+        }
+    }
+}
+
 static void dns_tab(cui_ctx *ui, const char *socket_path,
                     dashboard_state *dashboard)
 {
@@ -603,7 +675,8 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
     const char *tabs[] = { text.settings_tab_ks, text.settings_tab_dns,
                            text.settings_tab_network,
                            text.settings_tab_appearance,
-                           text.settings_tab_timezone };
+                           text.settings_tab_timezone,
+                           text.settings_tab_reconnect };
     char stored[160];
 
     cui_column(ui, .pad = MW_UI_SPACE_5, .gap = MW_UI_SPACE_3,
@@ -612,13 +685,14 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
         cui_secondary(ui, text.settings_description);
         /* The tag sits by the tabs so it stays visible above a long tab. */
         cui_row(ui, .gap = MW_UI_SPACE_3, .align = CUI_ALIGN_CENTER) {
-            (void)cui_tabs(ui, "settings-tabs", tabs, 5, &settings->section,
+            (void)cui_tabs(ui, "settings-tabs", tabs, 6, &settings->section,
                            .variant = CUI_TABS_UNDERLINE);
             if ((settings->section == 0 && dashboard->kill_switch.dirty) ||
                 (settings->section == 1 && dashboard->dns.dirty) ||
                 (settings->section == 2 &&
                  (dashboard->settings.dirty || dashboard->geo.dirty)) ||
-                (settings->section == 3 && dashboard->appearance.dirty))
+                (settings->section == 3 && dashboard->appearance.dirty) ||
+                (settings->section == 5 && dashboard->reconnect.dirty))
                 cui_badge(ui, text.unsaved, .tone = CUI_TONE_WARNING);
         }
         if (!dashboard->settings_checked) {
@@ -636,6 +710,9 @@ void draw_settings(cui_ctx *ui, const char *socket_path,
                 break;
             case 4:
                 timezone_tab(ui, socket_path, dashboard);
+                break;
+            case 5:
+                reconnect_tab(ui, socket_path, dashboard);
                 break;
             default:
                 network_tab(ui, socket_path, dashboard);

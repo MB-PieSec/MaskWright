@@ -44,6 +44,10 @@ int mw_nft_ifname_valid(const char *name);
  * or resolving it would need the network the kill switch is controlling. */
 mw_err mw_nft_pin_parse(const char *text, mw_nft_pin *out);
 
+/* Formats a parsed pin back as "1.2.3.4:51820" or "[2001:db8::1]:51820", the
+ * text mw_nft_pin_parse() accepts. MW_ERR_RANGE when out is too small. */
+mw_err mw_nft_pin_format(const mw_nft_pin *pin, char *out, size_t cap);
+
 /* Renders the "blocked" ruleset: drop all output except loopback, the pinned
  * endpoints, exempt interfaces, and (optionally) LAN ranges. The text replaces
  * the product's table as a whole. MW_ERR_INVALID for bad arguments/pins/names,

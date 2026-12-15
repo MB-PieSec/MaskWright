@@ -283,3 +283,7 @@ endif()
 add_executable(test_leak_ui test_leak_ui.c)
 target_link_libraries(test_leak_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME leak_ui COMMAND test_leak_ui)
+
+add_executable(test_reconnect test_reconnect.c)
+target_link_libraries(test_reconnect PRIVATE mw_common mw_hardening)
+add_test(NAME reconnect COMMAND test_reconnect)

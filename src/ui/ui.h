@@ -355,6 +355,23 @@ typedef struct ui_strings {
     const char *leak_fix_format;
     const char *leak_failed_format;
     const char *leak_clear;
+    const char *settings_tab_reconnect;
+    const char *rc_description;
+    const char *rc_enable;
+    const char *rc_enable_hint;
+    const char *rc_command;
+    const char *rc_command_hint;
+    const char *rc_run;
+    const char *rc_save;
+    const char *rc_saved;
+    const char *rc_invalid;
+    const char *rc_unavailable;
+    const char *rc_never;
+    const char *rc_last_ok_format;
+    const char *rc_last_fail_format;
+    const char *rc_ran_ok;
+    const char *rc_ran_fail;
+    const char *rc_run_unavailable;
 } ui_strings;
 
 extern const ui_strings text;

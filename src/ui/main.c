@@ -152,6 +152,9 @@ int main(void)
                     dashboard.kill_switch.ok = read_kill_switch_settings(
                         socket_path, &dashboard.kill_switch,
                         !dashboard.kill_switch.loaded);
+                    dashboard.reconnect.ok = read_reconnect_settings(
+                        socket_path, &dashboard.reconnect,
+                        !dashboard.reconnect.loaded);
                     dashboard.dns.ok =
                         read_dns_settings(socket_path, &dashboard.dns,
                                           !dashboard.dns.loaded);
@@ -165,6 +168,8 @@ int main(void)
                         dashboard.settings.loaded = 1;
                     if (dashboard.kill_switch.ok)
                         dashboard.kill_switch.loaded = 1;
+                    if (dashboard.reconnect.ok)
+                        dashboard.reconnect.loaded = 1;
                     if (dashboard.dns.ok)
                         dashboard.dns.loaded = 1;
                     if (dashboard.geo.ok)
@@ -176,6 +181,7 @@ int main(void)
                     /* Reload the form next visit. */
                     dashboard.settings.loaded = 0;
                     dashboard.kill_switch.loaded = 0;
+                    dashboard.reconnect.loaded = 0;
                     dashboard.dns.loaded = 0;
                     dashboard.geo.loaded = 0;
                     dashboard.tz.loaded = 0;

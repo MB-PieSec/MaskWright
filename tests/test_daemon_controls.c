@@ -1235,6 +1235,60 @@ int main(void)
 
     {
         uint64_t value;
+
+        /* VPN reconnect (M11.3): the command is an argv array; running it
+         * reports the exit status in the reply, not as a failed request. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":36,\"cmd\":\"set-reconnect\","
+                           "\"enabled\":1,\"argc\":2,\"arg0\":\"/bin/true\","
+                           "\"arg1\":\"wg0\"}", 36, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":36,\"cmd\":\"reconnect-settings\"}",
+                           36, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "argc", &value) && value == 2);
+        MW_CHECK_STR(mw_json_str(&reply, "arg0"), "/bin/true");
+        MW_CHECK_STR(mw_json_str(&reply, "arg1"), "wg0");
+        MW_CHECK(mw_json_uint(&reply, "attempts", &value) && value == 0);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":36,\"cmd\":\"reconnect-run\"}",
+                           36, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "exit_ok", &value) && value == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":36,\"cmd\":\"reconnect-settings\"}",
+                           36, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "attempts", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "last_ok", &value) && value == 1);
+
+        /* Enabling with no command is refused: it would promise a reconnect
+         * that can never run. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":36,\"cmd\":\"set-reconnect\","
+                           "\"enabled\":1,\"argc\":0}", 36, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":36,\"cmd\":\"set-reconnect\","
+                           "\"enabled\":0,\"argc\":1,\"arg0\":\"\"}",
+                           36, &reply) == -1);
+
+        /* A non-zero exit is a real run with a failed result, not an error. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":36,\"cmd\":\"set-reconnect\","
+                           "\"enabled\":0,\"argc\":1,\"arg0\":\"/bin/false\"}",
+                           36, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":36,\"cmd\":\"reconnect-run\"}",
+                           36, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "exit_ok", &value) && value == 0);
+
+        /* Leave a distinctive command for the restart check below. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":36,\"cmd\":\"set-reconnect\","
+                           "\"enabled\":1,\"argc\":2,\"arg0\":\"/bin/true\","
+                           "\"arg1\":\"wg-test\"}", 36, &reply) == 1);
+    }
+
+    {
+        uint64_t value;
         const char *stored;
         long len;
 
@@ -1253,6 +1307,15 @@ int main(void)
                            "{\"id\":9,\"cmd\":\"set-appearance\","
                            "\"theme\":0,\"accent\":4,\"reduce_motion\":1}",
                            9, &reply) == 1);
+        /* Pinned endpoints keep their port through the config file: saving
+         * only the address made the loader drop every pin on restart. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":1,\"expected\":\"203.0.113.7\","
+                           "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                           "\"pin_count\":2,\"pin0\":\"198.51.100.1:51820\","
+                           "\"pin1\":\"[2001:db8::5]:443\",\"auto_resume\":0}",
+                           6, &reply) == 1);
 
         len = read_file(config_path, saved, sizeof saved);
         MW_CHECK(len > 0);
@@ -1264,6 +1327,10 @@ int main(void)
             MW_CHECK(strstr(saved, "ui_theme = 0") != NULL);
             MW_CHECK(strstr(saved, "ui_accent = 4") != NULL);
             MW_CHECK(strstr(saved, "ui_reduce_motion = 1") != NULL);
+            MW_CHECK(strstr(saved, "ks_pin0 = 198.51.100.1:51820") != NULL);
+            MW_CHECK(strstr(saved, "ks_pin1 = [2001:db8::5]:443") != NULL);
+            MW_CHECK(strstr(saved, "reconnect_enabled = 1") != NULL);
+            MW_CHECK(strstr(saved, "reconnect_arg1 = wg-test") != NULL);
         }
 
         (void)kill(pid, SIGTERM);
@@ -1309,6 +1376,23 @@ int main(void)
         MW_CHECK(mw_json_uint(&reply, "theme", &value) && value == 0);
         MW_CHECK(mw_json_uint(&reply, "accent", &value) && value == 4);
         MW_CHECK(mw_json_uint(&reply, "reduce_motion", &value) && value == 1);
+
+        /* The reconnect command and the pins came back from the file with
+         * their arguments and ports intact. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":36,\"cmd\":\"reconnect-settings\"}",
+                           36, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "argc", &value) && value == 2);
+        MW_CHECK_STR(mw_json_str(&reply, "arg0"), "/bin/true");
+        MW_CHECK_STR(mw_json_str(&reply, "arg1"), "wg-test");
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                           6, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "pin_count", &value) && value == 2);
+        MW_CHECK_STR(mw_json_str(&reply, "pin0"), "198.51.100.1:51820");
+        MW_CHECK_STR(mw_json_str(&reply, "pin1"), "[2001:db8::5]:443");
 
         /* The saved app list was loaded from its file at startup. */
         MW_CHECK(send_json(socket_path,

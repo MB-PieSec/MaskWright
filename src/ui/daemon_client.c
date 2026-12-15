@@ -506,6 +506,137 @@ int write_kill_switch_settings(const char *socket_path,
     return send_control(socket_path, request, 6);
 }
 
+/* The reconnect form is one argument per line, so a line break is kept
+ * exactly and spaces inside a line stay in that argument. */
+static int split_args(char *text, char *args[], size_t max)
+{
+    size_t count = 0;
+    char *line = text;
+
+    while (line && *line) {
+        char *nl = strchr(line, '\n');
+        char *start = line;
+        size_t len, i;
+
+        if (nl)
+            *nl = '\0';
+        while (*start == ' ' || *start == '\t')
+            start++;
+        len = strlen(start);
+        while (len > 0 && (start[len - 1] == ' ' || start[len - 1] == '\t' ||
+                           start[len - 1] == '\r'))
+            start[--len] = '\0';
+        if (len > 0) {
+            for (i = 0; i < len; i++) {
+                unsigned char ch = (unsigned char)start[i];
+
+                /* Same rule as the other writers: this keeps JSON
+                 * metacharacters out, and the daemon validates again. */
+                if (ch < 0x20 || ch >= 0x7f || ch == '"' || ch == '\\')
+                    return -1;
+            }
+            if (count == max || len >= MW_RECONNECT_ARG_MAX)
+                return -1;
+            args[count++] = start;
+        }
+        line = nl ? nl + 1 : NULL;
+    }
+    return (int)count;
+}
+
+int read_reconnect_settings(const char *socket_path,
+                            reconnect_settings_state *s, int load_form)
+{
+    static const char request[] = "{\"id\":35,\"cmd\":\"reconnect-settings\"}";
+    mw_json_obj parsed;
+    uint64_t enabled, argc, attempts, last_ok, last_age, i;
+    const char *value;
+
+    if (!s)
+        return 0;
+    if (call_daemon(socket_path, request, 35, &parsed) != 1)
+        return 0;
+    if (!mw_json_uint(&parsed, "enabled", &enabled) || enabled > 1 ||
+        !mw_json_uint(&parsed, "argc", &argc) ||
+        argc > MW_RECONNECT_MAX_ARGS ||
+        !mw_json_uint(&parsed, "attempts", &attempts) ||
+        !mw_json_uint(&parsed, "last_ok", &last_ok) || last_ok > 1 ||
+        !mw_json_uint(&parsed, "last_age", &last_age))
+        return 0;
+    s->ok = 1;
+    if (!load_form)
+        return 1;
+    s->enabled = (int)enabled;
+    s->attempts = (unsigned)attempts;
+    s->last_ok = (int)last_ok;
+    s->last_age = last_age;
+    s->command[0] = '\0';
+    for (i = 0; i < argc; i++) {
+        char key[24];
+        size_t used = strlen(s->command);
+        int n;
+
+        (void)snprintf(key, sizeof key, "arg%llu", (unsigned long long)i);
+        value = mw_json_str(&parsed, key);
+        if (!value)
+            return 0;
+        n = snprintf(s->command + used, sizeof s->command - used, "%s%s",
+                     i == 0 ? "" : "\n", value);
+        if (n < 0 || (size_t)n >= sizeof s->command - used)
+            return 0;
+    }
+    return 1;
+}
+
+int write_reconnect_settings(const char *socket_path,
+                             const reconnect_settings_state *s)
+{
+    char text[sizeof s->command];
+    char request[2048];
+    char *args[MW_RECONNECT_MAX_ARGS];
+    size_t used;
+    size_t i;
+    int count, n;
+
+    if (!s || strlen(s->command) >= sizeof text)
+        return -1;
+    memcpy(text, s->command, strlen(s->command) + 1);
+    count = split_args(text, args, MW_RECONNECT_MAX_ARGS);
+    if (count < 0 || (s->enabled && count == 0))
+        return -1;
+    n = snprintf(request, sizeof request,
+                 "{\"id\":35,\"cmd\":\"set-reconnect\",\"enabled\":%d,"
+                 "\"argc\":%d",
+                 s->enabled, count);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    used = (size_t)n;
+    for (i = 0; i < (size_t)count; i++) {
+        n = snprintf(request + used, sizeof request - used,
+                     ",\"arg%zu\":\"%s\"", i, args[i]);
+        if (n < 0 || (size_t)n >= sizeof request - used)
+            return 0;
+        used += (size_t)n;
+    }
+    if (used + 2 > sizeof request)
+        return 0;
+    request[used++] = '}';
+    request[used] = '\0';
+    return send_control(socket_path, request, 35);
+}
+
+int run_reconnect(const char *socket_path)
+{
+    static const char request[] = "{\"id\":36,\"cmd\":\"reconnect-run\"}";
+    mw_json_obj reply;
+    uint64_t exit_ok;
+
+    if (call_daemon(socket_path, request, 36, &reply) != 1 ||
+        !mw_json_uint(&reply, "exit_ok", &exit_ok) || exit_ok > 1)
+        return -1;
+    return exit_ok == 1 ? 1 : 0;
+}
+
 int read_dns_settings(const char *socket_path, dns_settings_state *s,
                       int load_form)
 {

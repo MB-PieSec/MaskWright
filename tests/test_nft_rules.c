@@ -168,6 +168,22 @@ int main(void)
         MW_CHECK(mw_nft_pin_parse(NULL, &pin) == MW_ERR_INVALID);
         MW_CHECK(mw_nft_pin_parse("203.0.113.9:51820", NULL) ==
                  MW_ERR_INVALID);
+
+        /* Formatting round-trips, because that text is what the settings file
+         * stores and the parser reads back on the next start. */
+        {
+            char text[64];
+
+            MW_CHECK(mw_nft_pin_parse("203.0.113.9:51820", &pin) == MW_OK);
+            MW_CHECK(mw_nft_pin_format(&pin, text, sizeof text) == MW_OK);
+            MW_CHECK_STR(text, "203.0.113.9:51820");
+            MW_CHECK(mw_nft_pin_parse("[2001:db8::1]:443", &pin) == MW_OK);
+            MW_CHECK(mw_nft_pin_format(&pin, text, sizeof text) == MW_OK);
+            MW_CHECK_STR(text, "[2001:db8::1]:443");
+            MW_CHECK(mw_nft_pin_format(&pin, text, 8) == MW_ERR_RANGE);
+            MW_CHECK(mw_nft_pin_format(NULL, text, sizeof text) ==
+                     MW_ERR_INVALID);
+        }
     }
 
     return mw_test_failures ? 1 : 0;

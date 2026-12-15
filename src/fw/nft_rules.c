@@ -72,6 +72,21 @@ mw_err mw_nft_pin_parse(const char *s, mw_nft_pin *out)
     return MW_OK;
 }
 
+mw_err mw_nft_pin_format(const mw_nft_pin *pin, char *out, size_t cap)
+{
+    int n;
+
+    if (!pin || !out || pin->port == 0 || pin->addr[0] == '\0')
+        return MW_ERR_INVALID;
+    if (strchr(pin->addr, ':'))
+        n = snprintf(out, cap, "[%s]:%u", pin->addr, pin->port);
+    else
+        n = snprintf(out, cap, "%s:%u", pin->addr, pin->port);
+    if (n < 0 || (size_t)n >= cap)
+        return MW_ERR_RANGE;
+    return MW_OK;
+}
+
 /* Bounded appender: once anything does not fit, the whole render fails
  * instead of returning a silently truncated ruleset. */
 struct out {

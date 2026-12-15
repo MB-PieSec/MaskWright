@@ -191,6 +191,17 @@ public IP. It does not change the IP; it aligns everything around it.
   as the Apps screen (never from the daemon). Counters reset on daemon
   restart; they are liveness evidence, not a log.
 
+- VPN reconnect command (M11.3): the owner may store one command (up to 8
+  arguments, one per line) that the daemon runs without a shell when the
+  kill switch newly blocks, at most once a minute and killed after 15
+  seconds. While blocked, the firewall still only allows loopback and the
+  pinned endpoints, so the command can only bring the tunnel back to a
+  pinned server. "Run now" on the same tab runs the saved command on
+  request. Every run and setting change is logged with its result. What
+  this does not cover: the command itself, its arguments, and whether the
+  VPN accepts them are the owner's responsibility, and a command that
+  needs a terminal or interactive input will fail.
+
 - Fingerprint consistency (M10.6): the daemon derives a deterministic
   per-profile seed (profile name hash); the extension derives stable
   canvas/audio perturbation, screen properties, same-family UA version

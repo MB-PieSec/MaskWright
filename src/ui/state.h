@@ -11,6 +11,7 @@
 #include <mw/ipcheck.h>
 #include <mw/json.h>
 #include <mw/leakcheck.h>
+#include <mw/reconnect.h>
 #include <mw/nft_rules.h>
 #include <mw/profile.h>
 #include <mw/rules.h>
@@ -20,7 +21,7 @@ typedef struct settings_state {
     char endpoints[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
     double interval;
     int section; /* selected Settings tab: 0 kill switch, 1 DNS, 2 Network,
-                  * 3 Appearance, 4 Timezone */
+                  * 3 Appearance, 4 Timezone, 5 Reconnect */
     char interfaces[MW_JSON_STR_MAX];
     int ok;
     int loaded; /* the form was filled from this daemon instance */
@@ -60,6 +61,22 @@ typedef struct kill_switch_settings_state {
     cui_tone notice_tone;
     const char *notice;
 } kill_switch_settings_state;
+
+typedef struct reconnect_settings_state {
+    int ok;
+    int loaded;
+    int enabled;
+    /* One argument per line, exactly the argv array the daemon runs. Newlines
+     * are the only separator, so a space inside a line is part of that
+     * argument. */
+    char command[MW_RECONNECT_MAX_ARGS * MW_RECONNECT_ARG_MAX];
+    unsigned attempts;
+    int last_ok;
+    unsigned long long last_age; /* seconds, 0 when never run */
+    int dirty; /* edited since the last load or successful save */
+    cui_tone notice_tone;
+    const char *notice;
+} reconnect_settings_state;
 
 typedef struct dns_settings_state {
     int ok;
@@ -221,6 +238,7 @@ typedef struct dashboard_state {
     char unsafe_periods[MW_JSON_STR_MAX];
     settings_state settings;
     kill_switch_settings_state kill_switch;
+    reconnect_settings_state reconnect;
     dns_settings_state dns;
     geo_settings_state geo;
     appearance_settings_state appearance;

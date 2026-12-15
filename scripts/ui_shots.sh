@@ -94,6 +94,7 @@ states=(
     settings-network-unsaved
     settings-appearance
     settings-timezone
+    settings-reconnect
     settings-unreachable
     profiles
     profiles-empty

@@ -348,5 +348,22 @@ const ui_strings text = {
     "SKIP",
     "Fix: %s",
     "%u check%s failed. Read the fix step under each FAIL above.",
-    "No check failed. Warnings and skips are explained above."
+    "No check failed. Warnings and skips are explained above.",
+    "Reconnect",
+    "If the tunnel drops or your IP changes, the kill switch blocks everything. This command brings your VPN back. The app never starts or configures the VPN itself: it only runs the command you enter.",
+    "Run this command automatically when the kill switch blocks",
+    "Runs at most once a minute. The pinned endpoints on the Kill switch tab decide what the command may reach while everything else is blocked.",
+    "Command and arguments (one per line)",
+    "The first line is the program, the rest are its arguments. There is no shell, so pipes, $variables and quotes are not interpreted; spaces inside a line stay part of that argument.",
+    "Run now",
+    "Save",
+    "Reconnect settings saved.",
+    "Check the command: 1 to 8 lines, each under 128 characters, no quotes or backslashes, and enter a command before turning it on.",
+    "Could not load the reconnect settings: the daemon did not answer.",
+    "The command has not run yet.",
+    "Last attempt succeeded, %llu s ago.",
+    "Last attempt failed, %llu s ago.",
+    "The command exited normally.",
+    "The command ran but failed (non-zero exit or it could not start).",
+    "Could not run the command: the daemon refused or did not answer."
 };

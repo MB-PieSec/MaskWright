@@ -196,6 +196,37 @@ int main(void)
     d.tz.changed = 0;
     frames(ui, &d, 2);
 
+    /* Reconnect tab (M11.3): a clean form saves nothing; an edit reaches the
+     * missing daemon and stays inline. The switch flips the stored choice. */
+    d.settings.section = 5;
+    d.reconnect.ok = 1;
+    d.reconnect.loaded = 1;
+    (void)snprintf(d.reconnect.command, sizeof d.reconnect.command, "%s",
+                   "/bin/true\nwg0");
+    frames(ui, &d, 3);
+    click(ui, &d, text.rc_save);
+    CHECK(d.reconnect.notice == NULL);
+    click_id(ui, &d, cui_make_id(ui, text.rc_enable) ^ 0x5D17C002u);
+    CHECK(d.reconnect.dirty == 1 && d.reconnect.enabled == 1);
+    click(ui, &d, text.rc_save);
+    CHECK(d.reconnect.notice == text.rc_unavailable);
+    CHECK(d.reconnect.dirty == 1);
+    d.reconnect.notice = NULL;
+
+    /* Run now runs the saved command, so it is disabled while the form has
+     * unsaved edits and when no command is set at all. */
+    click(ui, &d, text.rc_run);
+    CHECK(d.reconnect.notice == NULL);
+    d.reconnect.dirty = 0;
+    frames(ui, &d, 2);
+    click(ui, &d, text.rc_run);
+    CHECK(d.reconnect.notice == text.rc_run_unavailable);
+    d.reconnect.notice = NULL;
+    d.reconnect.command[0] = '\0';
+    frames(ui, &d, 2);
+    click(ui, &d, text.rc_run);
+    CHECK(d.reconnect.notice == NULL);
+
     cui_destroy(ui);
     cui_sw_destroy(sw);
     if (failed) {

@@ -73,7 +73,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M10.7 | UI: browser protection panel (extension status, mode choice, hardened launch)                                                                   | confirmed             |
 | M11.1 | Leak self-test + kill switch drill (daemon + `maskwrightctl selftest`)                                                                          | confirmed             |
 | M11.2 | UI: Leak test screen (run button, PASS/FAIL per check, explanation and fix steps, safe drill button)                                            | confirmed             |
-| M11.3 | Reconnect command + endpoint pinning (daemon) and its settings UI                                                                               | pending   |
+| M11.3 | Reconnect command + endpoint pinning (daemon) and its settings UI                                                                               | confirmed             |
 | M11.4 | IP reputation check (optional, off by default) and its settings toggle with the "what will be sent" notice                                      | pending   |
 | M11.5 | Panic shortcut / global hotkey helper (separate approval)                                                                                       | pending   |
 | M12.1 | Windows build of UI/CUI                                                                                                                         | pending   |

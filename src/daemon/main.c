@@ -26,6 +26,7 @@
 #include <mw/nft_rules.h>
 #include <mw/profile.h>
 #include <mw/psl.h>
+#include <mw/reconnect.h>
 #include <mw/rules.h>
 #include <mw/resolvconf.h>
 #include <mw/resolved.h>
@@ -117,6 +118,9 @@ struct daemon {
     mw_ksctl ksctl;
     mw_nft_config nft_cfg;
     unsigned auto_resume;
+    /* VPN reconnect command (M11.3): owner-supplied argv, run when the kill
+     * switch blocks and auto-reconnect is on. Never a shell string. */
+    mw_reconnect reconnect;
     const char *dns_listen;
     const char *dns_upstream;
     const char *dns_doh;
@@ -624,14 +628,7 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     for (i = 0; d->ks_enabled && i < (int)d->nft_cfg.pin_count; i++) {
         const mw_nft_pin *pin = &d->nft_cfg.pins[i];
 
-        if (strchr(pin->addr, ':')) {
-            n = snprintf(pin_text, sizeof pin_text, "[%s]:%u",
-                         pin->addr, pin->port);
-        } else {
-            n = snprintf(pin_text, sizeof pin_text, "%s:%u",
-                         pin->addr, pin->port);
-        }
-        if (n < 0 || (size_t)n >= sizeof pin_text)
+        if (mw_nft_pin_format(pin, pin_text, sizeof pin_text) != MW_OK)
             return;
         n = snprintf(buf + used, sizeof buf - used,
                      ",\"pin%u\":\"%s\"", (unsigned)i, pin_text);
@@ -656,6 +653,67 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     buf[used++] = '}';
     buf[used] = '\0';
     (void)mw_ipc_conn_send(conn, buf, used);
+}
+
+static void reply_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
+                                     uint64_t id)
+{
+    char buf[2048];
+    char arg[MW_RECONNECT_ARG_MAX * 2 + 2];
+    unsigned long long now = (unsigned long long)(mono_ms() / 1000);
+    unsigned long long age = 0;
+    size_t used;
+    size_t i;
+    int n;
+
+    if (d->reconnect.last_at != 0 && now > d->reconnect.last_at)
+        age = now - d->reconnect.last_at;
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"enabled\":%d,\"argc\":%zu,"
+                 "\"attempts\":%u,\"last_ok\":%d,\"last_age\":%llu",
+                 (unsigned long long)id, d->reconnect.enabled,
+                 d->reconnect.argc, d->reconnect.attempts,
+                 d->reconnect.last_ok, age);
+    if (n < 0 || (size_t)n >= sizeof buf)
+        return;
+    used = (size_t)n;
+    for (i = 0; i < d->reconnect.argc; i++) {
+        json_escape(arg, sizeof arg, d->reconnect.args[i],
+                    strlen(d->reconnect.args[i]));
+        n = snprintf(buf + used, sizeof buf - used, ",\"arg%zu\":\"%s\"", i,
+                     arg);
+        if (n < 0 || (size_t)n >= sizeof buf - used)
+            return;
+        used += (size_t)n;
+    }
+    if (used + 2 > sizeof buf)
+        return;
+    buf[used++] = '}';
+    buf[used] = '\0';
+    (void)mw_ipc_conn_send(conn, buf, used);
+}
+
+/* Runs the command now, because the owner asked from the settings screen.
+ * The kill switch state is not consulted: this is a test of the command. */
+static void handle_reconnect_run(struct daemon *d, mw_ipc_conn *conn,
+                                 uint64_t id)
+{
+    unsigned long long now = (unsigned long long)(mono_ms() / 1000);
+    char buf[96];
+    int ok, n;
+
+    if (d->reconnect.argc == 0) {
+        reply_error(d, conn, id, "no reconnect command is set");
+        return;
+    }
+    ok = mw_reconnect_run(&d->reconnect, now);
+    log_line(d, ok ? MW_LOG_INFO : MW_LOG_WARN,
+             "reconnect command run on request: %s", ok ? "ok" : "failed");
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"exit_ok\":%d}",
+                 (unsigned long long)id, ok);
+    if (n > 0 && (size_t)n < sizeof buf)
+        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
 }
 
 static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
@@ -893,6 +951,41 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
              "kill switch settings changed over ipc: enabled=%llu, pins=%zu,"
              " exempt=%zu", (unsigned long long)enabled, cfg.pin_count,
              cfg.exempt_count);
+    save_config(d);
+    reply_ok(conn, id);
+}
+
+/* Reconnect command settings (M11.3). The command is an argv array, never a
+ * shell string, so nothing is parsed or expanded. */
+static void handle_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
+                                      const mw_json_obj *req, uint64_t id)
+{
+    const char *args[MW_RECONNECT_MAX_ARGS];
+    uint64_t enabled, count, i;
+
+    if (!mw_json_uint(req, "enabled", &enabled) || enabled > 1 ||
+        !mw_json_uint(req, "argc", &count) || count > MW_RECONNECT_MAX_ARGS) {
+        reply_error(d, conn, id, "invalid reconnect settings");
+        return;
+    }
+    for (i = 0; i < count; i++) {
+        char key[24];
+
+        (void)snprintf(key, sizeof key, "arg%llu", (unsigned long long)i);
+        args[i] = mw_json_str(req, key);
+        if (!args[i]) {
+            reply_error(d, conn, id, "missing reconnect argument");
+            return;
+        }
+    }
+    if (mw_reconnect_set(&d->reconnect, (int)enabled, args, (size_t)count) !=
+        MW_OK) {
+        reply_error(d, conn, id, "invalid reconnect command");
+        return;
+    }
+    log_line(d, MW_LOG_INFO,
+             "reconnect command changed over ipc: enabled=%llu, %llu arg(s)",
+             (unsigned long long)enabled, (unsigned long long)count);
     save_config(d);
     reply_ok(conn, id);
 }
@@ -2528,6 +2621,18 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
         handle_kill_switch_settings(d, conn, &req, id);
         return 0;
     }
+    if (strcmp(cmd, "reconnect-settings") == 0) {
+        reply_reconnect_settings(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "set-reconnect") == 0) {
+        handle_reconnect_settings(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "reconnect-run") == 0) {
+        handle_reconnect_run(d, conn, id);
+        return 0;
+    }
     if (strcmp(cmd, "profiles") == 0) {
         reply_profiles(d, conn, id);
         return 0;
@@ -2760,11 +2865,27 @@ static void check_ip(struct daemon *d, const char *reason)
 
         krc = mw_ksctl_observe(&d->ksctl, &ip,
                                (unsigned long long)(mono_ms() / 1000), &ks);
-        if (ks.changed)
+        if (ks.changed) {
             log_line(d, ks.to == MW_KS_ARMED_OK ? MW_LOG_INFO : MW_LOG_WARN,
                      "kill switch: %s -> %s (expected %s, observed %s)",
                      mw_ks_state_name(ks.from), mw_ks_state_name(ks.to),
                      mw_ksctl_expected(&d->ksctl)->address, ip.address);
+            /* A block means the tunnel is down or moved: this is exactly the
+             * moment the owner's reconnect command is for (F18). Cooldown
+             * stops a broken command from running on every change. */
+            if ((ks.to == MW_KS_BLOCKED_IP_CHANGED ||
+                 ks.to == MW_KS_BLOCKED_NO_CONNECTION) &&
+                mw_reconnect_due(&d->reconnect,
+                                 (unsigned long long)(mono_ms() / 1000))) {
+                int ok = mw_reconnect_run(&d->reconnect,
+                                          (unsigned long long)(mono_ms() /
+                                                               1000));
+
+                log_line(d, ok ? MW_LOG_INFO : MW_LOG_WARN,
+                         "reconnect command after kill switch block: %s",
+                         ok ? "ok" : "failed");
+            }
+        }
         if (krc != MW_OK)
             log_line(d, MW_LOG_ERROR,
                      "kill switch: cannot update firewall: %s",
@@ -3051,6 +3172,37 @@ static void load_config(struct daemon *d, int flags_interval,
             }
         }
     }
+    /* VPN reconnect (M11.3): argc + reconnect_argN keeps the argv array
+     * exactly as it was entered, with no shell parsing anywhere. */
+    value = mw_config_get(cfg, "reconnect_argc");
+    if (value) {
+        char *end = NULL;
+        unsigned long count = strtoul(value, &end, 10);
+
+        if (end != value && *end == '\0' && count <= MW_RECONNECT_MAX_ARGS) {
+            const char *args[MW_RECONNECT_MAX_ARGS];
+            unsigned long i;
+            size_t argc = 0;
+
+            for (i = 0; i < count; i++) {
+                char key[40];
+
+                (void)snprintf(key, sizeof key, "reconnect_arg%lu", i);
+                args[i] = mw_config_get(cfg, key);
+                if (!args[i])
+                    break;
+                argc++;
+            }
+            value = mw_config_get(cfg, "reconnect_enabled");
+            if (argc == (size_t)count &&
+                mw_reconnect_set(&d->reconnect,
+                                 value && strcmp(value, "1") == 0, args,
+                                 argc) != MW_OK)
+                log_line(d, MW_LOG_WARN,
+                         "ignoring invalid reconnect command in %s",
+                         d->config_path);
+        }
+    }
 done:
     if (d->ks_enabled) {
         value = mw_config_get(cfg, "ks_expected");
@@ -3212,14 +3364,30 @@ static void save_config(struct daemon *d)
     (void)snprintf(nbuf, sizeof nbuf, "%zu", d->nft_cfg.pin_count);
     (void)mw_config_set(cfg, "ks_pin_count", nbuf);
     for (i = 0; i < d->nft_cfg.pin_count; i++) {
+        char pin[MW_NFT_ADDR_MAX + 8];
+
         (void)snprintf(nbuf, sizeof nbuf, "ks_pin%zu", i);
-        (void)mw_config_set(cfg, nbuf, d->nft_cfg.pins[i].addr);
+        /* Addr and port together: the parser needs the port, and saving the
+         * address alone silently dropped every pinned endpoint on restart. */
+        if (mw_nft_pin_format(&d->nft_cfg.pins[i], pin, sizeof pin) == MW_OK)
+            (void)mw_config_set(cfg, nbuf, pin);
     }
     (void)snprintf(nbuf, sizeof nbuf, "%zu", d->nft_cfg.exempt_count);
     (void)mw_config_set(cfg, "ks_exempt_count", nbuf);
     for (i = 0; i < d->nft_cfg.exempt_count; i++) {
         (void)snprintf(nbuf, sizeof nbuf, "ks_exempt%zu", i);
         (void)mw_config_set(cfg, nbuf, d->nft_cfg.exempt[i]);
+    }
+
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->reconnect.enabled);
+    (void)mw_config_set(cfg, "reconnect_enabled", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%zu", d->reconnect.argc);
+    (void)mw_config_set(cfg, "reconnect_argc", nbuf);
+    for (i = 0; i < d->reconnect.argc; i++) {
+        char key[40];
+
+        (void)snprintf(key, sizeof key, "reconnect_arg%zu", i);
+        (void)mw_config_set(cfg, key, d->reconnect.args[i]);
     }
 
     if (mw_config_save(d->config_path, cfg) != MW_OK)
