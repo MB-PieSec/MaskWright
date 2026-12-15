@@ -5649,3 +5649,71 @@ You reported the header still `en-US` after the Shields test, so the revision-5 
 **Proposed next task** M10.7 as before. (Not started; waiting for your confirmation of M10.6 revision 6.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M10.7: UI browser protection panel — 2026-12-15 19:46 +0330 — awaiting your confirmation
+
+**What I did**
+A new **Browser** page (Tools section) now shows whether your extension is actually reaching the daemon ("Last seen N s ago · N page contexts · N site visits", counted daemon-side from native-host traffic, memory-only), lets you choose the protection mode — Off / Extension / Hardened / Both, persisted in the daemon's settings file — and launches hardened Firefox/Chromium under a chosen profile through the existing launcher, with a running badge like the Apps screen. The mode is enforced, not just displayed: Off stops site recording in the daemon, suppresses extension overrides, and skips the WebRTC policy; Hardened-only suppresses extension overrides while the hardened launch carries protection. Selecting Off shows a danger warning before Apply. The daemon gained `browser-status`/`set-browser-mode` IPC (id 34), counters in the context/visit handlers, and a `mode` field in `browser-context` replies. All 45 demo states were re-rendered (sidebar gained the Browser entry).
+
+**Files changed**
+- `src/daemon/main.c` — `browser_mode` (persisted, default both), extension activity counters, `browser-status`/`set-browser-mode` IPC, `mode` in context replies, Off-mode short-circuit in `site-visit`.
+- `extension/background.js.in`, `extension/content.js` — mode gating (WebRTC policy skipped when off; overrides skipped when off/hardened-only; unknown/older daemon keeps protections on).
+- `src/ui/page_browser.c` (new), `src/ui/state.h`, `src/ui/daemon_client.c/.h`, `src/ui/strings.c`, `src/ui/ui.h` — the panel, its state, IPC client, strings.
+- `src/ui/shell.c/.h`, `src/ui/main.c`, `src/ui/demo.c`, `scripts/ui_shots.sh`, `docs/screenshots/` — page registration, per-tab refresh (status + profiles), per-frame reap, four demo states, regenerated captures.
+- `CMakeLists.txt` — the new page in the UI target.
+- `tests/test_browser_ui.c` (new), `tests/test_daemon_controls.c`, `tests/test_shell_ui.c`, `tests/test_extension_webrtc.js`, `tests/test_extension_context.js`, `tests/CMakeLists.txt`.
+- `docs/BROWSER.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md`, `docs/screenshots/README.md`.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror`.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 47 pass; `integration_killswitch` skipped by design.
+- `test_daemon_controls`: status defaults to mode both with counters fed by earlier context calls; set/get round-trip; mode 4 and missing mode refused unchanged; context reply carries the mode; mode 2 survives a daemon restart via the settings file.
+- `test_browser_ui` (real drawing code, stub launcher): loading state, segmented mode change marks dirty, Apply against a dead daemon reports inline and stays dirty, unknown profile refused, disconnected launch refused with its own message, successful launch shows the running badge with the profile snapshot and reaps after the stub dies.
+- Extension node tests: mode-off skips the WebRTC `set()` with a notice; content mode 0 and 2 suppress injection.
+- `test_shell_ui` updated (8 pages); screenshots regenerated (45 states × 4 = 180 + 2 hero) and the Browser capture inspected by eye.
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all pass.
+2. Restart your daemon on the new binary, reload the extension in Brave, open Tools → Browser in the UI: after visiting any page in Brave the Extension card should show a recent "Last seen … ago" with non-zero counters. Switch mode to Off + Apply (warning shows), reload a page in Brave — overrides stop and the counters stop growing; switch back to Both to restore.
+3. Hardened launch card: pick `berlin` + Chromium → Launch browser → a Brave window opens with the dedicated profile; badge shows while it runs.
+
+**UI delivered**
+The Browser panel itself (this task): extension status card, protection-mode segmented control with dirty-gated Apply and Off warning, hardened-launch card (profile, browser kind, optional start URL, profile list hint, running badge), loading/unreachable states.
+
+**Not tested / known gaps**
+- Live Brave run of the panel against your daemon is yours to confirm (counters ticking, launch spawning real Brave via the launcher — the launch path itself was stub-tested; `maskwright-run --browser` against real browsers remains untested by me, as noted in M10.5).
+- Mode gating in Firefox: `browser.*` promise paths are stub-tested only.
+- Extension activity counters reset on daemon restart (by design, documented); a stale "last seen" from yesterday correctly shows as a large-but-honest number rather than pretending liveness.
+- No confirmation modal for switching mode Off — inline danger warning + explicit Apply instead (reversible, logged).
+
+**Risks or decisions I made**
+- Default mode is **Both** (extension + hardened available): most protective on a fresh install, and the panel shows the current value honestly.
+- Mode enforcement lives in three places that must agree (daemon visit recording, content overrides, background WebRTC policy); unknown mode (old daemon/unreachable) defaults to protections **on**.
+- Hardened launch always available from the panel regardless of mode (mode gates the extension side; the button is an explicit user action).
+- The diff is about 850 changed lines of code/tests/docs plus regenerated screenshots.
+
+**Proposed next task**
+M11.1: Leak self-test + kill switch drill (daemon + `maskwrightctl selftest`). (Not started; waiting for your confirmation of M10.7.)
+
+## Task M10.7 — revision 2: browser-kind segmented layout fix — 2026-12-15 19:52 +0330 — awaiting your confirmation
+
+**What I did**
+You spotted the Chromium segment pill drawn above its label in the Hardened launch card. Cause: the kind segmented control sat inside a half-width grid cell, where CUI stretches its track beyond the highlight pill's height. Moved it to a full-width row under the Profile/Start-page grid (the same shape as the Mode selector, which renders correctly). Re-captured the four Browser screenshot states and visually verified the pill now aligns with both labels. (Also noted from your screenshot: the running badge and profile hint worked live.)
+
+**Files changed**
+- `src/ui/page_browser.c` — kind segmented moved out of the grid cell.
+- `docs/screenshots/browser*.png` — re-captured.
+
+**How I verified it**
+- `ctest -R browser_ui` — pass; Browser screenshot inspected by eye (pill aligned).
+
+**How YOU can verify it**
+1. `cmake --build build -j` and relaunch `./build/maskwright` (daemon untouched).
+2. Tools → Browser → Hardened launch: Firefox/Chromium pills align with their labels.
+
+**UI delivered** Unchanged (layout fix).
+**Not tested / known gaps** Minimum-size capture also regenerated; check there too if it matters to you.
+**Risks or decisions I made** None — layout only.
+**Proposed next task** M11.1 as before. (Not started; waiting for your confirmation of M10.7 revision 2.)
+
+Confirmed by owner: 2026-12-15

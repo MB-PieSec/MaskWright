@@ -75,6 +75,12 @@ async function applyContext() {
     return; // background/host problem: apply nothing
   }
   const cfg = pickConfig(ctx);
+  // Mode gating (M10.7): off = nothing; hardened-only = the hardened
+  // launch carries protection, extension overrides stay out of the way.
+  // Older daemons without a mode field keep applying (undefined).
+  if (ctx && (ctx.mode === 0 || ctx.mode === 2)) {
+    return;
+  }
   if (!cfg.tz && !cfg.locale && cfg.lat === null && cfg.seed === null) {
     console.warn("maskwright: no browser context for this host", ctx);
     return;

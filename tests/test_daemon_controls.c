@@ -739,6 +739,46 @@ int main(void)
                            33, &reply) == 1);
     }
 
+    {
+        /* Browser panel (M10.7): status counters + mode set/get. The
+         * browser-context block above already fed the counters. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":34,\"cmd\":\"browser-status\"}",
+                           34, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 3);
+        MW_CHECK(mw_json_uint(&reply, "last_seen", &value) && value > 0);
+        MW_CHECK(mw_json_uint(&reply, "contexts", &value) && value >= 1);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":34,\"cmd\":\"set-browser-mode\","
+                           "\"mode\":2}",
+                           34, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":34,\"cmd\":\"browser-status\"}",
+                           34, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 2);
+
+        /* Out-of-range and missing modes are refused, state unchanged. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":34,\"cmd\":\"set-browser-mode\","
+                           "\"mode\":4}",
+                           34, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":34,\"cmd\":\"set-browser-mode\"}",
+                           34, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":34,\"cmd\":\"browser-status\"}",
+                           34, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 2);
+
+        /* The context reply carries the mode the extension gates on. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":32,\"cmd\":\"browser-context\","
+                           "\"host\":\"example.com\"}",
+                           32, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 2);
+    }
+
         /* launch-prep (M9.2) refuses an unknown profile (and a missing one)
          * before touching the cgroup tree; the success path needs a writable
          * cgroup root and is covered by the launcher test. */
@@ -1208,6 +1248,10 @@ int main(void)
         stored = mw_json_str(&reply, "apps");
         MW_CHECK(stored && strstr(stored, "browser|/usr/bin/firefox|") != NULL);
         MW_CHECK(stored && strstr(stored, "terminal|/bin/sh||work|1\n") != NULL);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":34,\"cmd\":\"browser-status\"}",
+                           34, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 2);
 
         /* The remembered site comes back over the paged list (M7.4), an
          * offset past the end is an empty page, and Forget removes it. */

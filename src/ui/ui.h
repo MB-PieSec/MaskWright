@@ -311,6 +311,33 @@ typedef struct ui_strings {
     const char *apps_launch_failed;
     const char *apps_launch_invalid;
     const char *apps_launch_unreachable;
+    const char *browser;
+    const char *browser_description;
+    const char *browser_unavailable;
+    const char *browser_ext_title;
+    const char *browser_ext_none;
+    const char *browser_ext_format;
+    const char *browser_mode_title;
+    const char *browser_mode_off;
+    const char *browser_mode_ext;
+    const char *browser_mode_hardened;
+    const char *browser_mode_both;
+    const char *browser_mode_hint;
+    const char *browser_mode_off_warn;
+    const char *browser_save;
+    const char *browser_saved;
+    const char *browser_launch_title;
+    const char *browser_profile;
+    const char *browser_kind;
+    const char *browser_firefox;
+    const char *browser_chromium;
+    const char *browser_url;
+    const char *browser_profiles_hint;
+    const char *browser_no_profiles;
+    const char *browser_launch;
+    const char *browser_running_format;
+    const char *browser_launched_format;
+    const char *browser_launch_invalid;
 } ui_strings;
 
 extern const ui_strings text;
@@ -332,6 +359,10 @@ void draw_history(cui_ctx *ui, const char *socket_path,
                   dashboard_state *dashboard);
 void draw_apps(cui_ctx *ui, const char *socket_path,
                dashboard_state *dashboard);
+void draw_browser(cui_ctx *ui, const char *socket_path,
+                  dashboard_state *dashboard);
+/* Reaps a finished hardened-browser launcher child; safe every frame. */
+void browser_reap(browser_state *browser);
 /* Reaps launcher children that finished; safe to call on every frame. */
 void apps_reap(apps_state *apps);
 /* The site-mismatch dialog (M7.3), drawn on every frame regardless of tab: it

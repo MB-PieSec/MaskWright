@@ -710,6 +710,44 @@ int write_profiles(const char *socket_path, const mw_profile_set *set)
     return send_control(socket_path, request, 5);
 }
 
+int read_browser_status(const char *socket_path, browser_state *browser)
+{
+    static const char request[] = "{\"id\":34,\"cmd\":\"browser-status\"}";
+    mw_json_obj parsed;
+    uint64_t mode, last_seen, contexts, visits;
+
+    if (!browser)
+        return 0;
+    if (call_daemon(socket_path, request, 34, &parsed) != 1)
+        return 0;
+    if (!mw_json_uint(&parsed, "mode", &mode) || mode > 3 ||
+        !mw_json_uint(&parsed, "last_seen", &last_seen) ||
+        !mw_json_uint(&parsed, "contexts", &contexts) ||
+        !mw_json_uint(&parsed, "visits", &visits))
+        return 0;
+    browser->mode = (int)mode;
+    browser->form_mode = (int)mode;
+    browser->dirty = 0;
+    browser->last_seen = last_seen;
+    browser->contexts = contexts;
+    browser->visits = visits;
+    return 1;
+}
+
+int write_browser_mode(const char *socket_path, int mode)
+{
+    char request[96];
+    int n;
+
+    if (mode < 0 || mode > 3)
+        return -1;
+    n = snprintf(request, sizeof request,
+                 "{\"id\":34,\"cmd\":\"set-browser-mode\",\"mode\":%d}", mode);
+    if (n < 0 || (size_t)n >= sizeof request)
+        return 0;
+    return send_control(socket_path, request, 34);
+}
+
 int read_apps(const char *socket_path, apps_state *apps)
 {
     static const char request[] = "{\"id\":26,\"cmd\":\"apps\"}";

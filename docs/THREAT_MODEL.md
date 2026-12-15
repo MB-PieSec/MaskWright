@@ -165,6 +165,16 @@ public IP. It does not change the IP; it aligns everything around it.
   the hard halt when the resolver is in the path), subframe navigations
   are not reported, and a checked mismatch needs a known current IP.
 
+- Browser panel/mode (M10.7): the daemon persists a browser protection
+  mode (`browser_mode` in the settings file) and memory-only extension
+  activity counters (last-seen, contexts, visits — the native host is
+  the extension's only path, so its traffic is extension activity by
+  construction). Mode off stops site recording, overrides, and the
+  WebRTC policy; hardened-only suppresses extension overrides. The
+  panel launches hardened browsers through the same user-side launcher
+  as the Apps screen (never from the daemon). Counters reset on daemon
+  restart; they are liveness evidence, not a log.
+
 - Fingerprint consistency (M10.6): the daemon derives a deterministic
   per-profile seed (profile name hash); the extension derives stable
   canvas/audio perturbation, screen properties, same-family UA version

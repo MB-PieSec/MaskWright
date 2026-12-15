@@ -42,6 +42,8 @@ int read_profiles(const char *socket_path, profiles_state *profiles);
 int write_profiles(const char *socket_path, const mw_profile_set *set);
 int read_apps(const char *socket_path, apps_state *apps);
 int write_apps(const char *socket_path, const mw_app_set *set);
+int read_browser_status(const char *socket_path, browser_state *browser);
+int write_browser_mode(const char *socket_path, int mode);
 int read_rules(const char *socket_path, rules_state *rules);
 int write_rules(const char *socket_path, const mw_rule_set *set);
 /* Site history (M7.1). read_history returns 1 on success. The three actions

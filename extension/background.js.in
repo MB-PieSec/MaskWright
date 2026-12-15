@@ -26,10 +26,30 @@
 "use strict";
 
 const WEBRTC_POLICY = "disable_non_proxied_udp";
+/* Daemon browser mode (M10.7): null = unknown (daemon unreachable at
+ * startup; protections default ON), 0 = off (skip WebRTC policy too). */
+let browserMode = null;
+
+async function refreshBrowserMode() {
+  try {
+    const reply = await fetchNative({ id: 4, cmd: "browser-status" });
+    if (reply && reply.ok === 1 && typeof reply.mode === "number") {
+      browserMode = reply.mode;
+    }
+  } catch (err) { /* keep unknown: protections stay on */ }
+}
+
+function applyWithMode() {
+  refreshBrowserMode().then(applyWebrtcPolicy);
+}
 const api = globalThis.browser || globalThis.chrome;
 const NATIVE_HOST_NAME = "@MW_PRODUCT_SLUG@_native_host";
 
 async function applyWebrtcPolicy() {
+  if (browserMode === 0) {
+    console.log("maskwright: browser mode off; WebRTC policy not applied");
+    return false;
+  }
   const setting = api && api.privacy && api.privacy.network &&
     api.privacy.network.webRTCIPHandlingPolicy;
   if (!setting) {
@@ -241,11 +261,11 @@ if (api && api.runtime && api.runtime.onMessage) {
 
 if (api && api.runtime) {
   if (api.runtime.onInstalled) {
-    api.runtime.onInstalled.addListener(() => { applyWebrtcPolicy(); });
+    api.runtime.onInstalled.addListener(applyWithMode);
   }
   if (api.runtime.onStartup) {
-    api.runtime.onStartup.addListener(() => { applyWebrtcPolicy(); });
+    api.runtime.onStartup.addListener(applyWithMode);
   }
 }
 
-applyWebrtcPolicy();
+applyWithMode();

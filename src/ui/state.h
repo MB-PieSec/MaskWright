@@ -149,6 +149,29 @@ typedef struct apps_state {
     const char *notice;
 } apps_state;
 
+typedef struct browser_state {
+    int ok;
+    int loaded;  /* the form was filled from this daemon instance */
+    int checked; /* a read was attempted since the page was opened */
+    int mode;        /* daemon mode: 0 off, 1 extension, 2 hardened, 3 both */
+    int form_mode;   /* segmented-control value, saved via Apply */
+    int dirty;       /* form_mode edited since the last load or save */
+    unsigned long long last_seen; /* epoch seconds, 0 = never seen */
+    unsigned long long contexts;
+    unsigned long long visits;
+    /* A copy of the profiles, so the launch card can name them. */
+    profiles_state profiles;
+    /* Hardened launch form + the one tracked launch (like Apps). */
+    char launch_profile[MW_PROFILE_NAME_MAX];
+    int launch_kind; /* 0 firefox, 1 chromium */
+    char launch_url[256];
+    pid_t pid;
+    int running;
+    char running_label[96];
+    cui_tone notice_tone;
+    const char *notice;
+} browser_state;
+
 typedef struct site_mismatch {
     unsigned long long seq; /* 0 = the daemon reported none yet */
     char site[MW_HISTORY_HOST_MAX];
@@ -193,6 +216,7 @@ typedef struct dashboard_state {
     profiles_state profiles;
     rules_state rules;
     apps_state apps;
+    browser_state browser;
     history_state history;
     int connected;
     int events_ok;

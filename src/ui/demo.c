@@ -195,6 +195,37 @@ static void fill_apps(dashboard_state *d, int count)
     a->netns = 1;
 }
 
+static void fill_browser(dashboard_state *d, int active)
+{
+    d->browser.ok = 1;
+    d->browser.loaded = 1;
+    d->browser.checked = 1;
+    d->browser.mode = 3;
+    d->browser.form_mode = 3;
+    if (active) {
+        d->browser.last_seen =
+            (unsigned long long)time(NULL) - 12;
+        d->browser.contexts = 42;
+        d->browser.visits = 17;
+    }
+    d->browser.profiles.ok = 1;
+    d->browser.profiles.set.count = 2;
+    (void)snprintf(d->browser.profiles.set.items[0].name,
+                   sizeof d->browser.profiles.set.items[0].name, "%s",
+                   "berlin");
+    (void)snprintf(d->browser.profiles.set.items[1].name,
+                   sizeof d->browser.profiles.set.items[1].name, "%s",
+                   "work");
+    (void)snprintf(d->browser.launch_profile,
+                   sizeof d->browser.launch_profile, "%s", "berlin");
+    d->browser.launch_kind = 1;
+    /* Shown as running; no real child is spawned in demo. */
+    d->browser.running = 1;
+    (void)snprintf(d->browser.running_label,
+                   sizeof d->browser.running_label, "%s",
+                   "Running chromium as berlin");
+}
+
 /* Fills d from scratch for the named state; 1 when the name was known. */
 int demo_apply(dashboard_state *d, const char *name)
 {
@@ -210,6 +241,7 @@ int demo_apply(dashboard_state *d, const char *name)
     d->rules.checked = 1;
     fill_rules(d, 2);
     fill_apps(d, 2);
+    fill_browser(d, 1);
     /* Site history starts locked (M7.1), so that is the demo default too. */
     d->history.ok = 1;
     d->history.checked = 1;
@@ -395,6 +427,28 @@ int demo_apply(dashboard_state *d, const char *name)
     if (strcmp(name, "apps-unsaved") == 0) {
         d->tab = 6;
         d->apps.dirty = 1;
+        return 1;
+    }
+    if (strcmp(name, "browser") == 0) {
+        d->tab = 7;
+        return 1;
+    }
+    if (strcmp(name, "browser-loading") == 0) {
+        d->tab = 7;
+        d->browser.checked = 0;
+        return 1;
+    }
+    if (strcmp(name, "browser-empty") == 0) {
+        d->tab = 7;
+        fill_browser(d, 0);
+        d->browser.running = 0;
+        d->browser.running_label[0] = '\0';
+        return 1;
+    }
+    if (strcmp(name, "browser-unsaved") == 0) {
+        d->tab = 7;
+        d->browser.dirty = 1;
+        d->browser.form_mode = 0;
         return 1;
     }
     if (strcmp(name, "history") == 0) {

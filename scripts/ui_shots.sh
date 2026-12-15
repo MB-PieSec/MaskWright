@@ -107,6 +107,10 @@ states=(
     apps-empty
     apps-loading
     apps-unsaved
+    browser
+    browser-empty
+    browser-loading
+    browser-unsaved
     history
     history-empty
     history-loading

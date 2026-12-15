@@ -108,4 +108,8 @@ aligned; the HTTP header on Brave public sites may carry the real
   profile — that is the point (identity separation), and also means
   "wipe this identity" = delete that directory.
 - The in-app browser-protection panel (status, mode choice, one-click
-  hardened launch) is M10.7.
+  hardened launch) shipped in M10.7 (Tools → Browser): it shows
+  extension activity counters from the daemon, a persisted protection
+  mode (off / extension / hardened / both — `off` also stops site
+  reporting and the WebRTC policy; `hardened` suppresses extension
+  overrides), and hardened launch controls.

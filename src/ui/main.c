@@ -117,6 +117,7 @@ int main(void)
             dashboard.profiles.checked = 0;
             dashboard.rules.checked = 0;
             dashboard.apps.checked = 0;
+            dashboard.browser.checked = 0;
             dashboard.history.checked = 0;
         }
 
@@ -200,6 +201,28 @@ int main(void)
                     dashboard.apps.loaded = 0;
                     dashboard.apps.checked = 0;
                 }
+                if (dashboard.tab == MW_PAGE_BROWSER) {
+                    if (!dashboard.browser.loaded) {
+                        dashboard.browser.ok = read_browser_status(
+                            socket_path, &dashboard.browser);
+                        dashboard.browser.loaded = dashboard.browser.ok;
+                        dashboard.browser.checked = 1;
+                        /* Profile names for the hardened-launch card. */
+                        dashboard.browser.profiles.ok = read_profiles(
+                            socket_path, &dashboard.browser.profiles);
+                        if (dashboard.browser.profiles.ok &&
+                            dashboard.browser.profiles.set.count > 0 &&
+                            !dashboard.browser.launch_profile[0])
+                            (void)snprintf(
+                                dashboard.browser.launch_profile,
+                                sizeof dashboard.browser.launch_profile,
+                                "%s",
+                                dashboard.browser.profiles.set.items[0].name);
+                    }
+                } else {
+                    dashboard.browser.loaded = 0;
+                    dashboard.browser.checked = 0;
+                }
                 if (dashboard.tab == 4) {
                     if (!dashboard.rules.loaded) {
                         dashboard.rules.ok =
@@ -257,6 +280,7 @@ int main(void)
                          &applied_accent, &applied_motion);
         /* Reap finished launcher children on every tab, not only on Apps. */
         apps_reap(&dashboard.apps);
+        browser_reap(&dashboard.browser);
         draw_content(ui, pages, page_count, socket_path, &dashboard);
         cui_request_wakeup(ui, 1.0f);
     }

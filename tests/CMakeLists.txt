@@ -198,6 +198,13 @@ target_compile_definitions(test_apps_ui PRIVATE
 add_dependencies(test_apps_ui test_fake_run)
 add_test(NAME apps_ui COMMAND test_apps_ui)
 
+add_executable(test_browser_ui test_browser_ui.c)
+target_link_libraries(test_browser_ui PRIVATE mw_common mw_hardening cui::cui)
+target_compile_definitions(test_browser_ui PRIVATE
+    MW_RUN_BINARY="$<TARGET_FILE:test_fake_run>")
+add_dependencies(test_browser_ui test_fake_run)
+add_test(NAME browser_ui COMMAND test_browser_ui)
+
 add_executable(test_rules_ui test_rules_ui.c)
 target_link_libraries(test_rules_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME rules_ui COMMAND test_rules_ui)

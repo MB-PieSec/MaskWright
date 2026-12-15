@@ -25,7 +25,8 @@ enum {
     MW_PAGE_RULES = 4,
     MW_PAGE_HISTORY = 5,
     MW_PAGE_APPS = 6,
-    MW_PAGE_COUNT = 7
+    MW_PAGE_BROWSER = 7,
+    MW_PAGE_COUNT = 8
 };
 
 /* Fills out with the pages in navigation order; returns how many. */

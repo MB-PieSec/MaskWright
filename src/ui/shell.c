@@ -21,6 +21,8 @@ int shell_pages(page *out, int max)
           MW_PAGE_HISTORY, draw_history },
         { text.apps, CUI_ICON_GRID_3X3, text.section_tools,
           MW_PAGE_APPS, draw_apps },
+        { text.browser, CUI_ICON_GLOBE, text.section_tools,
+          MW_PAGE_BROWSER, draw_browser },
         { text.event_log, CUI_ICON_LIST, text.section_tools,
           MW_PAGE_EVENT_LOG, draw_event_log },
         { text.settings, CUI_ICON_SETTINGS, text.section_system,

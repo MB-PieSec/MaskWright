@@ -178,6 +178,13 @@ struct daemon {
      * warning is logged once, not on every poll. */
     int tz_follow_profile;
     char tz_failed[MW_TZ_ID_MAX];
+    /* Browser protection mode (M10.7): 0 off, 1 extension, 2 hardened,
+     * 3 both (default). Persisted in the settings file. Extension
+     * activity counters are memory-only. */
+    int browser_mode;
+    unsigned long long ext_last_seen; /* wall-clock seconds, 0 = never */
+    unsigned long long ext_contexts;
+    unsigned long long ext_visits;
     /* Cgroup subtree root (M9.2): profile groups live under
      * <root>/<product>-run/<profile>. Defaults to the cgroupfs mount. */
     char cgroup_root[PATH_MAX];
@@ -1472,6 +1479,8 @@ static void handle_browser_context(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "bad host");
         return;
     }
+    d->ext_contexts++;
+    d->ext_last_seen = wall_secs();
     ip = (d->state.flags & MW_IPSTATE_VALID) != 0 ? d->state.ip.address : "";
     country = d->geo_valid ? d->geo.country : "";
 
@@ -1550,9 +1559,9 @@ static void handle_browser_context(struct daemon *d, mw_ipc_conn *conn,
     n = snprintf(buf, sizeof buf,
                  "{\"id\":%llu,\"ok\":1,\"profile\":\"%s\",\"tz\":\"%s\","
                  "\"locale\":\"%s\",\"lat\":\"%s\",\"lon\":\"%s\","
-                 "\"country\":\"%s\",\"seed\":%llu}",
+                 "\"country\":\"%s\",\"seed\":%llu,\"mode\":%d}",
                  (unsigned long long)id, e_profile, e_tz, e_locale, lat, lon,
-                 e_country, (unsigned long long)fp_seed);
+                 e_country, (unsigned long long)fp_seed, d->browser_mode);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "browser context too large");
         return;
@@ -1624,7 +1633,9 @@ static void handle_site_visit(struct daemon *d, mw_ipc_conn *conn,
                  ? d->state.ip.address
                  : "";
     site[0] = '\0';
-    if (!d->history.locked && now_ip[0] &&
+    d->ext_visits++;
+    d->ext_last_seen = wall_secs();
+    if (d->browser_mode != 0 && !d->history.locked && now_ip[0] &&
         mw_psl_registrable(host, site, sizeof site) == MW_PSL_OK &&
         strlen(site) < MW_HISTORY_HOST_MAX &&
         !site_visit_exempt(d, host, site)) {
@@ -1667,6 +1678,42 @@ static void handle_site_visit(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+/* Browser status (M10.7): the persisted mode plus memory-only extension
+ * activity counters. The native host is the extension's only path here,
+ * so any context/visit traffic is extension activity by construction. */
+static void reply_browser_status(struct daemon *d, mw_ipc_conn *conn,
+                                 uint64_t id)
+{
+    char buf[256];
+    int n = snprintf(buf, sizeof buf,
+                     "{\"id\":%llu,\"ok\":1,\"mode\":%d,"
+                     "\"last_seen\":%llu,\"contexts\":%llu,\"visits\":%llu}",
+                     (unsigned long long)id, d->browser_mode,
+                     d->ext_last_seen, d->ext_contexts, d->ext_visits);
+
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "browser status too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+static void handle_set_browser_mode(struct daemon *d, mw_ipc_conn *conn,
+                                    const mw_json_obj *req, uint64_t id)
+{
+    uint64_t mode;
+
+    if (!mw_json_uint(req, "mode", &mode) || mode > 3) {
+        reply_error(d, conn, id, "invalid browser mode");
+        return;
+    }
+    d->browser_mode = (int)mode;
+    save_config(d);
+    log_line(d, MW_LOG_INFO, "browser mode changed over ipc: %llu",
+             (unsigned long long)mode);
+    reply_ok(conn, id);
 }
 
 static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
@@ -2327,6 +2374,14 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
         handle_site_visit(d, conn, &req, id);
         return 0;
     }
+    if (strcmp(cmd, "browser-status") == 0) {
+        reply_browser_status(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "set-browser-mode") == 0) {
+        handle_set_browser_mode(d, conn, &req, id);
+        return 0;
+    }
     if (strcmp(cmd, "history-status") == 0) {
         reply_history(d, conn, id);
         return 0;
@@ -2897,6 +2952,12 @@ done:
                 d->tz_follow_profile = follow;
         }
     }
+    {
+        int mode = 3;
+
+        if (config_int(cfg, "browser_mode", 0, 3, &mode))
+            d->browser_mode = mode;
+    }
     mw_config_free(cfg);
 }
 
@@ -2947,6 +3008,8 @@ static void save_config(struct daemon *d)
     (void)mw_config_set(cfg, "tz_revert_on_exit", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->tz_follow_profile);
     (void)mw_config_set(cfg, "tz_follow_profile", nbuf);
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->browser_mode);
+    (void)mw_config_set(cfg, "browser_mode", nbuf);
     (void)mw_config_set(cfg, "tz_original", d->tz_saved_original);
     (void)mw_config_set(cfg, "tz_applied", d->tz_saved_applied);
 
@@ -3543,6 +3606,7 @@ int main(int argc, char **argv)
     }
     (void)snprintf(d.config_path, sizeof d.config_path, "%s", config_path);
     d.tz_revert_on_exit = 1; /* default; the config file may turn it off */
+    d.browser_mode = 3; /* default: extension + hardened both enabled */
     load_config(&d, flags_interval, &expected, &expected_set);
     if (d.ks_enabled && !expected_set) {
         fprintf(stderr, "%s-daemon: --kill-switch needs --expect-ip\n",

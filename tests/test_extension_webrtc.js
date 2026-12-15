@@ -36,12 +36,23 @@ function makeSetting(initialValue, levelOfControl, calls) {
   };
 }
 
-function loadExtension(namespace, setting, warnings) {
+function loadExtension(namespace, setting, warnings, modeReply) {
   const listeners = {};
+  const fakePort = {
+    postMessage: () => {
+      setTimeout(() => {
+        if (fakePort._onMsg) fakePort._onMsg(
+          modeReply || { id: 4, ok: 1, mode: 3 });
+      }, 0);
+    },
+    disconnect: () => {},
+    onMessage: { addListener: (fn) => { fakePort._onMsg = fn; } },
+    onDisconnect: { addListener: () => {} },
+  };
   const sandbox = {
     console: {
       warn: (...args) => warnings.push(args.join(" ")),
-      log: () => {},
+      log: (...args) => warnings.push(args.join(" ")),
       error: (...args) => warnings.push(args.join(" ")),
     },
   };
@@ -50,6 +61,7 @@ function loadExtension(namespace, setting, warnings) {
     runtime: {
       onInstalled: { addListener: (fn) => { listeners.installed = fn; } },
       onStartup: { addListener: (fn) => { listeners.startup = fn; } },
+      connectNative: () => fakePort,
     },
   };
   sandbox.globalThis = sandbox;
@@ -107,6 +119,19 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
       `uncontrollable: set() attempted, got ${JSON.stringify(calls)}`);
     check(warnings.some((w) => w.includes("not controllable")),
       `uncontrollable: expected warning, got ${JSON.stringify(warnings)}`);
+  }
+
+  // Browser mode off (M10.7): the policy must NOT be applied.
+  {
+    const calls = [];
+    const warnings = [];
+    const setting = makeSetting("default", "controllable_by_this_extension", calls);
+    loadExtension("chrome", setting, warnings, { id: 4, ok: 1, mode: 0 });
+    await tick();
+    check(!calls.some(([op]) => op === "set"),
+      `mode off: set() attempted, got ${JSON.stringify(calls)}`);
+    check(warnings.some((w) => w.includes("browser mode off")),
+      `mode off: no skip notice: ${JSON.stringify(warnings)}`);
   }
 
   if (failures > 0) {

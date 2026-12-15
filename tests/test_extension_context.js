@@ -60,8 +60,8 @@ async function testBackgroundRelay() {
   const ret = messageListener(
     { mz: "context", host: "bank.example" }, {},
     (reply) => responses.push(reply));
-  check(posted.length === 1 && posted[0].cmd === "browser-context" &&
-        posted[0].host === "bank.example" && posted[0].id === 1,
+  const ctxMsg = posted.find((m) => m.cmd === "browser-context");
+  check(ctxMsg && ctxMsg.host === "bank.example" && ctxMsg.id === 1,
         `background: forwarded message wrong: ${JSON.stringify(posted)}`);
   check(fakePort._name.endsWith("_native_host"),
         `background: native host name: ${fakePort._name}`);
@@ -75,9 +75,10 @@ async function testBackgroundRelay() {
   check(disconnects === 1, "background: port not disconnected after reply");
 
   // Unrelated messages are ignored (no host connection).
-  const before = posted.length;
+  const before = posted.filter((m) => m.cmd === "browser-context").length;
   messageListener({ hello: 1 }, {}, () => {});
-  check(posted.length === before, "background: unrelated message forwarded");
+  check(posted.filter((m) => m.cmd === "browser-context").length === before,
+        "background: unrelated message forwarded");
 
   // Chromium needs the nativeMessaging permission for connectNative;
   // without it Brave/Chrome refuse the port and lookups must degrade to
@@ -220,6 +221,48 @@ async function testContentMainBridge() {
         events[0].detail.tz === "Europe/Berlin",
         `content MAIN: wrong bridge event ${JSON.stringify(events)}`);
   check(injected.length === 0, "content MAIN: script element injected anyway");
+}
+
+/* Mode gating (M10.7): context mode 0 (off) and 2 (hardened-only)
+ * suppress overrides entirely; mode 3 applies as before. */
+async function testContentModeGate() {
+  for (const mode of [0, 2]) {
+    const events = [];
+    const sandbox = {
+      console: { warn: () => {}, log: () => {}, error: () => {} },
+      setTimeout,
+      location: { hostname: "bank.example",
+                  href: "https://bank.example/" },
+      document: {
+        createElement: () => ({ textContent: "", remove: () => {} }),
+        documentElement: { appendChild: () => {}, getAttribute: () => "1" },
+        head: { appendChild: () => {} },
+      },
+      fetch: async () => { throw new Error("must not fetch when gated"); },
+      CustomEvent: class {
+        constructor(type, init) { this.type = type; this.detail = init.detail; }
+      },
+      chrome: {
+        runtime: {
+          getURL: (fp) => "chrome-extension://x/" + fp,
+          sendMessage: (msg, cb) => cb(
+            msg.mz === "visit"
+              ? { id: 2, ok: 1, blocked: 0, checked: 1 }
+              : { id: 1, ok: 1, tz: "Europe/Berlin", locale: "",
+                  lat: "", lon: "", seed: 7, mode }),
+        },
+      },
+    };
+    sandbox.window = sandbox;
+    sandbox.__mzMainReady = true;
+    sandbox.dispatchEvent = (e) => { events.push(e); return true; };
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(extFile("content.js"), sandbox);
+    await tick();
+    check(events.length === 0,
+          `content mode ${mode}: overrides dispatched despite gate`);
+  }
 }
 
 /* ---- page-world overrides ---------------------------------------------- */
@@ -433,6 +476,7 @@ function testOverrides() {
   await testBackgroundRelay();
   await testContentScript();
   await testContentMainBridge();
+  await testContentModeGate();
   testOverrides();
   if (failures > 0) {
     console.error(`extension context: ${failures} check(s) failed`);
