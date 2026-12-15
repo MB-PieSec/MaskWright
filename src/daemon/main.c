@@ -156,9 +156,15 @@ struct daemon {
      * changes and when the history is locked or reopened. */
     char allow_sites[MW_DNS_ALLOW_MAX][MW_HISTORY_HOST_MAX];
     size_t allow_count;
-    /* Timezone (M8.1): the zone in effect at startup, kept so the toggle
-     * (M8.2) can put it back. Memory only for now. */
+    /* Timezone (M8.1/M8.2): the zone in effect at startup, changed only
+     * through the tz-set IPC; the original is kept so it can be put back. */
     mw_tz_state tz;
+    /* Persisted timezone leftovers (M8.2): what a previous run applied and
+     * the original it came from, so a restart (or a failed shutdown revert)
+     * retries the restore. tz_revert_on_exit defaults to on. */
+    char tz_saved_original[MW_TZ_ID_MAX];
+    char tz_saved_applied[MW_TZ_ID_MAX];
+    int tz_revert_on_exit;
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -307,6 +313,7 @@ static void log_line(struct daemon *d, mw_log_level level, const char *fmt, ...)
 }
 
 static void save_config(struct daemon *d);
+static mw_err tz_restore_logged(struct daemon *d, const char *why);
 
 /* Endpoints come from argv or IPC, so they are validated before use: https
  * only, bounded length, and no bytes that would break the JSON reply. */
@@ -890,6 +897,9 @@ static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
         rc = mw_ksctl_panic(&d->ksctl, now, &result);
         if (rc == MW_OK)
             log_line(d, MW_LOG_WARN, "panic: kill switch forced to blocked");
+        /* Panic also reverts the timezone (F21), whatever the kill switch
+         * just did; a failure is logged and retried at next start. */
+        (void)tz_restore_logged(d, "panic");
     }
 
     if (rc != MW_OK) {
@@ -1226,32 +1236,122 @@ static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     (void)mw_ipc_conn_send(conn, buf, (size_t)n);
 }
 
-/* Timezone status (M8.1): the zone captured at startup and the zone in effect
- * now, read fresh. `readable` is 0 when no original could be captured, which
- * is when the toggle (M8.2) must refuse to change anything. */
+/* Timezone status (M8.1/M8.2): the zone captured at startup, the zone we
+ * applied (if any), and the zone in effect now, read fresh. `readable` is 0
+ * when no original could be captured, which is when the toggle must refuse
+ * to change anything. */
 static void reply_tz_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char current[MW_TZ_ID_MAX] = "";
     char orig_esc[2 * MW_TZ_ID_MAX];
+    char applied_esc[2 * MW_TZ_ID_MAX];
     char cur_esc[2 * MW_TZ_ID_MAX];
-    char buf[512];
+    char buf[640];
     int n;
 
     if (d->tz.backend && d->tz.backend->get)
         (void)d->tz.backend->get(current, sizeof current);
     json_escape(orig_esc, sizeof orig_esc, d->tz.original,
                 strlen(d->tz.original));
+    json_escape(applied_esc, sizeof applied_esc, d->tz.applied,
+                strlen(d->tz.applied));
     json_escape(cur_esc, sizeof cur_esc, current, strlen(current));
     n = snprintf(buf, sizeof buf,
                  "{\"id\":%llu,\"ok\":1,\"readable\":%d,\"changed\":%d,"
-                 "\"original\":\"%s\",\"current\":\"%s\"}",
+                 "\"revert_on_exit\":%d,"
+                 "\"original\":\"%s\",\"applied\":\"%s\",\"current\":\"%s\"}",
                  (unsigned long long)id, d->tz.original[0] != '\0',
-                 mw_tz_changed(&d->tz), orig_esc, cur_esc);
+                 mw_tz_changed(&d->tz), d->tz_revert_on_exit, orig_esc,
+                 applied_esc, cur_esc);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "timezone reply too large");
         return;
     }
     (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+/* Mirrors the live timezone state into the persisted fields and rewrites the
+ * settings file, so a restart (or a failed shutdown/panic revert) retries
+ * restoring the original. */
+static void tz_persist(struct daemon *d)
+{
+    (void)snprintf(d->tz_saved_original, sizeof d->tz_saved_original, "%s",
+                   d->tz.original);
+    (void)snprintf(d->tz_saved_applied, sizeof d->tz_saved_applied, "%s",
+                   d->tz.applied);
+    save_config(d);
+}
+
+/* Reverts an applied zone and persists the result. Returns MW_OK also when
+ * nothing was applied. `why` names the trigger in the log. */
+static mw_err tz_restore_logged(struct daemon *d, const char *why)
+{
+    mw_err rc;
+
+    if (!mw_tz_changed(&d->tz))
+        return MW_OK;
+    rc = mw_tz_restore(&d->tz);
+    if (rc != MW_OK) {
+        log_line(d, MW_LOG_ERROR,
+                 "timezone: cannot restore %s (%s): %s; it stays applied "
+                 "and will be retried at next start",
+                 d->tz.original, why, mw_strerror(rc));
+        return rc;
+    }
+    tz_persist(d);
+    log_line(d, MW_LOG_INFO, "timezone: restored to %s (%s)", d->tz.original,
+             why);
+    return MW_OK;
+}
+
+/* The global toggle's set half (M8.2): apply one validated zone. Profile
+ * driven modes (follow-ip, custom) build on this in M8.3. */
+static void handle_tz_set(struct daemon *d, mw_ipc_conn *conn,
+                          const mw_json_obj *req, uint64_t id)
+{
+    const char *zone = mw_json_str(req, "zone");
+    mw_err rc;
+
+    if (!zone) {
+        reply_error(d, conn, id, "missing zone");
+        return;
+    }
+    rc = mw_tz_apply(&d->tz, zone);
+    if (rc != MW_OK) {
+        log_line(d, MW_LOG_WARN, "timezone: cannot set %s: %s", zone,
+                 mw_strerror(rc));
+        reply_error(d, conn, id, "cannot set timezone");
+        return;
+    }
+    tz_persist(d);
+    log_line(d, MW_LOG_INFO, "timezone: set to %s over ipc (original %s)",
+             zone, d->tz.original);
+    reply_ok(conn, id);
+}
+
+static void handle_tz_restore(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    if (tz_restore_logged(d, "restore over ipc") != MW_OK) {
+        reply_error(d, conn, id, "cannot restore timezone");
+        return;
+    }
+    reply_ok(conn, id);
+}
+
+static void handle_tz_settings(struct daemon *d, mw_ipc_conn *conn,
+                               const mw_json_obj *req, uint64_t id)
+{
+    uint64_t value;
+
+    if (!mw_json_uint(req, "revert_on_exit", &value) || value > 1) {
+        reply_error(d, conn, id, "invalid timezone setting");
+        return;
+    }
+    d->tz_revert_on_exit = (int)value;
+    save_config(d);
+    log_line(d, MW_LOG_INFO, "timezone: revert on exit %s",
+             value ? "on" : "off");
+    reply_ok(conn, id);
 }
 
 /* The newest site mismatch (M7.3), empty site when there is none: the UI
@@ -1622,6 +1722,18 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "tz-status") == 0) {
         reply_tz_status(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "tz-set") == 0) {
+        handle_tz_set(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "tz-restore") == 0) {
+        handle_tz_restore(d, conn, id);
+        return 0;
+    }
+    if (strcmp(cmd, "tz-settings") == 0) {
+        handle_tz_settings(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "site-mismatches") == 0) {
@@ -2144,6 +2256,25 @@ done:
             }
         }
     }
+    /* Timezone (M8.2): the revert-on-exit setting and any leftover applied
+     * zone from a previous run. Unlike the kill switch these are safe to take
+     * from the file: restoring the original zone is the fail-safe direction. */
+    {
+        int revert = 1;
+
+        if (config_int(cfg, "tz_revert_on_exit", 0, 1, &revert))
+            d->tz_revert_on_exit = revert;
+        else
+            d->tz_revert_on_exit = 1;
+        value = mw_config_get(cfg, "tz_original");
+        if (value && mw_tz_validate(value) == MW_OK)
+            (void)snprintf(d->tz_saved_original, sizeof d->tz_saved_original,
+                           "%s", value);
+        value = mw_config_get(cfg, "tz_applied");
+        if (value && mw_tz_validate(value) == MW_OK)
+            (void)snprintf(d->tz_saved_applied, sizeof d->tz_saved_applied,
+                           "%s", value);
+    }
     mw_config_free(cfg);
 }
 
@@ -2189,6 +2320,11 @@ static void save_config(struct daemon *d)
     (void)mw_config_set(cfg, "dns_dot", d->dns_dot_text);
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->dns_takeover);
     (void)mw_config_set(cfg, "dns_takeover", nbuf);
+
+    (void)snprintf(nbuf, sizeof nbuf, "%d", d->tz_revert_on_exit);
+    (void)mw_config_set(cfg, "tz_revert_on_exit", nbuf);
+    (void)mw_config_set(cfg, "tz_original", d->tz_saved_original);
+    (void)mw_config_set(cfg, "tz_applied", d->tz_saved_applied);
 
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->ks_enabled);
     (void)mw_config_set(cfg, "ks_enabled", nbuf);
@@ -2769,8 +2905,8 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     (void)snprintf(d.config_path, sizeof d.config_path, "%s", config_path);
+    d.tz_revert_on_exit = 1; /* default; the config file may turn it off */
     load_config(&d, flags_interval, &expected, &expected_set);
-
     if (d.ks_enabled && !expected_set) {
         fprintf(stderr, "%s-daemon: --kill-switch needs --expect-ip\n",
                 MW_PRODUCT_SLUG);
@@ -2972,16 +3108,41 @@ int main(int argc, char **argv)
                  d.history.exists ? "locked, site checks off"
                                   : "no file yet; create one from the UI");
     }
-    /* Timezone (M8.1): remember the zone in effect now so a later change can
-     * be undone. Failing to read it is not fatal; the toggle (M8.2) refuses
-     * to change anything without an original to restore. */
+    /* Timezone (M8.1/M8.2): first put back a zone a previous run left applied
+     * (its shutdown revert failed or was turned off), then remember the zone
+     * now in effect as this run's original. When the leftover cannot be
+     * restored the current zone is the applied one, so capturing it as the
+     * original would poison the undo: changing stays off until it is fixed. */
     mw_tz_state_init(&d.tz, &mw_tz_backend_linux);
-    if (mw_tz_capture(&d.tz) == MW_OK)
-        log_line(&d, MW_LOG_INFO, "timezone: original zone is %s",
-                 d.tz.original);
-    else
-        log_line(&d, MW_LOG_WARN,
-                 "timezone: cannot read the current zone; changing it is off");
+    {
+        int restored = 1;
+
+        if (d.tz_saved_applied[0] && d.tz_saved_original[0] &&
+            strcmp(d.tz_saved_applied, d.tz_saved_original) != 0) {
+            if (d.tz.backend->set(d.tz_saved_original) == MW_OK) {
+                log_line(&d, MW_LOG_INFO,
+                         "timezone: restored %s left over from a previous run",
+                         d.tz_saved_original);
+                d.tz_saved_applied[0] = '\0';
+                save_config(&d);
+            } else {
+                restored = 0;
+                log_line(&d, MW_LOG_ERROR,
+                         "timezone: cannot restore %s from a previous run; "
+                         "changing the zone is off until it is restored",
+                         d.tz_saved_original);
+            }
+        }
+        if (restored) {
+            if (mw_tz_capture(&d.tz) == MW_OK)
+                log_line(&d, MW_LOG_INFO, "timezone: original zone is %s",
+                         d.tz.original);
+            else
+                log_line(&d, MW_LOG_WARN,
+                         "timezone: cannot read the current zone; "
+                         "changing it is off");
+        }
+    }
     apply_rules(&d); /* rules and history loaded: push the resolver policy */
     sigemptyset(&stop_set);
     sigaddset(&stop_set, SIGINT);
@@ -3213,6 +3374,15 @@ int main(int argc, char **argv)
     /* Reverse of startup: links first, then NetworkManager (its reload may
      * re-apply DNS), and the file last so a reload cannot overwrite it. */
     stop_takeover(&d);
+    /* Timezone auto-revert (M8.2): put the original zone back unless the
+     * user turned that off; on failure the persisted keys retry next start. */
+    if (d.tz_revert_on_exit)
+        (void)tz_restore_logged(&d, "shutdown");
+    else if (mw_tz_changed(&d.tz))
+        log_line(&d, MW_LOG_WARN,
+                 "timezone: %s stays applied (revert on exit is off); "
+                 "restored at next start",
+                 d.tz.applied);
     mw_dns_close(d.dns);
     mw_ipc_server_close(d.server);
     mw_geodb_close(d.geodb);

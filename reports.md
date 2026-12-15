@@ -4830,3 +4830,42 @@ None yet, by design: M8.1 is the backend and the store/revert state only. The to
 M8.2: Global toggle + auto-revert on shutdown + panic revert (daemon side). (Not started; waiting for your confirmation of M8.1.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M8.2: Global toggle + auto-revert + panic revert (daemon) — 2026-12-15 14:57 +0330 — awaiting your confirmation
+
+**What I did**
+The daemon can now actually change the system timezone, through three new IPC commands on top of M8.1's backend. `tz-set` applies one validated zone id (invalid or unknown ids are refused before anything runs), `tz-restore` puts the original back, and `tz-settings` turns revert-on-exit on or off; `tz-status` gained the applied zone and that setting. Whenever a zone is applied, the daemon persists the original/applied pair (`tz_original`, `tz_applied`, `tz_revert_on_exit`) in the settings file. At startup a leftover applied zone from a previous run is restored first (a failed restore turns changing off rather than capturing the applied zone as the "original"); at shutdown the original is restored unless revert-on-exit was turned off, in which case the persisted pair makes the next start restore it. Panic now also reverts the timezone (F21), logging either way, and every failure keeps the persisted pair so the next start retries. The kill switch itself is untouched.
+
+**Files changed**
+- `src/daemon/main.c` — persisted tz fields, config load/save keys, startup leftover-restore, `tz-set`/`tz-restore`/`tz-settings`, panic revert, shutdown auto-revert, `tz-status` fields.
+- `tests/test_daemon_controls.c` — the full set/status/settings/restore cycle over IPC, invalid-id and missing-zone refusals, config-file keys.
+- `docs/PROGRESS.md`, `docs/THREAT_MODEL.md`.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror` with ASan+UBSan.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 39 pass; `integration_killswitch` skipped by design.
+- `test_daemon_controls` against the real daemon: `tz-set` to the zone already in effect succeeds (accepted unprivileged as a no-op, host-independent because the test reads the zone from `tz-status` first), `tz-status` then shows `changed 1` and the applied zone, `tz-settings` toggles `revert_on_exit` 1→0→1 (2 refused), `tz-restore` clears the change, `../etc/passwd` and a missing zone are refused, and the settings file contains the tz keys.
+- Hand-run against the built daemon with a temp config (uid 1000, same-zone sets only, host zone untouched): seeded `tz_applied = Europe/Berlin` over `tz_original = Asia/Tehran` → startup log `timezone: restored Asia/Tehran left over from a previous run`; `tz-set` + SIGTERM → `timezone: restored to Asia/Tehran (shutdown)` and the config's `tz_applied` cleared; with revert-on-exit off → `timezone: Asia/Tehran stays applied (revert on exit is off); restored at next start` and the config keeps the pair.
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all tests pass.
+2. Live as root (needs root, which I do not have here): start the daemon, `tz-set` via the UI-less IPC is not exposed in the CLI yet — M8.4 adds the screen — so for now verify the log lines: change zone with the test above is not possible unprivileged. As root, run the daemon, send `{"cmd":"tz-set","zone":"Europe/Berlin"}` over its socket, check `timedatectl show -p Timezone`, then `tz-restore` and check it is back.
+
+**UI delivered**
+None yet: M8.2 is daemon-only by the milestone split. The toggle, original-vs-current display and instant revert button are M8.4; per-profile modes are M8.3.
+
+**Not tested / known gaps**
+- No real zone *change* to a different zone: this session is uid 1000 and that needs root/polkit. The write path is proven for real only to the current zone (timedated accepts it as a no-op); everything else is the fake-backend unit logic from M8.1 plus IPC handling here.
+- Panic reverts the timezone only when the panic command itself is accepted (kill switch enabled); with the kill switch off the panic IPC is refused before the timezone code runs. Un-gating panic is outside this task.
+- A manual zone change by the user while one is applied gets overwritten by the next restore (documented in THREAT_MODEL.md).
+- `tz-set` from a profile (follow-ip) does not exist yet: M8.3 decides which zone a profile asks for; this task only adds the explicit set/restore the toggle uses.
+
+**Risks or decisions I made**
+- The toggle is an explicit zone set (`tz-set`), not a follow-the-IP switch: F5's follow-ip mode needs the geo→IANA mapping per profile, which is M8.3's scope. M8.4's screen will offer the global toggle on top of these commands.
+- Revert-on-exit defaults to on, and a failed revert (shutdown, panic, startup) never clears the persisted pair, so the worst case is one retry at next start, loudly logged.
+- The diff is about 300 lines including ~75 of tests, all in the daemon plus its IPC test.
+
+**Proposed next task**
+M8.3: Profile-driven timezone modes (follow-ip / system / custom per profile). (Not started; waiting for your confirmation of M8.2.)
+
+Confirmed by owner: 2026-12-15

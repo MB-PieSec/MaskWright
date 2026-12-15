@@ -101,9 +101,13 @@ public IP. It does not change the IP; it aligns everything around it.
   never a shell, and only to zone ids that are well-formed and exist under
   `/usr/share/zoneinfo`. The daemon captures the original zone at startup and
   refuses to change anything it cannot read, so a change is always undoable;
-  the clock itself and NTP are never touched. What this does not cover: the
-  IPC side of the toggle arrives in M8.2, and while the history is locked or
-  the toggle is off no zone is changed at all.
+  the clock itself and NTP are never touched. The toggle's IPC (M8.2) only
+  ever applies validated ids, persists the original/applied pair in the
+  settings file, reverts automatically on shutdown unless turned off,
+  reverts on panic, and retries a leftover applied zone at the next start.
+  What this does not cover: while the history is locked no zone is changed at
+  all, profile-driven modes arrive in M8.3, and a user who manually changes
+  the zone while one is applied is overwritten by the next restore.
 
 ## Update policy
 

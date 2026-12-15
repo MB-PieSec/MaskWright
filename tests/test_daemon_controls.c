@@ -4,6 +4,7 @@
 #include <mw/history.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
+#include <mw/tz.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdio.h>
@@ -521,6 +522,81 @@ int main(void)
             MW_CHECK(original && original[0] != '\0');
             MW_CHECK(original && current &&
                      strcmp(original, current) == 0);
+        }
+
+        /* The toggle (M8.2): set the zone already in effect (accepted
+         * unprivileged as a no-op by timedated, and host-independent), see it
+         * applied, turn revert-on-exit off and on, then restore. */
+        {
+            char zone_now[MW_TZ_ID_MAX];
+            char request[256];
+            const char *current = mw_json_str(&reply, "current");
+
+            MW_CHECK(current != NULL);
+            if (current)
+                (void)snprintf(zone_now, sizeof zone_now, "%s", current);
+            else
+                zone_now[0] = '\0';
+
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":23,\"cmd\":\"tz-set\","
+                               "\"zone\":\"../etc/passwd\"}",
+                               23, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":23,\"cmd\":\"tz-set\"}",
+                               23, &reply) == -1);
+
+            (void)snprintf(request, sizeof request,
+                           "{\"id\":23,\"cmd\":\"tz-set\",\"zone\":\"%s\"}",
+                           zone_now);
+            MW_CHECK(send_json(socket_path, request, 23, &reply) == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "changed", &value) && value == 1);
+            MW_CHECK_STR(mw_json_str(&reply, "applied"), zone_now);
+            MW_CHECK(mw_json_uint(&reply, "revert_on_exit", &value) &&
+                     value == 1);
+
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":24,\"cmd\":\"tz-settings\","
+                               "\"revert_on_exit\":0}",
+                               24, &reply) == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "revert_on_exit", &value) &&
+                     value == 0);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":24,\"cmd\":\"tz-settings\","
+                               "\"revert_on_exit\":2}",
+                               24, &reply) == -1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":24,\"cmd\":\"tz-settings\","
+                               "\"revert_on_exit\":1}",
+                               24, &reply) == 1);
+
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":25,\"cmd\":\"tz-restore\"}",
+                               25, &reply) == 1);
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":22,\"cmd\":\"tz-status\"}",
+                               22, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "changed", &value) && value == 0);
+
+            /* The setting reached the file (save_config rewrites it). */
+            {
+                char saved_tz[2048];
+                size_t len = read_file(config_path, saved_tz,
+                                       sizeof saved_tz);
+
+                MW_CHECK(len > 0);
+                if (len > 0) {
+                    MW_CHECK(strstr(saved_tz, "tz_revert_on_exit = 1") !=
+                             NULL);
+                    MW_CHECK(strstr(saved_tz, "tz_original = ") != NULL);
+                }
+            }
         }
     }
 
