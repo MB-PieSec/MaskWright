@@ -118,6 +118,12 @@ target_compile_definitions(test_profile PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME profile COMMAND test_profile)
 
+add_executable(test_psl test_psl.c)
+target_link_libraries(test_psl PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_psl PRIVATE
+    MW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
+add_test(NAME psl COMMAND test_psl)
+
 add_executable(test_rules test_rules.c)
 target_link_libraries(test_rules PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_rules PRIVATE

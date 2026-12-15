@@ -78,6 +78,7 @@ add_library(mw_common STATIC
     src/core/ksctl.c
     src/core/profile.c
     src/core/rules.c
+    src/core/psl.c
     src/core/history.c
     src/fw/fw.c
     src/fw/fw_mock.c

@@ -4631,3 +4631,49 @@ New "Site history" page (Protection section) with loading, locked banner, passph
 M7.2: PSL domain extraction. (Not started; waiting for your confirmation of M7.1.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M7.2: PSL domain extraction — 2026-12-15 13:39 — awaiting your confirmation
+
+**What I did**
+Added the Public Suffix List module that turns any hostname into its registrable domain ("login.example.co.uk" and "shop.example.co.uk" both become "example.co.uk"), which is the key the encrypted site history and the mismatch check will use. The list itself is bundled: the original `data/public_suffix_list.dat` (MPL-2.0, version 2026-12-13, pulled from publicsuffix.org) plus a small generator script that compiles it into a sorted C table, so builds need no Python and no network. It handles the full algorithm: normal rules, wildcard rules (`*.ck`, `*.sch.uk`) and exception rules (`!www.ck`, `!city.kawasaki.jp`), both the ICANN and PRIVATE sections, IDN names in A-label form, and it rejects malformed input instead of guessing. Nothing is wired into the resolver yet — that is M7.3's mismatch detection; this task is the extraction itself, like M0.3 was for the common library.
+
+**Files changed**
+- `include/mw/psl.h`, `src/core/psl.c` (new): the API (`mw_psl_registrable`, version, rule count), validation, and the matching algorithm.
+- `src/core/psl_table.c` (new, generated): 10,600 rules in strcmp order, with the upstream version string.
+- `data/public_suffix_list.dat` (new): the upstream list, unmodified, MPL-2.0 header included.
+- `scripts/gen_psl.py` (new): regenerates the table from the data file; idempotent.
+- `tests/test_psl.c` (new), `tests/data/psl_tests.txt` (new, public domain): the module tests plus the official publicsuffix.org test suite as a golden file.
+- `CMakeLists.txt`, `tests/CMakeLists.txt`: add the module and the test.
+
+**How I verified it**
+Built in a scratch directory (the host still lacks the `-dev` headers, so I extracted libsodium/OpenSSL/MaxMind packages into `/tmp/opencode/pkgs`, nothing installed system-wide): `cmake -S . -B /tmp/opencode/build-mw -DCMAKE_BUILD_TYPE=Debug -DMW_SODIUM_INCLUDE=... -DMW_SODIUM_LIBRARY=... -DOPENSSL_INCLUDE_DIR=... -DOPENSSL_CRYPTO_LIBRARY=... -DOPENSSL_SSL_LIBRARY=... -DMW_MAXMINDDB_INCLUDE=... -DMW_MAXMINDDB_LIBRARY=...` then `cmake --build /tmp/opencode/build-mw -j` → clean under `-Werror`, ASan+UBSan.
+`ctest --test-dir /tmp/opencode/build-mw --output-on-failure` → 100% of 38 pass; `integration_killswitch` skipped by design.
+`tests/test_psl` runs the 77-case official suite (all pass) plus app-specific cases: wildcards, exceptions, PRIVATE-section domains (`github.io`), IDN A-labels, uppercase, underscore labels, malformed names (empty/trailing/over-long labels, spaces, U-labels), the output-buffer boundary and NULL arguments.
+As an extra check I compared the C module against a separately written Python implementation of the same algorithm over 3,962 random hostnames built from real suffixes (mixed case, trailing dots, junk labels): zero mismatches.
+`python3 scripts/gen_psl.py` twice produces an identical `psl_table.c`.
+
+**How YOU can verify it**
+1. `sudo apt install libsodium-dev libssl-dev libmaxminddb-dev` (if not done yet), then `rm -f build/CMakeCache.txt; cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → the new `psl` test should pass.
+2. `./build/tests/test_psl` prints `suite cases: 77` and `psl: all checks passed`.
+3. To refresh the list later: replace `data/public_suffix_list.dat` with a new download and run `python3 scripts/gen_psl.py`, then rebuild.
+
+**UI delivered**
+None, and none is possible yet: this task adds no user-facing behavior on its own. The screens that show the result arrive with M7.3 (the mismatch dialog, which names the registrable domain) and M7.4 (the browsable site list). The report for those tasks will point back here.
+
+**Not tested / known gaps**
+- U-labels (raw UTF-8, e.g. "пример.рф") are deliberately rejected; callers must pass A-labels ("xn--..."), which is what DNS wire names and the daemon already produce. No punycode conversion is done here.
+- The list is a snapshot; it ages. There is no update check (none was asked for) — refreshing is the manual two-step above.
+- Only the last matching rule is used; the PSL's tie-break between equally long normal and wildcard rules is not implemented, but for equal label counts both produce the same public suffix, so the result is identical (I verified this by reasoning, not by a targeted test).
+- The module is not yet called anywhere in the daemon, so nothing about the resolver's behavior changed in this task.
+
+**Risks or decisions I made**
+- Bundling the PSL is what F6 asks for ("use a bundled Public Suffix List"). The file is MPL-2.0; it is redistributed unmodified with its license header, and the generated table says where it came from. If you would rather ship the `.dat` file at runtime instead of compiling it in, say so.
+- The compiled-in table adds roughly 230 KB of strings and 85 KB of pointers to `mw_common`.
+- I accept underscore labels (SRV/DKIM names) rather than rejecting them, so `_dmarc.example.com` resolves to `example.com`.
+- A name that is itself a public suffix ("co.uk", "github.io") returns an error rather than a made-up answer; M7.3 will treat that as "no site key, skip the history check".
+- I added the official test suite as a golden file (public domain) rather than hand-writing more cases; it is the reference the PSL project itself uses.
+
+**Proposed next task**
+M7.3: Mismatch detection in the resolver (halt) + UI dialog with descriptive message. (Not started; waiting for your confirmation of M7.2.)
+
+Confirmed by owner: 2026-12-15
