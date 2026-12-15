@@ -599,6 +599,17 @@ int main(void)
             }
         }
 
+        /* launch-prep (M9.2) refuses an unknown profile (and a missing one)
+         * before touching the cgroup tree; the success path needs a writable
+         * cgroup root and is covered by the launcher test. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":29,\"cmd\":\"launch-prep\","
+                           "\"profile\":\"no-such-profile\"}",
+                           29, &reply) == -1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":29,\"cmd\":\"launch-prep\"}",
+                           29, &reply) == -1);
+
         /* Profile-driven zones (M8.3): with follow_profile on, a custom
          * profile applies its zone and a system profile restores. Uses the
          * zone already in effect so it is accepted unprivileged. */

@@ -13,13 +13,15 @@ for the profile list (the daemon is the authority), then:
   unusable id (not under `/usr/share/zoneinfo`, or no geo timezone known yet)
   warns and inherits instead of failing.
 - **Locale:** when the profile has a locale, sets `LANG` and `LC_ALL` to it.
-- **Cgroup:** creates `/sys/fs/cgroup/maskwright-run/maskwright-<pid>/`
-  (cgroup v2) and puts the child in it before exec, then removes the group
-  when the command exits. This is best effort: on a typical desktop the
-  management tree is root-owned, creation fails, and the launcher warns and
-  runs anyway with only the environment applied. Grouping only becomes a
-  protection boundary when per-app firewall rules can match it (M9.2, which
-  needs a delegated subtree owned by the daemon).
+- **Cgroup:** before launching, the launcher asks the daemon (`launch-prep`)
+  to prepare `/sys/fs/cgroup/maskwright-run/<profile>/` and hand it to the
+  calling user (M9.2), then puts the child in it. Per-app firewall rules
+  (`cgroup|maskwright-run/<profile>|block|`) match that group with nftables'
+  `socket cgroupv2` expression. If preparation or joining fails, the launcher
+  warns and runs with only the environment: grouping is best effort because
+  the cgroup tree is normally root-owned and delegation has to be arranged by
+  the (root) daemon. A profile whose name contains `/` cannot be a group and
+  always launches environment-only.
 
 The exit status is the command's (128+signal when killed). The command is run
 with `execvp` and an argument array — never through a shell — so arguments

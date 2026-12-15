@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -80,33 +81,45 @@ int main(void)
 {
     /* Argument parsing. */
     {
-        const char *socket_path, *profile;
+        const char *socket_path, *cgroup_root, *profile;
         int cmd_at;
         char *ok1[] = { "run", "work", "--", "/bin/true", NULL };
         char *ok2[] = { "run", "--socket", "/tmp/s.sock", "work", "--",
                         "cmd", "-x", NULL };
+        char *ok3[] = { "run", "--cgroup-root", "/tmp/cg", "--socket",
+                        "/tmp/s.sock", "work", "--", "cmd", NULL };
+        char *bad_opt[] = { "run", "work", "--socket", "/tmp/s.sock", NULL };
 
-        MW_CHECK(parse_run_args(5, ok1, &socket_path, &profile, &cmd_at));
-        MW_CHECK(socket_path == NULL && strcmp(profile, "work") == 0 &&
-                 cmd_at == 3);
-        MW_CHECK(parse_run_args(7, ok2, &socket_path, &profile, &cmd_at));
+        MW_CHECK(parse_run_args(5, ok1, &socket_path, &cgroup_root, &profile,
+                                &cmd_at));
+        MW_CHECK(socket_path == NULL && cgroup_root == NULL &&
+                 strcmp(profile, "work") == 0 && cmd_at == 3);
+        MW_CHECK(parse_run_args(7, ok2, &socket_path, &cgroup_root, &profile,
+                                &cmd_at));
         MW_CHECK(strcmp(socket_path, "/tmp/s.sock") == 0 && cmd_at == 5);
-        MW_CHECK(!parse_run_args(1, ok1, &socket_path, &profile, &cmd_at));
-        MW_CHECK(!parse_run_args(3, ok1, &socket_path, &profile, &cmd_at));
+        MW_CHECK(parse_run_args(9, ok3, &socket_path, &cgroup_root, &profile,
+                                &cmd_at));
+        MW_CHECK(strcmp(cgroup_root, "/tmp/cg") == 0 && cmd_at == 7);
+        MW_CHECK(!parse_run_args(1, ok1, &socket_path, &cgroup_root, &profile,
+                                 &cmd_at));
+        MW_CHECK(!parse_run_args(3, ok1, &socket_path, &cgroup_root, &profile,
+                                 &cmd_at));
+        MW_CHECK(!parse_run_args(5, bad_opt, &socket_path, &cgroup_root,
+                                 &profile, &cmd_at));
         {
             char *no_dash[] = { "run", "work", "/bin/true", NULL };
             char *no_cmd[] = { "run", "work", "--", NULL };
             char *empty_cmd[] = { "run", "work", "--", "", NULL };
             char *sock_no_val[] = { "run", "--socket", NULL };
 
-            MW_CHECK(!parse_run_args(3, no_dash, &socket_path, &profile,
-                                     &cmd_at));
-            MW_CHECK(!parse_run_args(3, no_cmd, &socket_path, &profile,
-                                     &cmd_at));
-            MW_CHECK(!parse_run_args(4, empty_cmd, &socket_path, &profile,
-                                     &cmd_at));
-            MW_CHECK(!parse_run_args(2, sock_no_val, &socket_path, &profile,
-                                     &cmd_at));
+            MW_CHECK(!parse_run_args(3, no_dash, &socket_path, &cgroup_root,
+                                     &profile, &cmd_at));
+            MW_CHECK(!parse_run_args(3, no_cmd, &socket_path, &cgroup_root,
+                                     &profile, &cmd_at));
+            MW_CHECK(!parse_run_args(4, empty_cmd, &socket_path, &cgroup_root,
+                                     &profile, &cmd_at));
+            MW_CHECK(!parse_run_args(2, sock_no_val, &socket_path,
+                                     &cgroup_root, &profile, &cmd_at));
         }
     }
 
@@ -141,6 +154,7 @@ int main(void)
         char dir[] = MW_TEST_TMP_DIR "/launcher-XXXXXX";
         char socket_path[256], log_path[256], profiles_path[256];
         char rules_path[256], history_path[256], config_path[256];
+        char cgroup_root[256], work_group[384];
         char out[8192];
         pid_t pid;
         int status_code = 0, i, rc;
@@ -154,6 +168,9 @@ int main(void)
         (void)snprintf(history_path, sizeof history_path, "%s/h.bin", dir);
         (void)snprintf(config_path, sizeof config_path, "%s/settings.conf",
                        dir);
+        (void)snprintf(cgroup_root, sizeof cgroup_root, "%s/cgroup", dir);
+        (void)snprintf(work_group, sizeof work_group,
+                       "%s/maskwright-run/work", cgroup_root);
         {
             FILE *fp = fopen(profiles_path, "w");
 
@@ -170,23 +187,28 @@ int main(void)
             execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path,
                   "--log", log_path, "--profiles", profiles_path, "--rules",
                   rules_path, "--history", history_path, "--config",
-                  config_path, "--fw-backend", "mock", (char *)NULL);
+                  config_path, "--fw-backend", "mock", "--cgroup-root",
+                  cgroup_root, (char *)NULL);
             _exit(127);
         }
         MW_CHECK(pid > 0);
         for (i = 0; i < 200 && access(socket_path, F_OK) != 0; i++)
             wait_ms(10);
 
-        /* custom + locale land in the child's environment. */
+        /* custom + locale land in the child's environment, and the daemon
+         * prepared the profile's cgroup group under the test root. */
         {
-            char *argv[] = { MW_RUN_PATH, "--socket", socket_path, "work",
-                             "--", "/usr/bin/env", NULL };
+            char *argv[] = { MW_RUN_PATH, "--socket", socket_path,
+                             "--cgroup-root", cgroup_root, "work", "--",
+                             "/usr/bin/env", NULL };
+            struct stat st;
 
             rc = run_launcher(argv, out, sizeof out);
             MW_CHECK(rc == 0);
             MW_CHECK(strstr(out, "\nTZ=Europe/Berlin\n") != NULL);
             MW_CHECK(strstr(out, "\nLANG=de_DE.UTF-8\n") != NULL);
             MW_CHECK(strstr(out, "\nLC_ALL=de_DE.UTF-8\n") != NULL);
+            MW_CHECK(stat(work_group, &st) == 0 && S_ISDIR(st.st_mode));
         }
         /* system unsets TZ even when the parent exported one. */
         {

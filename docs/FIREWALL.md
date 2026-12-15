@@ -185,6 +185,20 @@ after `policy drop` exists, and the systemd-resolved resolver shape. It prints
 PASS/FAIL per check and exits 0 only if all pass; missing `nft` permission or
 tooling exits 77 (skipped). The host is never touched.
 
+## Per-app (cgroup) rules (M9.2)
+
+A rule `cgroup|<path>|block|` (or `direct`) compiles to
+`socket cgroupv2 level <n> "<path>" drop|accept` in the output chain. nft
+refuses to load the ruleset while `<path>` does not exist under the cgroup
+root, so before applying rules the daemon creates any referenced path under
+its own subtree (`maskwright-run/...`, see LAUNCHER.md); paths outside the
+subtree must already exist. The match keys on the cgroup of the process that
+created the socket, which is exactly the group `maskwright-run` puts the
+child in. No live drop through a real cgroup has been observed yet: the dev
+host's cgroup tree is not writable even in a user namespace, so this is
+grammar- and compiler-tested only (plus one load check in a network
+namespace against an existing path).
+
 ## Known limits
 
 - Nothing is installed at boot: the systemd unit is generated but not packaged

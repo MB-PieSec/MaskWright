@@ -4999,3 +4999,46 @@ None yet by the milestone split: the launcher is a CLI in M9.1; the Apps screen 
 M9.2: Per-app firewall rules via cgroup match (nftables cgroupv2 expression, daemon-managed delegated subtree). (Not started; waiting for your confirmation of M9.1.)
 
 Confirmed by owner: 2026-12-15
+
+## Task M9.2: Per-app firewall rules via cgroup match — 2026-12-15 16:07 +0330 — awaiting your confirmation
+
+**What I did**
+The cgroup half of Tier 2 is wired end to end. The rule compiler already emitted `socket cgroupv2 level N "<path>" drop|accept` for `cgroup|...|block|direct|` rules (M6.2 golden tests cover the text); what was missing is everything that makes the path exist and puts processes in it. The daemon now owns a cgroup subtree (`<cgroup-root>/maskwright-run/`, root overridable with the new `--cgroup-root` flag): it creates the subtree at startup, creates any group path a cgroup rule references before applying the ruleset (nftables refuses to load rules naming cgroups that do not exist), and answers a new `launch-prep` IPC that creates the profile's group and hands it to the calling user identified by peer credentials. `maskwright-run` asks for that preparation, then puts its child into `/maskwright-run/<profile>/` (joined via `--cgroup-root`, default `/sys/fs/cgroup`) instead of the per-launch group from M9.1; any failure degrades to environment-only launch with a warning, as before. A `cgroup|maskwright-run/work|block|` rule now has a real group to match.
+
+**Files changed**
+- `src/daemon/main.c` — `--cgroup-root`, subtree ensure at startup, group pre-creation in `apply_rules`, `launch-prep` IPC with peer-uid handover.
+- `src/launcher/main.c` — `--cgroup-root`, launch-prep call, join the profile group, per-launch group code removed.
+- `tests/test_launcher.c` — parsing for the new option; end-to-end now spawns the daemon with a temp `--cgroup-root` and asserts the profile group directory the daemon prepared.
+- `tests/test_daemon_controls.c` — `launch-prep` refusals (unknown/missing profile).
+- `docs/LAUNCHER.md`, `docs/FIREWALL.md` (new per-app section), `docs/THREAT_MODEL.md`, `docs/PROGRESS.md`.
+
+**How I verified it**
+- `cmake --build /tmp/opencode/build-mw -j` — clean under `-Wall -Wextra -Wpedantic -Werror` with ASan+UBSan.
+- `ctest --test-dir /tmp/opencode/build-mw --output-on-failure` — 100% of 40 pass; `integration_killswitch` skipped by design.
+- `test_launcher`: `--cgroup-root` parsing in any option order; end-to-end against a real daemon with `--cgroup-root <tmp>`: the daemon logs `cgroup: subtree maskwright-run ready`, prepares `maskwright-run/work` for the launcher's uid, and the test asserts that directory exists while the env assertions from M9.1 still hold.
+- `test_daemon_controls`: `launch-prep` for an unknown or missing profile is refused before anything touches the cgroup tree; the startup subtree warning appears honestly on this host (`cannot create maskwright-run under /sys/fs/cgroup`).
+- Grammar check in a network namespace (`unshare -rn`): nftables 1.0.9 rejects `socket cgroupv2` rules whose path does not exist and accepts/loads them when it does — which is why the daemon pre-creates groups. The compiler's emitted lines are golden-tested from M6.2.
+
+**How YOU can verify it**
+1. `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build -j && ctest --test-dir build --output-on-failure` → all tests pass.
+2. Live as root on a host with a writable cgroupfs mount point for the daemon: add a rule `cgroup|maskwright-run/work|block|`, start the daemon, run `maskwright-run work -- <a network tool>` and confirm its traffic is dropped while the same tool outside stays up. I could not do this step here (below).
+
+**UI delivered**
+None new: cgroup rules are edited on the existing Rules screen (the cgroup match type and pattern field shipped with M6.3), and the daemon now makes them loadable. The Apps screen is M9.4.
+
+**Not tested / known gaps**
+- No live packet drop through a real cgroup: this host's `/sys/fs/cgroup` is read-only for uid 1000 and not delegated even inside a user namespace (`unshare -UrmC` mount/mkdir both failed), so matching is verified at grammar/compiler/IPC/group-preparation level only. The first real drop test needs root on a normal host.
+- Group handover chowns the subtree and profile dir to the most recent launcher's uid; on a multi-user machine the last user to launch wins the directory ownership (documented in THREAT_MODEL.md — the match is a policy convenience for the user's own apps, not a boundary against that user).
+- Profiles with `/` in the name get no group (environment only, refused by launch-prep with a clear error).
+- Groups for deleted profiles are not cleaned up; they are inert empty cgroups.
+- Rules referencing cgroup paths outside `maskwright-run/` must exist already or the whole ruleset apply fails with a logged warning (nft behaviour, now documented in FIREWALL.md).
+
+**Risks or decisions I made**
+- `--cgroup-root` exists on both daemon and launcher (default `/sys/fs/cgroup`): it makes the delegation testable unprivileged against a temp tree and is genuinely useful in containers. The launcher joins the path the daemon returns, so the two roots must be told the same value when overridden.
+- Auto-creating only paths under our own subtree: the daemon never mkdirs arbitrary operator-named cgroup paths as root.
+- The diff is about 430 lines including tests and docs.
+
+**Proposed next task**
+M9.3: Optional network namespace mode for the launcher (`maskwright-run --netns`?). (Not started; waiting for your confirmation of M9.2.)
+
+Confirmed by owner: 2026-12-15

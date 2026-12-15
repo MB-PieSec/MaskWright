@@ -41,6 +41,7 @@
 #include <string.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <time.h>
 #include <unistd.h>
@@ -171,6 +172,10 @@ struct daemon {
      * warning is logged once, not on every poll. */
     int tz_follow_profile;
     char tz_failed[MW_TZ_ID_MAX];
+    /* Cgroup subtree root (M9.2): profile groups live under
+     * <root>/<product>-run/<profile>. Defaults to the cgroupfs mount. */
+    char cgroup_root[PATH_MAX];
+    char cgroup_warned[MW_RULE_PATTERN_MAX]; /* last failed pattern warned */
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
@@ -236,7 +241,9 @@ static void usage(void)
             " off\n  until the UI unlocks it.\n"
             "  --config is the settings file (default /var/lib/%s/settings"
             ".conf); it is loaded at startup and rewritten on every settings"
-            " save.\n",
+            " save.\n"
+            "  --cgroup-root is the cgroup v2 mount for per-app groups"
+            " (default /sys/fs/cgroup).\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_ENDPOINT_MAX, MW_POLL_MIN_S, MW_POLL_MAX_S,
             MW_CHECK_INTERVAL_MS / 1000, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
@@ -1053,6 +1060,33 @@ static void on_site(void *user, const char *site, const char *seen_ip,
              site, seen_ip, now_ip);
 }
 
+/* mkdir -p for rel under the cgroup root. rel components come from validated
+ * profile names and rule patterns (no "..", no leading slash), and this runs
+ * as root in the daemon. An existing directory is success. */
+static mw_err ensure_cgroup_path(struct daemon *d, const char *rel)
+{
+    char path[PATH_MAX];
+    size_t i;
+    int n;
+
+    if (!d || !rel || !rel[0] || rel[0] == '/' || strstr(rel, ".."))
+        return MW_ERR_INVALID;
+    n = snprintf(path, sizeof path, "%s/%s", d->cgroup_root, rel);
+    if (n < 0 || (size_t)n >= sizeof path)
+        return MW_ERR_RANGE;
+    for (i = 1; i < strlen(path); i++) {
+        if (path[i] == '/') {
+            path[i] = '\0';
+            if (mkdir(path, 0755) != 0 && errno != EEXIST)
+                return MW_ERR_IO;
+            path[i] = '/';
+        }
+    }
+    if (mkdir(path, 0755) != 0 && errno != EEXIST)
+        return MW_ERR_IO;
+    return MW_OK;
+}
+
 /* Pushes the current rule set to both enforcement planes (M6.4): the cgroup
  * block/direct statements into the kill-switch controller (firewall), and
  * the site/domain policy plus current identity into the DNS forwarder.
@@ -1065,6 +1099,38 @@ static void apply_rules(struct daemon *d)
 {
     char compiled[MW_RULE_TEXT_MAX];
     size_t used = 0;
+
+    /* nftables refuses a cgroup rule whose path does not exist yet, so the
+     * groups under our own subtree are created before compiling. Paths
+     * outside the subtree must already exist, created by their owner. */
+    {
+        char prefix[64];
+        size_t plen, i;
+
+        (void)snprintf(prefix, sizeof prefix, "%s-run", MW_PRODUCT_SLUG);
+        plen = strlen(prefix);
+        for (i = 0; i < d->rules.count; i++) {
+            const mw_rule *r = &d->rules.items[i];
+            const char *pat = r->pattern;
+
+            if (r->match != MW_RULE_CGROUP ||
+                (r->action != MW_RULE_BLOCK &&
+                 r->action != MW_RULE_DIRECT))
+                continue;
+            if (strncmp(pat, prefix, plen) != 0 ||
+                (pat[plen] != '\0' && pat[plen] != '/'))
+                continue;
+            if (ensure_cgroup_path(d, pat) != MW_OK &&
+                strcmp(d->cgroup_warned, pat) != 0) {
+                (void)snprintf(d->cgroup_warned, sizeof d->cgroup_warned,
+                               "%s", pat);
+                log_line(d, MW_LOG_WARN,
+                         "rules: cannot create cgroup %s; its firewall rule "
+                         "will not load",
+                         pat);
+            }
+        }
+    }
 
     if (mw_rules_compile_nft(&d->rules, compiled, sizeof compiled, &used) !=
         MW_OK) {
@@ -1421,6 +1487,71 @@ static void handle_tz_settings(struct daemon *d, mw_ipc_conn *conn,
     if (have_follow && follow)
         tz_follow_profile(d, "tz-settings");
     reply_ok(conn, id);
+}
+
+/* Prepares the cgroup group for one launcher run (M9.2): the group
+ * <root>/<product>-run/<profile> is created if needed and handed to the
+ * calling user (peer credentials), so maskwright-run can move its child into
+ * it without root. The relative group path goes back for the nft rule and
+ * for the launcher. A profile name that cannot be a path component (it may
+ * contain '/') gets the environment only. */
+static void handle_launch_prep(struct daemon *d, mw_ipc_conn *conn,
+                               const mw_json_obj *req, uint64_t id)
+{
+    const char *name = mw_json_str(req, "profile");
+    const mw_ipc_peer *peer = mw_ipc_conn_peer(conn);
+    char rel[MW_PROFILE_NAME_MAX + 64];
+    char parent_abs[PATH_MAX];
+    char group_abs[PATH_MAX];
+    size_t i;
+    int found = 0;
+
+    if (!name) {
+        reply_error(d, conn, id, "missing profile");
+        return;
+    }
+    for (i = 0; i < d->profiles.count; i++) {
+        if (strcmp(d->profiles.items[i].name, name) == 0)
+            found = 1;
+    }
+    if (!found) {
+        reply_error(d, conn, id, "no such profile");
+        return;
+    }
+    if (!peer || strchr(name, '/') || strcmp(name, ".") == 0 ||
+        strcmp(name, "..") == 0) {
+        reply_error(d, conn, id, "profile cannot have a cgroup");
+        return;
+    }
+    (void)snprintf(rel, sizeof rel, "%s-run/%s", MW_PRODUCT_SLUG, name);
+    if (snprintf(parent_abs, sizeof parent_abs, "%s/%s-run", d->cgroup_root,
+                 MW_PRODUCT_SLUG) >= (int)sizeof parent_abs ||
+        snprintf(group_abs, sizeof group_abs, "%s/%s", d->cgroup_root,
+                 rel) >= (int)sizeof group_abs) {
+        reply_error(d, conn, id, "cgroup path too long");
+        return;
+    }
+    if (ensure_cgroup_path(d, rel) != MW_OK ||
+        chown(parent_abs, peer->uid, (gid_t)-1) != 0 ||
+        chown(group_abs, peer->uid, (gid_t)-1) != 0) {
+        log_line(d, MW_LOG_WARN,
+                 "launcher: cannot prepare cgroup %s for uid %ld: %s", rel,
+                 (long)peer->uid, strerror(errno));
+        reply_error(d, conn, id, "cannot prepare cgroup");
+        return;
+    }
+    {
+        char buf[384];
+        int n = snprintf(buf, sizeof buf,
+                         "{\"id\":%llu,\"ok\":1,\"group\":\"%s\"}",
+                         (unsigned long long)id, rel);
+
+        if (n < 0 || (size_t)n >= sizeof buf) {
+            reply_error(d, conn, id, "launch-prep reply too large");
+            return;
+        }
+        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    }
 }
 
 /* The newest site mismatch (M7.3), empty site when there is none: the UI
@@ -1803,6 +1934,10 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     }
     if (strcmp(cmd, "tz-settings") == 0) {
         handle_tz_settings(d, conn, &req, id);
+        return 0;
+    }
+    if (strcmp(cmd, "launch-prep") == 0) {
+        handle_launch_prep(d, conn, &req, id);
         return 0;
     }
     if (strcmp(cmd, "site-mismatches") == 0) {
@@ -2819,6 +2954,8 @@ int main(int argc, char **argv)
     d.check_interval_ms = MW_CHECK_INTERVAL_MS;
     d.fw_backend = "nft";
     d.ui_theme = 1; /* dark by default (DESIGN §4) */
+    (void)snprintf(d.cgroup_root, sizeof d.cgroup_root, "%s",
+                   "/sys/fs/cgroup");
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
@@ -2941,6 +3078,13 @@ int main(int argc, char **argv)
             d.auto_resume = (unsigned)secs;
         } else if (strcmp(argv[i], "--fw-backend") == 0 && i + 1 < argc) {
             d.fw_backend = argv[++i];
+        } else if (strcmp(argv[i], "--cgroup-root") == 0 && i + 1 < argc) {
+            if (strlen(argv[++i]) >= sizeof d.cgroup_root) {
+                fprintf(stderr, "%s-daemon: --cgroup-root path too long\n",
+                        MW_PRODUCT_SLUG);
+                return EXIT_FAILURE;
+            }
+            (void)snprintf(d.cgroup_root, sizeof d.cgroup_root, "%s", argv[i]);
         } else if (strcmp(argv[i], "--dns-listen") == 0 && i + 1 < argc) {
             d.dns_listen = argv[++i];
         } else if (strcmp(argv[i], "--dns-upstream") == 0 && i + 1 < argc) {
@@ -3222,6 +3366,19 @@ int main(int argc, char **argv)
         }
     }
     tz_follow_profile(&d, "startup");
+    {
+        char subtree[64];
+
+        (void)snprintf(subtree, sizeof subtree, "%s-run", MW_PRODUCT_SLUG);
+        if (ensure_cgroup_path(&d, subtree) == MW_OK)
+            log_line(&d, MW_LOG_INFO, "cgroup: subtree %s ready under %s",
+                     subtree, d.cgroup_root);
+        else
+            log_line(&d, MW_LOG_WARN,
+                     "cgroup: cannot create %s under %s; per-app grouping "
+                     "is off",
+                     subtree, d.cgroup_root);
+    }
     apply_rules(&d); /* rules and history loaded: push the resolver policy */
     sigemptyset(&stop_set);
     sigaddset(&stop_set, SIGINT);

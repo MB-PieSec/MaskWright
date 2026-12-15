@@ -109,12 +109,16 @@ public IP. It does not change the IP; it aligns everything around it.
   all, and a user who manually changes
   the zone while one is applied is overwritten by the next restore.
 
-- The per-app launcher (M9.1) runs user commands with a profile's `TZ` and
-  locale in the environment and, where cgroup creation is permitted, inside a
-  cgroup v2 group. It never uses a shell: the command is exec'd with an
-  argument array. What this does not cover: grouping is best effort (usually
-  denied unprivileged, in which case it warns and runs anyway), and Tier 2
-  applies only to commands launched this way.
+- The per-app launcher (M9.1/M9.2) runs user commands with a profile's `TZ`
+  and locale in the environment and, where the daemon could prepare it,
+  inside the profile's cgroup v2 group, which nftables rules can then match
+  (`socket cgroupv2`). It never uses a shell: the command is exec'd with an
+  argument array. The daemon hands the group to the caller's uid from its
+  peer credentials; a user can therefore move their own processes into or out
+  of their profile group, so the match is a policy convenience for the user's
+  own apps, not a boundary against that same user. What this does not cover:
+  grouping is best effort (denied preparation warns and launches anyway), and
+  Tier 2 applies only to commands launched this way.
 
 ## Update policy
 
