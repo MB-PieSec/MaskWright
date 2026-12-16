@@ -4,6 +4,8 @@
 # Build output.
 /build/
 /build-fuzz/
+/build-pkg/
+/build-win/
 
 # Generated extension folders in the source tree (CMake configure).
 /extension/chromium/

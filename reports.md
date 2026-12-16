@@ -6535,3 +6535,53 @@ None — this task changes no user-facing behavior. The strings change renders b
 M13.2: Packaging (deb/AppImage/installer), user docs, recovery guide. Not started; waiting for your confirmation of M13.1.
 
 Confirmed by owner: 2026-12-16
+
+## Task M13.2: Packaging, user docs, recovery guide — 2026-12-16 13:32 +0330 — awaiting your confirmation
+
+**What I did**
+Added the missing install layout and a Debian package, plus the two documents a user actually needs first. The build now installs all six binaries (native host to libexec), the generated systemd unit, both native-messaging manifests under their browser-required filenames, the unpacked browser extension, and the docs; `cpack -G DEB` produces a `maskwright` 0.1.0 package containing only those files (CUI's own unconditional lib/header install is kept out via a Runtime component). New `README.md` covers build/run/install and the safety commands, and `docs/RECOVERY.md` covers undoing every change the app can make: disarming the kill switch, restoring DNS, restoring the timezone, fixing the browser bridge, Windows disarm, and full removal. Getting a Release build to pass `-Werror` (which packaging needs) also surfaced and fixed real issues the Debug build hides: the launcher ignored `setgid`/`setuid` failure when dropping privileges (now fails the launch), two undersized key buffers in the kill-switch settings handler, and fortify false positives in the JSON escaper and Apps page, restructured without behavior change.
+
+**Files changed**
+- `CMakeLists.txt` — install rules (binaries, systemd unit, native-messaging manifests, extension, docs) in a Runtime component; CPack DEB configuration (package name/mendor from the branding variables)
+- `README.md` (new) — what the app is/isn't, build, run, install/package, safety commands, doc links, privacy summary
+- `docs/RECOVERY.md` (new) — step-by-step undo for kill switch, DNS takeover, timezone, browser bridge, Windows filters, and full removal
+- `src/launcher/main.c` — check `setgid`/`setuid` results; refuse to launch if dropping privileges fails
+- `src/daemon/main.c` — enlarge two `snprintf` key buffers (16→32); geo-settings reply now escapes into temporaries and appends with checked calls (same bytes)
+- `src/ui/page_apps.c` — copy app name/profile to locals before formatting the launch toast (same text)
+- `tests/test_history.c`, `tests/test_resolved.c` — stop ignoring `write`/`fread` results (fortify `-Werror` in Release)
+- `.gitignore`, `docs/PROGRESS.md` — ignore `build-pkg/`/`build-win/`; M13.2 status
+
+**How I verified it**
+- Release packaging build: `cmake -S . -B build-pkg -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release && cmake --build build-pkg -j` → succeeds (after the -Werror fixes above); `ctest --test-dir build-pkg` → 53 passed, 1 skipped.
+- Staged install: `DESTDIR=/tmp/opencode/m132-stage cmake --install build-pkg` → contains the 5 `/usr/bin` programs, `/usr/libexec/maskwright-native-host`, the systemd unit with `ExecStart=/usr/bin/maskwright-daemon`, both native-messaging manifests (Firefox in the mozilla dir, Chromium under `etc/opt/chrome/...`, both pointing at `/usr/libexec/maskwright-native-host`), the extension for both browsers, and the four docs.
+- Package: `(cd build-pkg && cpack -G DEB)` → `maskwright-0.1.0-Linux-Runtime.deb`; `dpkg-deb -I` shows `Package: maskwright`, `Version: 0.1.0`, `Architecture: amd64`; `dpkg-deb -c` lists 46 entries and zero CUI library/header files.
+- Regressions: Debug build `cmake --build build -j` + `ctest --test-dir build` → 53 passed, 1 skipped; Windows cross-build `cmake --build build-win -j` → succeeds.
+
+**How YOU can verify it**
+```
+cmake -S . -B build-pkg -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
+cmake --build build-pkg -j && (cd build-pkg && cpack -G DEB)
+dpkg-deb -I build-pkg/*.deb        # Package: maskwright, Version: 0.1.0
+dpkg-deb -c build-pkg/*.deb        # binaries, unit, manifests, extension, docs; no libcui
+```
+
+**UI delivered**
+None needed — packaging and docs only. No user-facing behavior changed (the three code restructures above render/send identical bytes; the launcher change only refuses a launch that previously would have run with wrong privileges).
+
+**Not tested / known gaps**
+- The .deb was inspected (`dpkg-deb -I/-c`) but **not installed** on a clean machine — installing it here would mean root/system changes on your host, so first-install behavior (including `systemctl enable` flow) is unverified. The unit is deliberately not auto-enabled by the package.
+- **No AppImage.** `appimagetool`/`linuxdeploy` are not installed and adding/downloading such tooling needs your approval as a new dependency; a hand-rolled fake AppImage would be dishonest. The DEB is the installer for now.
+- No TGZ package either: CPack's TGZ generator mishandles the absolute `/etc/opt/chrome` manifest destination (it tried to write the real `/etc`). A tarball can be made from a DESTDIR-staged install; noted in CMake.
+- Windows gets no installer (no NSIS/WiX): the Windows binaries remain build-tree artifacts until the VPS verification happens.
+- Pre-existing: the Chromium native-messaging manifest still contains the placeholder extension id (`aaaa…`), so Chromium will refuse the connection until the real key-derived id is set — already documented in CMake; unchanged here.
+- The DEB declares no `Depends:` (CPack warned); it assumes the usual run-time libraries (curl, OpenSSL, sodium, maxminddb, X11) are present, true on most desktops but not enforced.
+
+**Risks or decisions I made**
+- Packaging went through a `Runtime` CPack component (package name still `maskwright`) solely to keep CUI's unconditional install rules out of the .deb; `cmake --install` without CPack still installs CUI's files too — harmless but worth knowing.
+- Release-build fixes were kept minimal and behavior-identical except the launcher privilege-drop check, which now fails closed.
+- Maintainer field is `<temporary name> contributors` from the branding variables, so the rename (M13.3) only has to change the variables.
+
+**Proposed next task**
+M13.3: Final name decision and rename. This one is yours to decide first (the name itself), then I do the mechanical rename + grep proof. Not started; waiting for your confirmation of M13.2.
+
+Confirmed by owner: 2026-12-16 (owner chose final name "SteadiPie" for M13.3)

@@ -395,3 +395,44 @@ file(WRITE ${CMAKE_BINARY_DIR}/extension/chromium/overrides-main.js
   "${MZ_OVERRIDES_CORE}${MZ_OVERRIDES_MAIN_BRIDGE}")
 file(WRITE ${CMAKE_SOURCE_DIR}/extension/chromium/overrides-main.js
   "${MZ_OVERRIDES_CORE}${MZ_OVERRIDES_MAIN_BRIDGE}")
+
+# Install layout (M13.2). The generated systemd unit and native-messaging
+# manifests embed CMAKE_INSTALL_FULL_* paths, so packaging builds must
+# configure with -DCMAKE_INSTALL_PREFIX=/usr. Everything below is in the
+# Runtime component; CPack packs only that component, which also keeps
+# CUI's own (unconditional) lib/header install rules out of the package.
+set(CMAKE_INSTALL_DEFAULT_COMPONENT_NAME Runtime)
+install(TARGETS ${MW_PRODUCT_SLUG} ${MW_PRODUCT_SLUG}-daemon
+        ${MW_PRODUCT_SLUG}ctl ${MW_PRODUCT_SLUG}-run ${MW_PRODUCT_SLUG}-hotkey
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(TARGETS ${MW_PRODUCT_SLUG}-native-host
+        RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})
+install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.service
+        DESTINATION lib/systemd/system)
+install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.firefox.json
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/mozilla/native-messaging-hosts
+        RENAME ${MW_PRODUCT_SLUG}_native_host.json)
+install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.chromium.json
+        DESTINATION /etc/opt/chrome/native-messaging-hosts
+        RENAME ${MW_PRODUCT_SLUG}_native_host.json)
+install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/chromium/
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/chromium)
+install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/firefox/
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/firefox)
+install(FILES README.md docs/RECOVERY.md docs/THREAT_MODEL.md docs/WINDOWS.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/${MW_PRODUCT_SLUG})
+
+# CPack: `cpack -G DEB` (Debian installer) from a build configured with
+# -DCMAKE_INSTALL_PREFIX=/usr. Runtime-component only (see above); a plain
+# tarball can be made from a DESTDIR-staged install if needed.
+set(CPACK_PACKAGE_NAME ${MW_PRODUCT_SLUG})
+set(CPACK_PACKAGE_VENDOR "${MW_PRODUCT_NAME} contributors")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
+    "Keeps network identity consistent and leak-free around the current public IP")
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${MW_PRODUCT_NAME} contributors")
+set(CPACK_COMPONENTS_ALL Runtime)
+set(CPACK_DEB_COMPONENT_INSTALL ON)
+set(CPACK_DEBIAN_RUNTIME_PACKAGE_NAME ${MW_PRODUCT_SLUG})
+set(CPACK_DEBIAN_RUNTIME_PACKAGE_MAINTAINER "${MW_PRODUCT_NAME} contributors")
+set(CPACK_GENERATOR "DEB")
+include(CPack)

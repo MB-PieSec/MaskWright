@@ -35,7 +35,9 @@ static void corrupt_byte(const char *path)
     if (lseek(fd, -1, SEEK_END) >= 0 && read(fd, &byte, 1) == 1) {
         byte ^= 0x01;
         (void)lseek(fd, -1, SEEK_END);
-        (void)write(fd, &byte, 1);
+        if (write(fd, &byte, 1) != 1) {
+            /* best-effort corruption helper; nothing to report */
+        }
     }
     (void)close(fd);
 }
@@ -49,8 +51,10 @@ static void copy_file(const char *from, const char *to)
 
     if (in < 0 || out < 0)
         return;
-    while ((n = read(in, buf, sizeof buf)) > 0)
-        (void)write(out, buf, (size_t)n);
+    while ((n = read(in, buf, sizeof buf)) > 0) {
+        if (write(out, buf, (size_t)n) < 0)
+            break;
+    }
     (void)close(in);
     (void)close(out);
 }

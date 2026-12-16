@@ -106,11 +106,14 @@ static void test_live_tables(void)
 
     if (!f)
         return;
-    (void)fread(v4buf, 1, sizeof v4buf - 1, f);
+    if (fread(v4buf, 1, sizeof v4buf - 1, f) == 0) {
+        /* empty route table; the scan below just finds nothing */
+    }
     fclose(f);
     f = fopen("/proc/net/ipv6_route", "r");
     if (f) {
-        (void)fread(v6buf, 1, sizeof v6buf - 1, f);
+        if (fread(v6buf, 1, sizeof v6buf - 1, f) == 0) {
+        }
         fclose(f);
     }
     n = mw_resolved_scan(v4buf, v6buf, names, MW_RESOLVED_MAX_LINKS);

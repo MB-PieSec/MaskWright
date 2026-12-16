@@ -415,7 +415,7 @@ static void reply_error(struct daemon *d, mw_ipc_conn *conn, uint64_t id,
  * length; out is always NUL-terminated. cap must be nonzero. */
 static size_t json_escape(char *out, size_t cap, const char *in, size_t len)
 {
-    size_t i, j = 0;
+    size_t i, k, j = 0;
 
     for (i = 0; i < len; i++) {
         unsigned char ch = (unsigned char)in[i];
@@ -434,10 +434,12 @@ static size_t json_escape(char *out, size_t cap, const char *in, size_t len)
         else if (ch < 0x20)
             continue;
         seq_len = strlen(seq);
+        if (seq_len > 2)
+            seq_len = 2; /* every sequence above is at most two bytes */
         if (j + seq_len >= cap)
             break;
-        memcpy(out + j, seq, seq_len);
-        j += seq_len;
+        for (k = 0; k < seq_len; k++)
+            out[j++] = seq[k];
     }
     out[j] = '\0';
     return j;
@@ -943,7 +945,7 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
 
     cfg.pin_count = 0;
     for (i = 0; i < count; i++) {
-        char key[16];
+        char key[32];
         const char *text;
 
         (void)snprintf(key, sizeof key, "pin%llu", (unsigned long long)i);
@@ -960,7 +962,7 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         { reply_error(d, conn, id, "bad exempt interface count"); return; }
     cfg.exempt_count = 0;
     for (i = 0; i < count; i++) {
-        char key[16];
+        char key[32];
         const char *name;
 
         (void)snprintf(key, sizeof key, "exempt%llu", (unsigned long long)i);
@@ -3790,23 +3792,28 @@ static void reply_geo_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         return;
     }
     used = (size_t)n;
-    /* Both saved strings are untrusted (CLI or IPC), so escape them. */
-    json_escape(buf + used, sizeof buf - used, d->geo_url_text,
-                strlen(d->geo_url_text));
-    used += strlen(buf + used);
-    n = snprintf(buf + used, sizeof buf - used, "\",\"path\":\"");
-    if (n <= 0 || (size_t)n >= sizeof buf - used) {
-        reply_error(d, conn, id, "geo settings reply too large");
-        return;
-    }
-    used += (size_t)n;
-    json_escape(buf + used, sizeof buf - used, d->geodb_path_text,
-                strlen(d->geodb_path_text));
-    used += strlen(buf + used);
-    n = snprintf(buf + used, sizeof buf - used, "\"}");
-    if (n <= 0 || (size_t)n >= sizeof buf - used) {
-        reply_error(d, conn, id, "geo settings reply too large");
-        return;
+    /* Both saved strings are untrusted (CLI or IPC), so escape them into
+     * temporaries first, then append with checked snprintf calls. */
+    {
+        char url_esc[MW_GEO_URL_MAX * 2];
+        char path_esc[MW_GEO_PATH_MAX * 2];
+
+        json_escape(url_esc, sizeof url_esc, d->geo_url_text,
+                    strlen(d->geo_url_text));
+        n = snprintf(buf + used, sizeof buf - used, "%s\",\"path\":\"",
+                     url_esc);
+        if (n <= 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "geo settings reply too large");
+            return;
+        }
+        used += (size_t)n;
+        json_escape(path_esc, sizeof path_esc, d->geodb_path_text,
+                    strlen(d->geodb_path_text));
+        n = snprintf(buf + used, sizeof buf - used, "%s\"}", path_esc);
+        if (n <= 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "geo settings reply too large");
+            return;
+        }
     }
     (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
 }

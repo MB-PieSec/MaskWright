@@ -200,8 +200,11 @@ static int enter_netns(void)
                       MW_PRODUCT_SLUG, strerror(errno));
         return -1;
     }
-    (void)setgid(gid);
-    (void)setuid(uid);
+    if (setgid(gid) != 0 || setuid(uid) != 0) {
+        (void)dprintf(2, "%s-run: cannot drop to the calling user: %s\n",
+                      MW_PRODUCT_SLUG, strerror(errno));
+        return -1;
+    }
 
     fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) {

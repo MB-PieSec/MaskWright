@@ -161,10 +161,18 @@ static void apps_launch(cui_ctx *ui, const char *socket_path,
     }
     apps->pid[index] = pid;
     apps->running[index] = 1;
-    (void)snprintf(apps->running_profile[index],
-                   sizeof apps->running_profile[index], "%s", a->profile);
-    (void)snprintf(line, sizeof line, text.apps_launched_format, a->name,
-                   a->profile);
+    {
+        char name_copy[MW_APP_NAME_MAX];
+        char profile_copy[MW_APP_PROFILE_MAX];
+
+        memcpy(name_copy, a->name, sizeof name_copy);
+        memcpy(profile_copy, a->profile, sizeof profile_copy);
+        (void)snprintf(apps->running_profile[index],
+                       sizeof apps->running_profile[index], "%s",
+                       profile_copy);
+        (void)snprintf(line, sizeof line, text.apps_launched_format,
+                       name_copy, profile_copy);
+    }
     cui_toast(ui, line, .tone = CUI_TONE_SUCCESS);
 }
 
