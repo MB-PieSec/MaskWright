@@ -1,6 +1,10 @@
 # Never commit local secrets (GitHub token lives here).
 /.env
 
+# Owner-local working files (kept out of the repo on purpose).
+/DESIGN.md
+/AGENTS(1).md
+
 # Build output.
 /build/
 /build-fuzz/

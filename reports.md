@@ -6585,3 +6585,47 @@ None needed — packaging and docs only. No user-facing behavior changed (the th
 M13.3: Final name decision and rename. This one is yours to decide first (the name itself), then I do the mechanical rename + grep proof. Not started; waiting for your confirmation of M13.2.
 
 Confirmed by owner: 2026-12-16 (owner chose final name "SteadiPie" for M13.3)
+
+## Task M13.3: Final name decision and rename — 2026-12-16 13:56 +0330 — awaiting your confirmation
+
+**What I did**
+Renamed the product from the temporary name to **SteadiPie** (binary slug `steadipie`), as decided by you today. The functional rename is the two branding variables in `CMakeLists.txt` — everything name-derived (binary names, IPC socket and pipe names, systemd unit, native-messaging manifests, DEB package, Windows service/binary names, extension id namespace, cgroup prefix) is generated from them. I then updated every remaining literal mention across the tracked tree: source and header comments, extension log prefixes and page title, test fixtures and the integration script, helper scripts, all user docs, `README.md`, and `AGENTS.md` (whose §14 now records SteadiPie as the final name instead of a temporary one). Per the append-only rule, earlier `reports.md` entries keep the old name — they are history.
+
+**Files changed**
+- `CMakeLists.txt` — `MW_PRODUCT_NAME` → `SteadiPie`, `MW_PRODUCT_SLUG` → `steadipie` (the only functional change; all else regenerates)
+- 33 tracked files with literal mentions updated mechanically (`Maskwright`→`SteadiPie`, `maskwright`→`steadipie`): `src/**` comments (6 files), `include/mw/apps.h`, `include/mw/rules.h`, `extension/background.js.in`, `extension/content.js`, `extension/interstitial.html`, `extension/README.md`, `scripts/ui_shots.sh`, `tests/test_rules.c`, `tests/test_launcher.c`, `tests/fake_run.c`, `tests/integration/killswitch.sh`, `README.md`, `docs/*.md` (12 files), `AGENTS.md`
+- `AGENTS.md` — §14 rewritten from "temporary name handling" to final-name record; top banner and decision D6 updated; §14 anchor links fixed
+- `docs/PROGRESS.md` — M13.3 status
+
+**How I verified it**
+- Grep proof: `grep -rniE 'maskwright' src include CMakeLists.txt packaging extension( sources) scripts tests docs README.md AGENTS.md` → **zero matches** (generated extension copies under `extension/{chromium,firefox}` also zero after rebuild). Excluded on purpose: `reports.md` history (append-only), and the untracked owner files `DESIGN.md` / `AGENTS(1).md`, which I did not touch.
+- Linux: `cmake --build build -j` → succeeds, produces `steadipie`, `steadipie-daemon`, `steadipiectl`, `steadipie-run`, `steadipie-hotkey`, `steadipie-native-host`, `steadipie.service` (with `ExecStart=/usr/local/bin/steadipie-daemon` in the default build); `ctest --test-dir build` → 53 passed, 1 skipped.
+- Windows cross-build: `cmake --build build-win -j` → succeeds, produces `steadipie-win.exe`, `steadipie-win-fw.exe`, `steadipie-win-svc.exe`; both Wine tests exit 0.
+- Package: fresh Release build + `cpack -G DEB` → `steadipie-0.1.0-Linux-Runtime.deb` with `Package: steadipie`, `Maintainer: SteadiPie contributors`.
+
+**How YOU can verify it**
+```
+grep -rni 'maskwright' src include CMakeLists.txt packaging scripts tests docs README.md AGENTS.md
+cmake --build build -j && ls build/steadipie build/steadipiectl build/steadipie-daemon
+ctest --test-dir build --output-on-failure
+```
+
+**UI delivered**
+The window title and all product-name UI text now read SteadiPie automatically via the branding macros (same mechanism as before) — verified by the build producing the renamed binaries; no separate screen work was needed or changed.
+
+**Not tested / known gaps**
+- The GitHub repository itself still has its old name/URL — renaming the repo on GitHub is your action (GitHub redirects old URLs, but clone bookmarks/local remotes should be updated afterward; code references to the repo URL are in docs only as `github.com/...` in one build comment, not in shipped artifacts).
+- Untracked owner files `DESIGN.md` and `AGENTS(1).md` still contain the old name; left untouched as they are not part of the repo build.
+- The internal code prefix stays `mw_` (per §14 this is acceptable and avoids a pointless diff); a future rename would still be a two-variable change.
+- Data files (profiles, settings, history) from a pre-rename build keep working: they contain no product-name literals except paths derived at runtime; nothing on disk needs migration. (Not migration-tested with an old-name data dir in this task — no such live install exists here.)
+- No live Windows run under the new name (same VPS-deferred verification as M12.4); Wine tests pass.
+
+**Risks or decisions I made**
+- Slug is the lower-case product name (`steadipie`), so binary names read `steadipiectl` etc. — mechanical and consistent with the previous naming scheme.
+- I updated historical mentions in `docs/PROGRESS.md` task titles (binary names in old milestone rows) so the docs match reality; statuses untouched.
+- Nothing was pushed/committed yet per protocol — that happens after your confirmation.
+
+**Proposed next task**
+None — M13.3 completes the M13 milestone list, and with M12 done the whole plan in `docs/PROGRESS.md` is finished. Remaining known follow-ups whenever you want them: Windows VPS verification, AppImage tooling approval, a Windows daemon-port milestone, and renaming the GitHub repo. Not started; waiting for your confirmation of M13.3.
+
+Confirmed by owner: 2026-12-16

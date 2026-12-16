@@ -1,5 +1,5 @@
 /* Windows firewall control tool (M12.2): dry-run, armed apply with a revert
- * timer, status and disarm, mirroring the Linux `maskwrightctl fw` safety
+ * timer, status and disarm, mirroring the Linux `steadipiectl fw` safety
  * rules while there is no Windows daemon or CLI yet. Disarm is always local. */
 #include <mw/branding.h>
 #include <mw/err.h>

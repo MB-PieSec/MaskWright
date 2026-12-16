@@ -24,7 +24,7 @@ if [ "${1:-}" != "--inside" ]; then
     bin=${MW_BIN_DIR:-$root/build}
     self="$here/$(basename "$0")"
 
-    for f in maskwright-daemon maskwrightctl; do
+    for f in steadipie-daemon steadipiectl; do
         [ -x "$bin/$f" ] || {
             echo "missing $bin/$f; build first: cmake --build build -j" >&2
             exit 1
@@ -71,8 +71,8 @@ fi
 W=${MW_WORK:?}
 B=${MW_BIN:?}
 H=${MW_HERE:?}
-D=$B/maskwright-daemon
-C=$B/maskwrightctl
+D=$B/steadipie-daemon
+C=$B/steadipiectl
 SLUG=${D##*/}
 SLUG=${SLUG%-daemon}
 PASS=0

@@ -19,7 +19,7 @@ fields; the UI can replace them while the daemon runs.
 ## What runs today
 
 ```
-maskwright-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
+steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
 ```
 
 - Plain DNS over **UDP only**, one upstream, no cache, no recursion of its own.
@@ -46,7 +46,7 @@ maskwright-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
   ruleset explicitly drops direct UDP/TCP port 53 and UDP/TCP port 853.
   The daemon's marked upstream sockets remain the only DNS/DoT path; loopback
   clients reach the local forwarder. This is a v1 rule, not an arbitrary-DoH
-  hostname block (M4.5). `maskwrightctl fw dry-run --dns-takeover` prints it.
+  hostname block (M4.5). `steadipiectl fw dry-run --dns-takeover` prints it.
 - **Nothing is logged per query.** Browsing hostnames never reach the event
   log; only the startup line, upstream failures, the shutdown line, and one
   line per newly blocked site (see below) appear.
@@ -72,7 +72,7 @@ Not every name is a site:
 
 Known limits: only the first question of a packet is checked; a name that is
 itself a public suffix or longer than a history record is forwarded unchecked;
-and `maskwright-run`-style per-app intent is not distinguished.
+and `steadipie-run`-style per-app intent is not distinguished.
 
 ## Acting on a blocked site (M7.4)
 
@@ -98,7 +98,7 @@ visible warning that the export is not encrypted.
 ## DNS-over-HTTPS upstream (M4.5a)
 
 ```
-maskwright-daemon --dns-listen 127.0.0.1:53 \
+steadipie-daemon --dns-listen 127.0.0.1:53 \
     --dns-doh https://203.0.113.9:443/dns-query
 ```
 
@@ -122,7 +122,7 @@ maskwright-daemon --dns-listen 127.0.0.1:53 \
 ## DNS-over-TLS upstream (M4.5b)
 
 ```
-maskwright-daemon --dns-listen 127.0.0.1:53 \
+steadipie-daemon --dns-listen 127.0.0.1:53 \
     --dns-dot one.one.one.one:853
 ```
 
@@ -140,7 +140,7 @@ maskwright-daemon --dns-listen 127.0.0.1:53 \
 ## Pointing the system at it (M4.2a)
 
 ```
-maskwright-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53 \
+steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53 \
     --dns-takeover
 ```
 
@@ -162,8 +162,8 @@ maskwright-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53 \
 - **Crash recovery:** if the daemon dies, the backup stays behind and the file
   keeps pointing at the dead forwarder (fail closed: no DNS until you fix it).
   The next daemon start restores it first; otherwise run
-  `maskwrightctl dns-restore` (root, works with no daemon), or
-  `maskwrightctl dns-restore /path/to/resolv.conf` for `--resolvconf` runs.
+  `steadipiectl dns-restore` (root, works with no daemon), or
+  `steadipiectl dns-restore /path/to/resolv.conf` for `--resolvconf` runs.
 - `--allow-ipv6-tunnel` is a kill-switch firewall option for IPv6-capable VPNs.
   By default the blocked ruleset drops every IPv6 packet. The opt-in adds
   interface-name globs for `tun*`, `wg*`, `ppp*`, `tap*`, and the common Linux

@@ -1,4 +1,4 @@
-# Maskwright (temporary name)
+# SteadiPie
 
 A desktop app that keeps your network identity **consistent and leak-free
 around the connection you already have**. It does not spoof your IP address
@@ -6,9 +6,9 @@ and it is not a VPN client: it watches your public IP, aligns DNS, IPv6,
 WebRTC, timezone, locale and browser behaviour to it, and blocks traffic if
 the connection changes or drops unexpectedly (kill switch).
 
-> **The name is temporary and will change before release** (see `AGENTS.md`
-> §14). Everything name-derived comes from one place in the build, so the
-> rename is a build-variable change, not a hunt through the code.
+> Product and binary names come from one place in the build
+> (`MW_PRODUCT_NAME` / `MW_PRODUCT_SLUG` in `CMakeLists.txt`, see
+> `AGENTS.md` §14), so they never appear as literals in code.
 
 ## Status
 
@@ -38,8 +38,8 @@ ctest --test-dir build --output-on-failure
 The daemon does the privileged work; the window only talks to it:
 
 ```
-./build/maskwright-daemon --endpoint https://your-ip-echo.example/ &
-./build/maskwright
+./build/steadipie-daemon --endpoint https://your-ip-echo.example/ &
+./build/steadipie
 ```
 
 On first run, pick your own IP-check endpoints in Settings → Network (see
@@ -55,24 +55,24 @@ cmake --build build-pkg -j
 sudo cmake --install build-pkg          # or: (cd build-pkg && cpack -G DEB)
 ```
 
-`cpack -G DEB` produces a Debian package (`maskwright` 0.1.0). There is
+`cpack -G DEB` produces a Debian package (`steadipie` 0.1.0). There is
 no AppImage yet (the tooling to build one is not part of the repo).
 Installing places the binaries in `/usr/bin` (native host in `/usr/libexec`),
 the systemd unit in `/usr/lib/systemd/system` (**not enabled for you** —
 enable it deliberately, see “Recovery” below), native-messaging manifests
 for Firefox/Chromium, the unpacked browser extension under
-`/usr/share/maskwright/extension/`, and these docs under
-`/usr/share/doc/maskwright/`.
+`/usr/share/steadipie/extension/`, and these docs under
+`/usr/share/doc/steadipie/`.
 
 ## Safety first
 
 Firewall work can lock you out of your own machine. The built-in guards:
 
-- `maskwrightctl fw dry-run` prints the ruleset without applying it.
-- `maskwrightctl fw apply` **requires** `--dev-revert-after=<seconds>` and
+- `steadipiectl fw dry-run` prints the ruleset without applying it.
+- `steadipiectl fw apply` **requires** `--dev-revert-after=<seconds>` and
   removes the rules again after that time unless you confirm keeping them.
-- `maskwrightctl disarm` removes the kill-switch rules locally at any time
-  (needs root). On Windows: `maskwright-win-fw.exe disarm` (elevated).
+- `steadipiectl disarm` removes the kill-switch rules locally at any time
+  (needs root). On Windows: `steadipie-win-fw.exe disarm` (elevated).
 
 If anything goes wrong, start with `docs/RECOVERY.md`.
 

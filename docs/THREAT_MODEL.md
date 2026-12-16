@@ -54,7 +54,7 @@ public IP. It does not change the IP; it aligns everything around it.
   does confirm what DNS was in use, so "dns-restore" removes it. A crash leaves
   the system pointed at a dead forwarder: DNS stops rather than falling back to
   a resolver outside the tunnel, which is the fail-closed choice and is fixed
-  by the next start or `maskwrightctl dns-restore`.
+  by the next start or `steadipiectl dns-restore`.
 - The resolved takeover (M4.2b) runs `resolvectl` with an argument vector (never
   a shell) and reads nothing from its output. It changes transient per-link DNS
   on default-route interfaces only, puts it back with `resolvectl revert`, and
@@ -141,7 +141,7 @@ public IP. It does not change the IP; it aligns everything around it.
   not measured yet: the leak self-test (M11.1/M11.2) reports the browser
   fact as SKIP, it is not assumed here.
 
-- Hardened browser launch (M10.5): `maskwright-run --browser …` starts
+- Hardened browser launch (M10.5): `steadipie-run --browser …` starts
   Firefox/Chromium through the Tier 2 launcher with a dedicated
   per-profile browser directory (mode 0700) and preset prefs/flags
   (Firefox `user.js`; Chromium `--user-data-dir`/`--lang` only — its
@@ -166,7 +166,7 @@ public IP. It does not change the IP; it aligns everything around it.
   the hard halt when the resolver is in the path), subframe navigations
   are not reported, and a checked mismatch needs a known current IP.
 
-- Leak self-test (M11.1): `maskwrightctl selftest` compares the daemon's own
+- Leak self-test (M11.1): `steadipiectl selftest` compares the daemon's own
   view of the world (public IP and pinned expectation, global IPv6 addresses,
   local resolver and takeover state, system timezone, kill-switch state and
   installed rules, extension activity) and prints PASS/FAIL/WARN/SKIP with a
@@ -215,22 +215,22 @@ public IP. It does not change the IP; it aligns everything around it.
   does not cover: each listed service learns the IP, sources disagree and
   can be wrong, and a site redesign silently turns that source unknown.
 
-- Global panic hotkey (M11.5): an optional X11 helper (`maskwright-hotkey`,
+- Global panic hotkey (M11.5): an optional X11 helper (`steadipie-hotkey`,
   off until started from Settings) grabs Super+Shift+P on the root window
   and sends the daemon the ordinary panic command over IPC — same trust as
   the UI button, no new daemon surface. It runs as the user's own session,
   is visible as its own process, and stops on SIGTERM. What this does not
   cover: autostart/packaging (M13.2), and Wayland, where the grab cannot
   see the session (the documented path there is a desktop shortcut bound
-  to `maskwrightctl panic`, see `docs/HOTKEY.md`).
+  to `steadipiectl panic`, see `docs/HOTKEY.md`).
 
-- Windows window (M12.1 smoke build, extended in M12.3): `maskwright-win.exe`
+- Windows window (M12.1 smoke build, extended in M12.3): `steadipie-win.exe`
   is a CUI window linked against the named-pipe IPC and timezone code. It
   never runs privileged itself; it talks to the service (`-win-svc`) only and
   shows a red unreachable state when the service is down. It originated as
   the M12.1 toolchain smoke window (MinGW-w64/Wine result in
   `docs/WINDOWS.md`); there is still no full daemon port behind it.
-- Windows WFP backend (M12.2): `maskwright-win-fw.exe` owns a persistent WFP
+- Windows WFP backend (M12.2): `steadipie-win-fw.exe` owns a persistent WFP
   provider/sublayer and deterministic filter keys (block all at ALE auth
   connect/accept for v4/v6, permits for loopback, pinned endpoints, optional
   LAN and exempt interface aliases). Every object is persistent, so BFE

@@ -1,4 +1,4 @@
-/* maskwrightctl: small IPC client, plus local firewall commands. */
+/* steadipiectl: small IPC client, plus local firewall commands. */
 #define _POSIX_C_SOURCE 200809L
 
 #include <mw/branding.h>

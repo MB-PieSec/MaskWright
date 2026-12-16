@@ -22,7 +22,7 @@
  *            domain:  one hostname, optionally with a leading "*."
  *            app:     launcher/Tier-2 key (an executable name or path)
  *            cgroup:  cgroup v2 path relative to the root, for example
- *                     "maskwright.slice/mw-home.scope"
+ *                     "steadipie.slice/mw-home.scope"
  *   action   profile | ip | block | direct
  *   target   profile: profile name (existence is the caller's check)
  *            ip:      one IPv4/IPv6 literal (canonicalized) or a two-letter

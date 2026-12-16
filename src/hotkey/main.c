@@ -5,7 +5,7 @@
  * to the daemon socket, and is started/stopped from the Settings screen or
  * by hand. On Wayland there is no X11 grab to take, so it says so and
  * exits; use the desktop environment's own custom-shortcut feature to run
- * `maskwrightctl panic` there instead. */
+ * `steadipiectl panic` there instead. */
 #define _POSIX_C_SOURCE 200809L
 
 #include <mw/branding.h>

@@ -1,13 +1,13 @@
 # Leak self-test (F13, M11.1)
 
-`maskwrightctl selftest` asks the daemon to compare what the machine claims to
+`steadipiectl selftest` asks the daemon to compare what the machine claims to
 be with what it actually is. Each check prints **PASS**, **FAIL**, **WARN** or
 **SKIP**, a plain explanation, and a fix step. Nothing is changed by a run
 except the event log, which gets one summary line.
 
 ```
-maskwrightctl selftest          # the checks
-maskwrightctl selftest --drill  # also prove a simulated drop blocks
+steadipiectl selftest          # the checks
+steadipiectl selftest --drill  # also prove a simulated drop blocks
 ```
 
 The command exits `0` when no check failed (warnings do not fail) and `1` when
@@ -20,17 +20,17 @@ your real firewall:
 
 ```
 d=/tmp/mw-selftest && rm -rf $d && mkdir -p $d
-./build/maskwright-daemon --socket $d/daemon.sock --log $d/events.log \
+./build/steadipie-daemon --socket $d/daemon.sock --log $d/events.log \
   --profiles $d/profiles.conf --rules $d/rules.conf --apps $d/apps.conf \
   --history $d/history.bin --config $d/settings.conf \
   --kill-switch --expect-ip 198.51.100.7 --fw-backend mock & dp=$!
 sleep 1
-./build/maskwrightctl --socket $d/daemon.sock selftest --drill; echo "exit=$?"
+./build/steadipiectl --socket $d/daemon.sock selftest --drill; echo "exit=$?"
 kill $dp
 ```
 
 To check a daemon you started yourself, pass its socket:
-`maskwrightctl --socket /path/to/daemon.sock selftest`.
+`steadipiectl --socket /path/to/daemon.sock selftest`.
 
 ## Checks
 
@@ -67,7 +67,7 @@ VPN. It proves the wiring and the generated ruleset, not that the host kernel
 accepted a real table; the daemon's normal startup already applies the real
 rules, and the `kill-switch` check looks at what the real backend reports.
 
-`maskwrightctl selftest` asks for one check per request (`index=N`) because the
+`steadipiectl selftest` asks for one check per request (`index=N`) because the
 IPC JSON is flat and has a member cap; the command pages through them.
 
 ## The screen

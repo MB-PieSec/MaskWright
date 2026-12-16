@@ -1,6 +1,6 @@
-# AGENTS.md — Maskwright (TEMPORARY NAME)
+# AGENTS.md — SteadiPie
 
-> **The name "Maskwright" is TEMPORARY.** A final name has not been chosen. Never hardcode it. See [§14 Naming](#14-naming-temporary-name-handling).
+> **The final product name is "SteadiPie"** (chosen 2026-12-16, task M13.3; binary slug `steadipie`). Never hardcode it — it comes from the branding variables. See [§14 Naming](#14-naming).
 
 This file is the single source of truth for any AI coding agent working on this project. Read it fully before doing anything. If a request from the owner conflicts with this file, say so and ask which one wins. Do not silently pick.
 
@@ -120,7 +120,7 @@ Three parts, plus a CLI:
 │  UI app  (CUI, normal user)│◄────►│  Daemon  (privileged)    │
 └────────────────────────────┘ IPC  │  - IP monitor            │
 ┌────────────────────────────┐      │  - firewall / kill switch│
-│  CLI  (maskwrightctl)      │◄────►│  - DNS resolver/forwarder│
+│  CLI  (steadipiectl)      │◄────►│  - DNS resolver/forwarder│
 └────────────────────────────┘      │  - profiles & rules      │
 ┌────────────────────────────┐      │  - encrypted history     │
 │  Browser extension         │      │  - timezone manager      │
@@ -167,7 +167,7 @@ src/core/leakcheck.c   self-test
 src/launcher/          per-app launcher (Tier 2)
 src/native_host/       native messaging host for the extension
 src/ui/                CUI application
-src/cli/               maskwrightctl
+src/cli/               steadipiectl
 extension/             WebExtension
 tests/                 unit + integration
 docs/                  PROGRESS.md, decisions, user docs
@@ -187,7 +187,7 @@ This is how the app handles browsers *and* native apps:
 | **2. Process** | Apps launched through the app | Timezone/locale env vars, per-app firewall rules (cgroup on Linux, app-path on Windows), optional network namespace |
 | **3. Browser** | Browsers only | Geolocation, WebRTC, per-site timezone, fingerprint consistency |
 
-Native desktop apps (terminal tools, Electron apps, and so on) get Tier 1 automatically. Tier 2 applies only when launched through `maskwright-run <profile> -- <command>`. Be honest about this in the UI: "protected at network level" vs "fully profiled."
+Native desktop apps (terminal tools, Electron apps, and so on) get Tier 1 automatically. Tier 2 applies only when launched through `steadipie-run <profile> -- <command>`. Be honest about this in the UI: "protected at network level" vs "fully profiled."
 
 ---
 
@@ -297,7 +297,7 @@ A profile bundles: expected IP/region (or "follow current"), timezone mode, loca
 
 ### F13. Leak self-test
 
-One button and one CLI command (`maskwrightctl selftest`). Compares: public IP (v4 and v6), DNS resolver seen, WebRTC candidates, timezone, locale/`Accept-Language`, and kill-switch rule presence. Report PASS/FAIL per check with a plain explanation of any mismatch and how to fix it. Include a **kill switch drill** that simulates interface loss in a safe, reversible way.
+One button and one CLI command (`steadipiectl selftest`). Compares: public IP (v4 and v6), DNS resolver seen, WebRTC candidates, timezone, locale/`Accept-Language`, and kill-switch rule presence. Report PASS/FAIL per check with a plain explanation of any mismatch and how to fix it. Include a **kill switch drill** that simulates interface loss in a safe, reversible way.
 
 ### F14. Locale and language consistency
 
@@ -330,11 +330,11 @@ Append-only, local, with severity levels. Records every state change, rule appli
 
 ### F21. Panic
 
-One action that instantly blocks all traffic and reverts timezone: UI button, `maskwrightctl panic`, and an optional keyboard shortcut. CUI shortcuts work only while the window is focused; a global hotkey needs a separate session helper, so that is a later, separately approved task.
+One action that instantly blocks all traffic and reverts timezone: UI button, `steadipiectl panic`, and an optional keyboard shortcut. CUI shortcuts work only while the window is focused; a global hotkey needs a separate session helper, so that is a later, separately approved task.
 
 ### F22. Per-app rules and launcher (Tier 2)
 
-- `maskwright-run <profile> -- <cmd> [args]`: launches the app in a dedicated cgroup (Linux cgroup v2) so firewall rules can match it, sets `TZ`/`LANG`/`LC_*` from the profile, and optionally launches it in a network namespace.
+- `steadipie-run <profile> -- <cmd> [args]`: launches the app in a dedicated cgroup (Linux cgroup v2) so firewall rules can match it, sets `TZ`/`LANG`/`LC_*` from the profile, and optionally launches it in a network namespace.
 - Windows later: WFP app-path conditions.
 - Never use `system()` or shell strings. Use `execve`-style argument arrays.
 
@@ -378,7 +378,7 @@ Mandatory dev safety features (build these in the first firewall task):
 
 1. **`--dry-run`**: print the ruleset without applying it.
 2. **`--dev-revert-after=<seconds>`**: apply rules, then automatically remove them after N seconds unless confirmed. Use this for every manual test.
-3. **`maskwrightctl disarm`**: emergency removal of the kill switch, always available locally.
+3. **`steadipiectl disarm`**: emergency removal of the kill switch, always available locally.
 4. **Never test firewall changes on the host network without the revert timer.** Preferred test environments: network namespaces (`ip netns`) or a VM. Ask the owner before touching the host.
 
 ---
@@ -395,7 +395,7 @@ Mandatory dev safety features (build these in the first firewall task):
 
 ## 11. Coding standards
 
-- C99. `snake_case`. Public symbols are prefixed with `mw_` (or the macro-driven prefix, see [§14](#14-naming-temporary-name-handling)). One header per module with a clear contract comment.
+- C99. `snake_case`. Public symbols are prefixed with `mw_` (or the macro-driven prefix, see [§14](#14-naming)). One header per module with a clear contract comment.
 - Functions return explicit error codes (`mw_err`), never silently fail. No global mutable state except in clearly marked singletons (daemon context). No hidden `exit()` inside library code.
 - Keep functions short and single-purpose. Comment *why*, not *what*. Explain every non-obvious OS call.
 - No dead code, no commented-out blocks, no TODOs without a task ID.
@@ -425,7 +425,7 @@ ctest --test-dir build --output-on-failure
 Each numbered item is **one task** and needs owner confirmation before the next ([§0](#0-the-most-important-rule-task-confirmation-protocol)). Create `docs/PROGRESS.md` from this list in task M0.1. The agent may propose splitting a task but not merging tasks.
 
 **M0: Foundation**
-- M0.1 Repo scaffold, CMake, compiler flags, `docs/PROGRESS.md`, `docs/THREAT_MODEL.md` stub, branding macro ([§14](#14-naming-temporary-name-handling))
+- M0.1 Repo scaffold, CMake, compiler flags, `docs/PROGRESS.md`, `docs/THREAT_MODEL.md` stub, branding macro ([§14](#14-naming))
 - M0.2 Add CUI (pinned), a hello window, confirm it builds and runs on Linux
 - M0.3 Common library: logging, error codes, safe memory helpers, config loader
 - M0.4 Test harness + CI-style script (`ctest`, ASan/UBSan debug preset)
@@ -434,7 +434,7 @@ Each numbered item is **one task** and needs owner confirmation before the next 
 - M1.1 Daemon skeleton, main loop, signal handling, systemd unit (not enabled yet)
 - M1.2 IPC server/client library (Unix socket, `SO_PEERCRED`, framing, versioning)
 - M1.3 IPC parser unit tests + fuzz target
-- M1.4 `maskwrightctl status` talking to the daemon
+- M1.4 `steadipiectl status` talking to the daemon
 
 **M2: IP monitor**
 - M2.1 Interface enumeration + tunnel/physical classification + netlink events
@@ -504,7 +504,7 @@ Each numbered item is **one task** and needs owner confirmation before the next 
 - M10.7 UI: browser protection panel (extension status, mode choice, hardened launch)
 
 **M11: Verification and extras**
-- M11.1 Leak self-test + kill switch drill (daemon + `maskwrightctl selftest`)
+- M11.1 Leak self-test + kill switch drill (daemon + `steadipiectl selftest`)
 - M11.2 UI: Leak test screen with a run button, PASS/FAIL per check, plain-language explanation and fix steps for each failure, and a safe kill switch drill button
 - M11.3 Reconnect command + endpoint pinning (daemon) and its settings UI
 - M11.4 IP reputation check (optional, off by default) and its settings toggle with the "what will be sent" notice
@@ -519,19 +519,18 @@ Each numbered item is **one task** and needs owner confirmation before the next 
 **M13: Hardening and release**
 - M13.1 Security review pass, threat model update, fuzzing run
 - M13.2 Packaging (deb/AppImage/installer), user docs, recovery guide
-- M13.3 Final name decision and rename ([§14](#14-naming-temporary-name-handling))
+- M13.3 Final name decision and rename ([§14](#14-naming))
 
 ---
 
-## 14. Naming (temporary name handling)
+## 14. Naming
 
-**"Maskwright" is a temporary working name.** It is likely to change. To make renaming painless:
+**"SteadiPie" is the final product name** (chosen by the owner 2026-12-16, task M13.3). The machinery below stays, so any future rename remains a two-variable change:
 
 - Define the product name, binary names, and file paths from **one place**: `include/mw/branding.h` (C macros) and a single CMake variable (`MW_PRODUCT_NAME`, `MW_PRODUCT_SLUG`).
 - **Never write the product name as a string literal elsewhere** in code, UI text, socket paths, systemd units, or manifests. Use the macros/variables. Generate files like the systemd unit and native messaging manifests from templates.
 - The internal code prefix `mw_` is acceptable and does not need to change with the name.
-- Do not create marketing text, logos, or domain/package-name assumptions until the name is final.
-- In task M13.3, the agent performs the rename by changing the branding variables and regenerating files, then proves no old-name literals remain (`grep`).
+- M13.3 performed the rename from the temporary name by changing the branding variables, regenerating files, and proving no old-name literals remain in code (`grep` over `src/`, `include/`, `CMakeLists.txt`, `packaging/`, `extension/` sources, `scripts/`, `tests/`). Historical entries in `reports.md` keep the old name.
 
 ---
 
@@ -544,7 +543,7 @@ Each numbered item is **one task** and needs owner confirmation before the next 
 | D3 | History key storage (passphrase only vs OS keyring) | M7.1 |
 | D4 | Preferred IP-check endpoints / own server | M2.2 |
 | D5 | Fuzzing tool (libFuzzer vs AFL) | M1.3 |
-| D6 | Final product name | M13.3 |
+| D6 | Final product name — **decided: SteadiPie (2026-12-16)** | M13.3 |
 
 ---
 

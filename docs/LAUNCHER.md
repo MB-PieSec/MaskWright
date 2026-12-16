@@ -1,10 +1,10 @@
 # Per-app launcher (Tier 2, M9.1)
 
 ```
-maskwright-run [--socket PATH] [--cgroup-root PATH] [--netns] <profile> -- <command> [args...]
+steadipie-run [--socket PATH] [--cgroup-root PATH] [--netns] <profile> -- <command> [args...]
 ```
 
-`maskwright-run` starts one command under a named profile. It asks the daemon
+`steadipie-run` starts one command under a named profile. It asks the daemon
 for the profile list (the daemon is the authority), then:
 
 - **Timezone:** sets `TZ` from the profile — its custom IANA id, or the
@@ -14,9 +14,9 @@ for the profile list (the daemon is the authority), then:
   warns and inherits instead of failing.
 - **Locale:** when the profile has a locale, sets `LANG` and `LC_ALL` to it.
 - **Cgroup:** before launching, the launcher asks the daemon (`launch-prep`)
-  to prepare `/sys/fs/cgroup/maskwright-run/<profile>/` and hand it to the
+  to prepare `/sys/fs/cgroup/steadipie-run/<profile>/` and hand it to the
   calling user (M9.2), then puts the child in it. Per-app firewall rules
-  (`cgroup|maskwright-run/<profile>|block|`) match that group with nftables'
+  (`cgroup|steadipie-run/<profile>|block|`) match that group with nftables'
   `socket cgroupv2` expression. If preparation or joining fails, the launcher
   warns and runs with only the environment: grouping is best effort because
   the cgroup tree is normally root-owned and delegation has to be arranged by
@@ -60,7 +60,7 @@ after a UI restart).
 
 ## Hardened browser launch (M10.5)
 
-`maskwright-run --browser firefox|chromium <profile> -- [args...]` launches
+`steadipie-run --browser firefox|chromium <profile> -- [args...]` launches
 that browser kind with a dedicated per-profile browser directory and preset
 prefs/flags, everything else (env, cgroup, netns) unchanged. See
 [docs/BROWSER.md](BROWSER.md).

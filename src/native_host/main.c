@@ -1,4 +1,4 @@
-/* maskwright-native-host: bridge between the browser extension and the
+/* steadipie-native-host: bridge between the browser extension and the
  * daemon (Tier 3, F-section 7, M10.1).
  *
  * Browsers speak native messaging on stdio: a 4-byte little-endian length

@@ -1,10 +1,10 @@
 # Native messaging host (Tier 3 bridge, M10.1)
 
 ```
-browser extension ⇄ (stdio, length-prefixed JSON) ⇄ maskwright-native-host ⇄ (IPC) ⇄ daemon
+browser extension ⇄ (stdio, length-prefixed JSON) ⇄ steadipie-native-host ⇄ (IPC) ⇄ daemon
 ```
 
-`maskwright-native-host` is the browser extension's only path to the daemon
+`steadipie-native-host` is the browser extension's only path to the daemon
 (AGENTS.md §7). Browsers speak native messaging on stdio: a 4-byte
 little-endian length followed by that many bytes of JSON, in both
 directions. The host:

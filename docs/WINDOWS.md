@@ -2,9 +2,9 @@
 
 Status: **CUI window, WFP firewall backend (kill switch and per-app rules),
 and the service with named-pipe IPC and the timezone backend.**
-`maskwright-win.exe` shows the service state and the timezone controls;
-`maskwright-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
-`maskwright-win-svc.exe` is the Windows service (M12.3). The full Linux
+`steadipie-win.exe` shows the service state and the timezone controls;
+`steadipie-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
+`steadipie-win-svc.exe` is the Windows service (M12.3). The full Linux
 application (IP monitor, profiles, full daemon) is not ported yet.
 
 ## WFP firewall (M12.2)
@@ -17,20 +17,20 @@ One transaction replaces the previous filters. Every object is persistent, so
 BFE restores the last applied ruleset at boot before the network is up.
 
 Because there is no Windows daemon yet, the safety controls mirror
-`maskwrightctl fw` in a standalone elevated console tool:
+`steadipiectl fw` in a standalone elevated console tool:
 
 ```
-maskwright-win-fw.exe dry-run [--allow-lan] [--pin IP:PORT] [--allow-interface NAME]
-maskwright-win-fw.exe dry-run --app-only --app-block PATH [--app-allow PATH]...
-maskwright-win-fw.exe apply [same] --dev-revert-after=<seconds>
-maskwright-win-fw.exe status
-maskwright-win-fw.exe disarm
+steadipie-win-fw.exe dry-run [--allow-lan] [--pin IP:PORT] [--allow-interface NAME]
+steadipie-win-fw.exe dry-run --app-only --app-block PATH [--app-allow PATH]...
+steadipie-win-fw.exe apply [same] --dev-revert-after=<seconds>
+steadipie-win-fw.exe status
+steadipie-win-fw.exe disarm
 ```
 
 `apply` refuses to run without `--dev-revert-after`, spawns a detached reverter
 that removes the rules after N seconds unless the operator types `keep`, and
 `disarm` removes them locally at any time (elevated, no daemon). Recovery from
-a persistent ruleset is `maskwright-win-fw.exe disarm` in an elevated prompt.
+a persistent ruleset is `steadipie-win-fw.exe disarm` in an elevated prompt.
 
 The WFP calls were cross-compiled with MinGW-w64; the ruleset render/parse
 logic is unit-tested and also run under Wine. The WFP API itself was **not**
@@ -51,9 +51,9 @@ apply fails and the previous ruleset stays. Rules keep their given order
 (first match wins, via descending filter weights), up to 32 per ruleset.
 
 ```
-maskwright-win-fw.exe dry-run --app-only --app-block C:\Apps\blocked.exe --app-allow C:\Apps\ok.exe
-maskwright-win-fw.exe apply --app-only --app-block C:\Apps\blocked.exe --dev-revert-after=60
-maskwright-win-fw.exe status   (kill-switch state only; app rules are not "armed")
+steadipie-win-fw.exe dry-run --app-only --app-block C:\Apps\blocked.exe --app-allow C:\Apps\ok.exe
+steadipie-win-fw.exe apply --app-only --app-block C:\Apps\blocked.exe --dev-revert-after=60
+steadipie-win-fw.exe status   (kill-switch state only; app rules are not "armed")
 ```
 
 Note that an app-only `apply` replaces a previously applied kill-switch
@@ -87,25 +87,25 @@ The shared state logic (`src/core/tz.c`) is unchanged: the original zone is
 captured before the first change and restored explicitly or when the service
 stops.
 
-The service (`maskwright-win-svc.exe`, `src/win/svc_main.c`) owns the pipe
+The service (`steadipie-win-svc.exe`, `src/win/svc_main.c`) owns the pipe
 and the in-memory timezone state. From an elevated prompt:
 
 ```
-maskwright-win-svc.exe install
-maskwright-win-svc.exe start | stop | status
-maskwright-win-svc.exe uninstall
+steadipie-win-svc.exe install
+steadipie-win-svc.exe start | stop | status
+steadipie-win-svc.exe uninstall
 ```
 
 It registers as an auto-start service running as LocalSystem named with the
 product slug, serves `status`, `tz-status`, `tz-set` and `tz-restore` over
 the pipe, and restores the original timezone on stop/shutdown. Launched
 directly it prints that it must be started by the service manager. The
-Windows window (`maskwright-win.exe`) shows the unreachable state in red
+Windows window (`steadipie-win.exe`) shows the unreachable state in red
 when the service is not running, and otherwise the original/current/applied
 zone with Set zone / Restore original / Refresh controls.
 
 Verified here: the pipe round-trip and timezone validation run under Wine
-(`maskwright-win-test-svc.exe`, exit 0), and the window's unreachable state
+(`steadipie-win-test-svc.exe`, exit 0), and the window's unreachable state
 renders under Wine. The SCM install/start/stop path and a real
 `SetDynamicTimeZoneInformation` were **not** executed on a Windows machine —
 verify them elevated on real Windows (see the owner steps in the M12.3
@@ -126,11 +126,11 @@ cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.
 cmake --build build-win
 ```
 
-This produces `build-win/maskwright-win.exe` (a GUI subsystem binary; no
-console window), `build-win/maskwright-win-fw.exe` (console firewall tool),
-`build-win/maskwright-win-svc.exe` (service host/manager),
-`build-win/maskwright-win-test-wfp.exe` and
-`build-win/maskwright-win-test-svc.exe` (portable tests, linkable and
+This produces `build-win/steadipie-win.exe` (a GUI subsystem binary; no
+console window), `build-win/steadipie-win-fw.exe` (console firewall tool),
+`build-win/steadipie-win-svc.exe` (service host/manager),
+`build-win/steadipie-win-test-wfp.exe` and
+`build-win/steadipie-win-test-svc.exe` (portable tests, linkable and
 runnable under Wine). On Linux the same tree configures and builds exactly as
 before — the Windows guards in `CMakeLists.txt` only skip the Linux-only
 targets (daemon, CLI, launcher, hotkey helper, tests) when the target
@@ -139,7 +139,7 @@ system is Windows.
 To run it without a Windows machine, Wine works:
 
 ```
-CUI_SCREENSHOT=win-hello.png CUI_SCREENSHOT_FRAMES=180 wine build-win/maskwright-win.exe
+CUI_SCREENSHOT=win-hello.png CUI_SCREENSHOT_FRAMES=180 wine build-win/steadipie-win.exe
 ```
 
 ## Native Windows build
@@ -155,7 +155,7 @@ created whenever `WIN32` is true.
   timezone commands. IP monitoring, profiles, history and the rest of the
   Linux daemon surface have no Windows milestone task yet; the kill switch
   and the app rules on Windows are still driven by the standalone
-  `maskwright-win-fw.exe` tool (M12.2/M12.4), with no UI screen for them yet.
+  `steadipie-win-fw.exe` tool (M12.2/M12.4), with no UI screen for them yet.
 - No Windows UI beyond the service/timezone window; the full framed UI
   stays Linux-only until the daemon port above exists.
 - WFP translation is compile-checked only on this Linux host; run it under

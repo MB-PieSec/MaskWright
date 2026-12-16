@@ -1,4 +1,4 @@
-/* maskwright-run: launch one command under a profile (Tier 2, F22, M9.1).
+/* steadipie-run: launch one command under a profile (Tier 2, F22, M9.1).
  *
  * The profile comes from the daemon over IPC (the daemon is the authority for
  * profiles and geo state); this program only turns it into environment

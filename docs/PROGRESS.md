@@ -14,14 +14,14 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M1.1  | Daemon skeleton, main loop, signal handling, systemd unit (not enabled yet)                                                                     | confirmed |
 | M1.2  | IPC server/client library (Unix socket, SO_PEERCRED, framing, versioning)                                                                       | confirmed |
 | M1.3  | IPC parser unit tests + fuzz target                                                                                                             | confirmed |
-| M1.4  | maskwrightctl status talking to the daemon                                                                                                      | confirmed |
+| M1.4  | steadipiectl status talking to the daemon                                                                                                      | confirmed |
 | M2.1  | Interface enumeration + tunnel/physical classification + netlink events                                                                         | confirmed |
 | M2.2  | Public IP querying (configurable endpoints, HTTPS, timeouts)                                                                                    | confirmed |
 | M2.3  | mw_ip_state + change detection + IPC events + event log                                                                                         | confirmed |
 | M2.4a | Geo derivation — online backend                                                                                                                 | confirmed |
 | M2.4b | Geo derivation — offline backend (GeoLite2, user-supplied)                                                                                      | confirmed |
 | M3.1  | Firewall backend interface + mock backend                                                                                                       | confirmed |
-| M3.2a | nftables ruleset generator + `maskwrightctl fw dry-run` (no apply)                                                                              | confirmed |
+| M3.2a | nftables ruleset generator + `steadipiectl fw dry-run` (no apply)                                                                              | confirmed |
 | M3.2b | nftables backend: atomic apply, `--dev-revert-after`, `disarm`                                                                                  | confirmed |
 | M3.3  | Kill switch state machine + unit tests                                                                                                          | confirmed |
 | M3.4  | Wire IP monitor to kill switch; VPN endpoint pinning                                                                                            | confirmed |
@@ -71,7 +71,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M10.5 | Hardened browser profile launcher                                                                                                               | confirmed             |
 | M10.6 | Fingerprint consistency (fixed per-profile seed)                                                                                                | confirmed             |
 | M10.7 | UI: browser protection panel (extension status, mode choice, hardened launch)                                                                   | confirmed             |
-| M11.1 | Leak self-test + kill switch drill (daemon + `maskwrightctl selftest`)                                                                          | confirmed             |
+| M11.1 | Leak self-test + kill switch drill (daemon + `steadipiectl selftest`)                                                                          | confirmed             |
 | M11.2 | UI: Leak test screen (run button, PASS/FAIL per check, explanation and fix steps, safe drill button)                                            | confirmed             |
 | M11.3 | Reconnect command + endpoint pinning (daemon) and its settings UI                                                                               | confirmed             |
 | M11.4 | IP reputation check (optional, off by default) and its settings toggle with the "what will be sent" notice                                      | confirmed             |
@@ -82,7 +82,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M12.4 | Per-app rules via WFP app-id                                                                                                                    | confirmed |
 | M13.1 | Security review pass, threat model update, fuzzing run                                                                                          | confirmed |
 | M13.2 | Packaging (deb/AppImage/installer), user docs, recovery guide                                                                                          | confirmed |
-| M13.3 | Final name decision and rename                                                                                                                  | pending   |
+| M13.3 | Final name decision and rename                                                                                          | confirmed |
 
 ## UI redesign
 

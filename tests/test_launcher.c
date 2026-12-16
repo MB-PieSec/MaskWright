@@ -226,7 +226,7 @@ int main(void)
                        dir);
         (void)snprintf(cgroup_root, sizeof cgroup_root, "%s/cgroup", dir);
         (void)snprintf(work_group, sizeof work_group,
-                       "%s/maskwright-run/work", cgroup_root);
+                       "%s/steadipie-run/work", cgroup_root);
         {
             FILE *fp = fopen(profiles_path, "w");
 

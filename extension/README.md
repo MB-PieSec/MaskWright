@@ -2,7 +2,7 @@
 
 The extension is the Tier 3 half of the product: policy and overrides that
 only a browser can apply. It talks to the daemon **only** through the
-native messaging host (`maskwright-native-host`, M10.1) — never to the
+native messaging host (`steadipie-native-host`, M10.1) — never to the
 network directly, and never through a local HTTP endpoint.
 
 Builds are generated from the `*.json.in` templates (product name and ids

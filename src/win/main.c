@@ -1,7 +1,7 @@
 /* Windows application window (M12.1, extended in M12.3): shows whether the
  * service is reachable over the named pipe and exposes the system timezone
  * controls (current/original zone, set, restore). It talks to the service
- * (maskwright-win-svc) only; it never runs privileged itself. The full
+ * (steadipie-win-svc) only; it never runs privileged itself. The full
  * framed application remains Linux-only until the remaining Windows
  * backends land. */
 #include <cui/cui_app.h>

@@ -1,6 +1,6 @@
 # IP reputation check (F19, M11.4)
 
-Off by default. When you turn it on, Maskwright asks the reputation
+Off by default. When you turn it on, SteadiPie asks the reputation
 services **you list** whether your current public IP is flagged, and warns
 you on the Dashboard if any of them says so.
 

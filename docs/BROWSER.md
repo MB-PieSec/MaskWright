@@ -3,7 +3,7 @@
 Three ways to run a browser under a profile; they combine:
 
 ```
-maskwright-run [--browser firefox|chromium] [--browser-root PATH] <profile> -- [extra browser args...]
+steadipie-run [--browser firefox|chromium] [--browser-root PATH] <profile> -- [extra browser args...]
 ```
 
 | Mode | What it does | Task |
@@ -15,8 +15,8 @@ maskwright-run [--browser firefox|chromium] [--browser-root PATH] <profile> -- [
 ## Hardened profile launch (M10.5)
 
 ```
-maskwright-run --browser firefox berlin
-maskwright-run --browser chromium berlin -- --new-window https://example.com
+steadipie-run --browser firefox berlin
+steadipie-run --browser chromium berlin -- --new-window https://example.com
 ```
 
 - Dedicated directory `$XDG_DATA_HOME/<slug>/browsers/<profile>/<kind>/`

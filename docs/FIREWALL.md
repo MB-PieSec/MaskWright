@@ -7,7 +7,7 @@ machine that has not enabled it.
 
 ## What it touches
 
-One dedicated table only: `inet <product slug>` (today `inet maskwright`). Every
+One dedicated table only: `inet <product slug>` (today `inet steadipie`). Every
 apply writes the complete ruleset to a private temp file (`0600`, removed right
 after) and hands it to `nft -f`, which applies it as one transaction. Tables we
 did not create are never flushed, edited, or deleted. The public API refuses an
@@ -18,13 +18,13 @@ table, so it is safe to run when nothing is applied.
 
 ## The ruleset
 
-`maskwrightctl fw dry-run` prints it without running anything:
+`steadipiectl fw dry-run` prints it without running anything:
 
 ```
-# maskwright: generated kill-switch ruleset; replaced as a whole, do not edit
-table inet maskwright { }
-delete table inet maskwright
-table inet maskwright {
+# steadipie: generated kill-switch ruleset; replaced as a whole, do not edit
+table inet steadipie { }
+delete table inet steadipie
+table inet steadipie {
     chain output {
         type filter hook output priority 0; policy drop;
         oifname "lo" accept
@@ -62,10 +62,10 @@ table inet maskwright {
 nft. `apply` and `disarm` need root.
 
 ```
-maskwrightctl fw dry-run [--pin IP:PORT]... [--allow-lan]
-maskwrightctl fw apply --dev-revert-after=SEC [--pin IP:PORT]... [--allow-lan]
-maskwrightctl fw status
-maskwrightctl disarm
+steadipiectl fw dry-run [--pin IP:PORT]... [--allow-lan]
+steadipiectl fw apply --dev-revert-after=SEC [--pin IP:PORT]... [--allow-lan]
+steadipiectl fw status
+steadipiectl disarm
 ```
 
 `fw apply` **requires** `--dev-revert-after` (1..3600 seconds). The revert is a
@@ -74,7 +74,7 @@ On a terminal you may type `keep` to cancel the revert and retain the rules;
 remove them later with `disarm`. Ctrl-C kills only the CLI; the timer still
 removes the rules.
 
-`maskwrightctl disarm` never talks to the daemon, so it works when the daemon is
+`steadipiectl disarm` never talks to the daemon, so it works when the daemon is
 dead or was never started. It is the emergency recovery command.
 
 ## Kill switch in the daemon (M3.4, fail-closed in M3.5)
@@ -83,7 +83,7 @@ With `--kill-switch` the daemon owns the table. It needs an explicit
 `--expect-ip` (nothing is adopted silently) and, with the nft backend, root:
 
 ```
-maskwright-daemon --kill-switch --expect-ip 203.0.113.9 \
+steadipie-daemon --kill-switch --expect-ip 203.0.113.9 \
     --pin 203.0.113.9:51820 [--allow-lan] [--auto-resume SEC] \
     [--fw-backend nft|mock] ...
 ```
@@ -107,8 +107,8 @@ maskwright-daemon --kill-switch --expect-ip 203.0.113.9 \
   (no cache, no search domains, no `/etc/hosts`) and is replaced by the daemon
   resolver in M4.
 - On a clean exit while blocked the rules are **left in place** (fail closed).
-  `maskwrightctl disarm` is the local recovery command.
-- `maskwrightctl status` reports the state (`init`, `armed-ok`,
+  `steadipiectl disarm` is the local recovery command.
+- `steadipiectl status` reports the state (`init`, `armed-ok`,
   `blocked-ip-changed`, ...) and the expected IP.
 - `--fw-backend mock` runs the same logic without touching the host. It is for
   development and the tests only.
@@ -149,7 +149,7 @@ It is **not installed or enabled**. When enabled it starts before the network:
 
 Enabling it today is a deliberate decision: with no VPN integration the first
 check can only succeed if the expected IP is already the real one. If it is not,
-the machine is offline until `maskwrightctl disarm` (or a reboot; the table is
+the machine is offline until `steadipiectl disarm` (or a reboot; the table is
 not persisted across reboots until M13.2). That failure mode is the point of a
 kill switch, but it is sharp; do not enable it on a machine you cannot get a
 console on.
@@ -191,9 +191,9 @@ A rule `cgroup|<path>|block|` (or `direct`) compiles to
 `socket cgroupv2 level <n> "<path>" drop|accept` in the output chain. nft
 refuses to load the ruleset while `<path>` does not exist under the cgroup
 root, so before applying rules the daemon creates any referenced path under
-its own subtree (`maskwright-run/...`, see LAUNCHER.md); paths outside the
+its own subtree (`steadipie-run/...`, see LAUNCHER.md); paths outside the
 subtree must already exist. The match keys on the cgroup of the process that
-created the socket, which is exactly the group `maskwright-run` puts the
+created the socket, which is exactly the group `steadipie-run` puts the
 child in. No live drop through a real cgroup has been observed yet: the dev
 host's cgroup tree is not writable even in a user namespace, so this is
 grammar- and compiler-tested only (plus one load check in a network

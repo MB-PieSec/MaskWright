@@ -5,7 +5,7 @@
 #include <stddef.h>
 
 /* Launchable apps (M9.4): the Apps screen stores a short list of commands,
- * each assigned to a profile, so maskwright-run can start them with that
+ * each assigned to a profile, so steadipie-run can start them with that
  * profile's environment, cgroup group and optional loopback-only network
  * namespace. The daemon owns the list and persists it; the UI edits it over
  * IPC. Launching is always exec of the launcher with an argument array, never

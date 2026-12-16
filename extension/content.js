@@ -64,14 +64,14 @@ async function applyContext() {
       return;
     }
   } catch (err) {
-    console.warn("maskwright: site-visit report failed", err);
+    console.warn("steadipie: site-visit report failed", err);
   }
 
   let ctx;
   try {
     ctx = await askContext(location.hostname);
   } catch (err) {
-    console.warn("maskwright: browser-context lookup failed", err);
+    console.warn("steadipie: browser-context lookup failed", err);
     return; // background/host problem: apply nothing
   }
   const cfg = pickConfig(ctx);
@@ -82,7 +82,7 @@ async function applyContext() {
     return;
   }
   if (!cfg.tz && !cfg.locale && cfg.lat === null && cfg.seed === null) {
-    console.warn("maskwright: no browser context for this host", ctx);
+    console.warn("steadipie: no browser context for this host", ctx);
     return;
   }
 
@@ -122,7 +122,7 @@ async function applyContext() {
   // the real values stay. Detect that instead of failing silently.
   setTimeout(() => {
     if (!document.defaultView || !document.defaultView.__mzCfg) {
-      console.warn("maskwright: override injection blocked (page CSP?)");
+      console.warn("steadipie: override injection blocked (page CSP?)");
     }
   }, 0);
 }

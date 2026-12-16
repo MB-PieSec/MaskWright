@@ -2246,7 +2246,7 @@ static void handle_tz_settings(struct daemon *d, mw_ipc_conn *conn,
 
 /* Prepares the cgroup group for one launcher run (M9.2): the group
  * <root>/<product>-run/<profile> is created if needed and handed to the
- * calling user (peer credentials), so maskwright-run can move its child into
+ * calling user (peer credentials), so steadipie-run can move its child into
  * it without root. The relative group path goes back for the nft rule and
  * for the launcher. A profile name that cannot be a path component (it may
  * contain '/') gets the environment only. */

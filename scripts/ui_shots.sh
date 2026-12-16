@@ -20,7 +20,7 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 build=${1:-$root/build}
-bin=$build/maskwright
+bin=$build/steadipie
 out=$root/docs/screenshots
 nested_pid=
 

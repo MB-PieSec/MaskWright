@@ -3,8 +3,8 @@ cmake_minimum_required(VERSION 3.14)
 # Product identity is defined here and nowhere else (AGENTS.md §14).
 # branding.h is generated from these values, so the temporary name never
 # appears as a literal in source, paths, or UI strings.
-set(MW_PRODUCT_NAME "Maskwright")
-set(MW_PRODUCT_SLUG "maskwright")
+set(MW_PRODUCT_NAME "SteadiPie")
+set(MW_PRODUCT_SLUG "steadipie")
 
 project(${MW_PRODUCT_NAME} VERSION 0.1.0 LANGUAGES C)
 

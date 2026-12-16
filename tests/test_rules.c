@@ -14,17 +14,17 @@ static const char good_text[] =
     "\n"
     "site|Example.COM|profile|home\n"
     "domain|*.bank.example|ip|de\r\n"
-    "cgroup|maskwright.slice/mw-home.scope|block|\n"
+    "cgroup|steadipie.slice/mw-home.scope|block|\n"
     "app|firefox|direct|\n"
     "site|example.net|ip|2001:0db8::1\n";
 
 /* Mixed rules for the compiler: site/app and profile actions are skipped. */
 static const char compile_text[] =
     "site|example.com|profile|home\n"
-    "cgroup|maskwright.slice/mw-home.scope|block|\n"
+    "cgroup|steadipie.slice/mw-home.scope|block|\n"
     "app|firefox|block|\n"
-    "cgroup|maskwright.slice/mw-work.scope|direct|\n"
-    "cgroup|maskwright.slice/mw-shop.scope|profile|home\n"
+    "cgroup|steadipie.slice/mw-work.scope|direct|\n"
+    "cgroup|steadipie.slice/mw-shop.scope|profile|home\n"
     "cgroup|user.slice/user-1000.slice/mw-x.scope|block|\n";
 
 /* A rejected text must leave the set untouched, so the test keeps one
@@ -62,7 +62,7 @@ int main(void)
     MW_CHECK_STR(text,
                  "site|example.com|profile|home\n"
                  "domain|*.bank.example|ip|DE\n"
-                 "cgroup|maskwright.slice/mw-home.scope|block|\n"
+                 "cgroup|steadipie.slice/mw-home.scope|block|\n"
                  "app|firefox|direct|\n"
                  "site|example.net|ip|2001:db8::1\n");
     MW_CHECK(used == strlen(text));
@@ -70,7 +70,7 @@ int main(void)
     /* Format -> parse round-trips, and order is preserved. */
     MW_CHECK(mw_rules_parse(&guard, text, used) == MW_OK);
     MW_CHECK(guard.count == set.count);
-    MW_CHECK_STR(guard.items[2].pattern, "maskwright.slice/mw-home.scope");
+    MW_CHECK_STR(guard.items[2].pattern, "steadipie.slice/mw-home.scope");
     MW_CHECK(guard.items[3].action == MW_RULE_DIRECT);
 
     /* Invalid text is refused and changes nothing. */
@@ -98,8 +98,8 @@ int main(void)
     CHECK_BAD("site|example.com|profile|\n");  /* profile needs a name */
     CHECK_BAD("site|example.com|ip|999.0.113.7\n");
     CHECK_BAD("site|example.com|ip|deu\n");
-    CHECK_BAD("cgroup|/maskwright.slice|block|\n");
-    CHECK_BAD("cgroup|maskwright.slice/|block|\n");
+    CHECK_BAD("cgroup|/steadipie.slice|block|\n");
+    CHECK_BAD("cgroup|steadipie.slice/|block|\n");
     CHECK_BAD("cgroup|a//b|block|\n");
     CHECK_BAD("cgroup|a/../b|block|\n");
     CHECK_BAD("cgroup|a b|block|\n");
@@ -143,9 +143,9 @@ int main(void)
     MW_CHECK(mw_rules_compile_nft(&set, text, sizeof text, &used) == MW_OK);
     MW_CHECK_STR(text,
                  "        socket cgroupv2 level 2"
-                 " \"maskwright.slice/mw-home.scope\" drop\n"
+                 " \"steadipie.slice/mw-home.scope\" drop\n"
                  "        socket cgroupv2 level 2"
-                 " \"maskwright.slice/mw-work.scope\" accept\n"
+                 " \"steadipie.slice/mw-work.scope\" accept\n"
                  "        socket cgroupv2 level 3"
                  " \"user.slice/user-1000.slice/mw-x.scope\" drop\n");
     MW_CHECK(used == strlen(text));

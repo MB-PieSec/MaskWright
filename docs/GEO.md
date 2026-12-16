@@ -15,7 +15,7 @@ survives a daemon restart.
 Pass an `https://` URL template containing `{ip}`:
 
 ```
-maskwright-daemon --endpoint https://api.ipify.org \
+steadipie-daemon --endpoint https://api.ipify.org \
     --geo-url 'https://ipwho.is/{ip}?fields=country_code,region,city,latitude,longitude,timezone'
 ```
 
@@ -65,7 +65,7 @@ proxy environment variables ignored.
 Point the daemon at a MaxMind DB file (MMDB):
 
 ```
-maskwright-daemon --endpoint https://api.ipify.org \
+steadipie-daemon --endpoint https://api.ipify.org \
     --geo-db ~/GeoLite2-City.mmdb
 ```
 
