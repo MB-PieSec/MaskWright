@@ -47,5 +47,10 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-038 | S3 | open | src/daemon/main.c | `site_visit_exempt` omits configured reputation source hosts unlike resolver |
 | BUG-039 | S4 | open | src/daemon/main.c | `decode_passphrase` accepts DEL/high bytes and leaves partial passphrase on stack on error |
 | BUG-040 | S2 | open | src/daemon/main.c, src/core/history.c | `reply_mismatch` leaves IP fields unescaped, producing invalid JSON |
+| BUG-041 | S1 | open | src/net/resolvconf.c, src/net/nm.c | Failed resolv.conf/NM drop-in write unlinks backup and leaves truncated partial file (data loss) |
+| BUG-042 | S1 | open | src/net/resolved.c | `mw_resolved_apply` writes `links[16]` over `count` at capacity; ASan/UBSan heap over-read/crash |
+| BUG-043 | S2 | open | src/net/dns.c | DoH upstream reply skips size/QR/opcode/transaction-ID validation and is forwarded |
+| BUG-044 | S2 | open | src/net/dns.c, src/net/dnsquery.c | DNS readiness timeouts reset per wait; slow upstream blocks daemon past ~2 s/unbounded |
+| BUG-045 | S3 | open | src/net/netmon_linux.c | IPv6 scan ignores flags, treating tentative/DADFAILED/deprecated addresses as public |
 
-Open S0: 1. Open S1: 6. Open S2: 11. Open S3: 11. Open S4: 10.
+Open S0: 1. Open S1: 8. Open S2: 13. Open S3: 12. Open S4: 10.
