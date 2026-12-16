@@ -1,93 +1,121 @@
+<div align="center">
+
 # SteadiPie
 
-A desktop app that keeps your network identity **consistent and leak-free
-around the connection you already have**. It does not spoof your IP address
-and it is not a VPN client: it watches your public IP, aligns DNS, IPv6,
-WebRTC, timezone, locale and browser behaviour to it, and blocks traffic if
-the connection changes or drops unexpectedly (kill switch).
+**Keeps your network identity consistent and leak-free around the connection you already have.**
 
-> Product and binary names come from one place in the build
-> (`MW_PRODUCT_NAME` / `MW_PRODUCT_SLUG` in `CMakeLists.txt`, see
-> `AGENTS.md` §14), so they never appear as literals in code.
+It watches your public IP, aligns DNS, IPv6, WebRTC, timezone, locale and browser behaviour to it,
+and blocks traffic if the connection changes or drops unexpectedly.
 
-## Status
+![SteadiPie dashboard](docs/screenshots/hero-c-dark.png)
 
-- **Linux: built, tested.** Full application: daemon, CUI window, CLI,
-  per-app launcher, browser extension + native messaging host.
-- **Windows: cross-compiled only.** UI window, WFP firewall backend
-  (kill switch + per-app rules), timezone backend and a service with
-  named-pipe IPC exist, but were **not yet run on a real Windows machine**.
-  See `docs/WINDOWS.md`. There is no full Windows daemon port yet.
+| Platform | Status |
+|---|---|
+| **Linux** | ✅ Built and tested — daemon, window, CLI, launcher, browser extension |
+| **Windows** | 🔨 Cross-compiled only — not yet run on a real Windows machine ([details](docs/WINDOWS.md)) |
 
-## Build (Linux)
+</div>
 
-Dependencies (Debian/Ubuntu names): a C compiler, CMake ≥ 3.14, libcurl and
-OpenSSL 3 development headers, libsodium, libmaxminddb, X11 development
-headers:
+---
 
-```
+## What it does — and doesn't
+
+| ✅ Does | ❌ Does not |
+|---|---|
+| Aligns everything around your current public IP | Spoof or forge your IP address |
+| Kill switch: blocks traffic if the IP/connection changes | Act as a VPN client (works *with* your VPN) |
+| DNS / IPv6 / WebRTC leak protection | Guarantee anonymity — see the [threat model](docs/THREAT_MODEL.md) |
+| Per-profile timezone, locale, geolocation, fingerprint | Phone home: no telemetry, no update checks |
+| Per-site memory with mismatch warnings | Store full URLs — hostnames only, encrypted at rest |
+
+---
+
+## Quick start (Linux)
+
+**Dependencies** (Debian/Ubuntu): a C compiler, CMake ≥ 3.14, libcurl and
+OpenSSL 3 headers, libsodium, libmaxminddb, X11 headers.
+
+```bash
 sudo apt install build-essential cmake libcurl4-openssl-dev libssl-dev \
     libsodium-dev libmaxminddb-dev libx11-dev
+
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j
 ctest --test-dir build --output-on-failure
-```
 
-## Run (from a build tree)
-
-The daemon does the privileged work; the window only talks to it:
-
-```
 ./build/steadipie-daemon --endpoint https://your-ip-echo.example/ &
 ./build/steadipie
 ```
 
-On first run, pick your own IP-check endpoints in Settings → Network (see
-`docs/IP_ENDPOINTS.md`) — the app contacts nothing by default. The kill
-switch refuses to arm without an expected IP (`--kill-switch --expect-ip`)
-and pinned VPN endpoints (`--pin`); the UI exposes the same settings.
+> Pick your own IP-check endpoints in **Settings → Network** on first run
+> ([why](docs/IP_ENDPOINTS.md)) — by default the app contacts nothing. The
+> kill switch refuses to arm without an expected IP and pinned VPN
+> endpoints; the UI exposes the same settings.
 
-## Install / package
+## Install
 
-```
+```bash
 cmake -S . -B build-pkg -DCMAKE_INSTALL_PREFIX=/usr -DCMAKE_BUILD_TYPE=Release
 cmake --build build-pkg -j
-sudo cmake --install build-pkg          # or: (cd build-pkg && cpack -G DEB)
+sudo cmake --install build-pkg        # or: (cd build-pkg && cpack -G DEB)
 ```
 
-`cpack -G DEB` produces a Debian package (`steadipie` 0.1.0). There is
-no AppImage yet (the tooling to build one is not part of the repo).
-Installing places the binaries in `/usr/bin` (native host in `/usr/libexec`),
-the systemd unit in `/usr/lib/systemd/system` (**not enabled for you** —
-enable it deliberately, see “Recovery” below), native-messaging manifests
-for Firefox/Chromium, the unpacked browser extension under
-`/usr/share/steadipie/extension/`, and these docs under
-`/usr/share/doc/steadipie/`.
+Installs the binaries to `/usr/bin` (native host in `/usr/libexec`), the
+systemd unit to `/usr/lib/systemd/system` (**not enabled for you** — enable
+it deliberately), browser-extension manifests for Firefox/Chromium, the
+unpacked extension under `/usr/share/steadipie/extension/`, and the docs
+under `/usr/share/doc/steadipie/`. No AppImage yet.
 
-## Safety first
+---
 
-Firewall work can lock you out of your own machine. The built-in guards:
+> ⚠️ **Safety first:** firewall work can lock you out of your own machine.
+> `steadipiectl fw dry-run` only prints the ruleset; `steadipiectl fw apply`
+> **requires** `--dev-revert-after=<seconds>` and undoes itself unless you
+> confirm; `steadipiectl disarm` removes the kill-switch rules locally at
+> any time (root). Windows equivalent: `steadipie-win-fw.exe disarm` (elevated).
+> If anything goes wrong, start with the [recovery guide](docs/RECOVERY.md).
 
-- `steadipiectl fw dry-run` prints the ruleset without applying it.
-- `steadipiectl fw apply` **requires** `--dev-revert-after=<seconds>` and
-  removes the rules again after that time unless you confirm keeping them.
-- `steadipiectl disarm` removes the kill-switch rules locally at any time
-  (needs root). On Windows: `steadipie-win-fw.exe disarm` (elevated).
+---
 
-If anything goes wrong, start with `docs/RECOVERY.md`.
+## 📚 Documentation
 
-## Documentation
+### User guides
 
-- `docs/RECOVERY.md` — get back online / undo every change the app can make
-- `docs/THREAT_MODEL.md` — what it protects against, and honestly what it does not
-- `docs/FIREWALL.md`, `docs/DNS.md`, `docs/GEO.md`, `docs/IP_ENDPOINTS.md`
-- `docs/BROWSER.md`, `docs/NATIVE_HOST.md`, `docs/LAUNCHER.md`, `docs/HOTKEY.md`
-- `docs/LEAKCHECK.md`, `docs/REPUTATION.md`, `docs/WINDOWS.md`
-- `AGENTS.md` — the engineering contract for this repo (milestones, rules)
+| Guide | What it covers |
+|---|---|
+| [Recovery guide](docs/RECOVERY.md) | Undo everything: disarm, restore DNS/timezone, fix the browser bridge, full removal |
+| [Firewall](docs/FIREWALL.md) | nftables backend, manual commands, kill-switch behaviour |
+| [DNS](docs/DNS.md) | Local forwarder, system takeover, leak protection, DoT/DoH |
+| [Geo lookup](docs/GEO.md) | Turning your IP into country/city/timezone/locale |
+| [IP-check endpoints](docs/IP_ENDPOINTS.md) | Which endpoints the app may contact — you choose, nothing by default |
+| [Leak self-test](docs/LEAKCHECK.md) | `steadipiectl selftest`: IP, DNS, WebRTC, timezone, kill-switch checks |
+| [IP reputation](docs/REPUTATION.md) | Optional, off-by-default IP reputation check |
+| [Per-app launcher](docs/LAUNCHER.md) | Tier 2: run apps under a profile (`steadipie-run`) |
+| [Global panic shortcut](docs/HOTKEY.md) | Super+Shift+P panic helper |
+
+### Browser
+
+| Guide | What it covers |
+|---|---|
+| [Browser modes](docs/BROWSER.md) | The three Tier 3 modes and how they combine |
+| [Native messaging host](docs/NATIVE_HOST.md) | The extension ↔ daemon bridge |
+| [Extension README](extension/README.md) | Permissions, overrides, fingerprint consistency |
+| [UI screenshots](docs/screenshots/README.md) | How the screenshot matrix is generated |
+
+### Platform & project
+
+| Guide | What it covers |
+|---|---|
+| [Windows build](docs/WINDOWS.md) | WFP backend, service, named-pipe IPC, timezone — and what's unverified |
+| [Threat model](docs/THREAT_MODEL.md) | What SteadiPie protects against, and honestly what it does not |
+| [Progress](docs/PROGRESS.md) | Milestone/task status |
+| [Screenshots](docs/screenshots/) | 180+ generated UI captures of every state |
+
+---
 
 ## Privacy
 
 No telemetry, no update checks, no phone-home. The only network requests
 are the ones you configure (IP-check endpoints, optional geo lookup,
-optional reputation check). Logs and history store hostnames only, never
-full URLs; the site history is encrypted at rest.
+optional reputation check). Logs and history store **hostnames only**,
+never full URLs; the site history is encrypted at rest.
