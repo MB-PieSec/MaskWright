@@ -59,4 +59,9 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-050 | S1 | open | src/cli/main.c | `fw apply --dev-revert-after` ignores failed clear and reports "rules removed" with exit 0 |
 | BUG-051 | S3 | open | src/fw/fw_nft.c | `nft_armed` quiet probe leaves nft stdout attached; `fw status` dumps the ruleset |
 
-Open S0: 1. Open S1: 9. Open S2: 16. Open S3: 14. Open S4: 10.
+| BUG-052 | S3 | open | src/core/profile.c, src/core/apps.c, src/core/history.c | Atomic-save helpers for profiles/apps/history leak temp fd on write/fchmod/fsync failure |
+| BUG-053 | S2 | open | src/core/tz.c, src/net/tz_linux.c | Timezone capture/restore and Linux set accept unvalidated ids; invalid original can fail to restore |
+| BUG-054 | S2 | open | src/core/rules.c, src/launcher | `app` match rules parsed, saved and shown but never enforced |
+| BUG-055 | S3 | open | src/net/reputation.c | IPFighter score parser overflows on long digit runs and accepts wrapped score |
+
+Open S0: 1. Open S1: 9. Open S2: 18. Open S3: 16. Open S4: 10.

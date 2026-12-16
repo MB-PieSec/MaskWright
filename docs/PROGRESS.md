@@ -121,8 +121,8 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | B3b  | Audit: daemon core — remaining handlers and dispatcher/event loop       | confirmed   |
 | B4   | Audit: network layer                                                    | confirmed   |
 | B5   | Audit: firewall layer                                                   | confirmed   |
-| B6   | Audit: core logic                                                       | pending     |
-| B7   | Audit: helpers (launcher, hotkey, native host)                          | pending     |
+| B6   | Audit: core logic                                                       | confirmed   |
+| B7   | Audit: helpers (launcher, hotkey, native host)                          | in-progress |
 | B8   | Audit: UI                                                               | pending     |
 | B9   | Audit: browser extension                                                | pending     |
 | B10  | Audit: build, packaging, service files                                  | pending     |
