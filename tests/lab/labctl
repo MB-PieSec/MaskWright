@@ -1,0 +1,201 @@
+#!/usr/bin/env bash
+# Controls a running lab from inside the client namespace (or the supervisor).
+set -u
+
+state=${MW_LAB_STATE:?}
+root=${MW_LAB_ROOT:?}
+gw=${MW_LAB_GW_NS:-gw}
+inet=${MW_LAB_INET_NS:-internet}
+
+nsgw() { ip netns exec "$gw" "$@"; }
+nsinet() { ip netns exec "$inet" "$@"; }
+
+alive() {
+    local pid=$1
+    [ -n "$pid" ] && [ -d "/proc/$pid" ] || return 1
+    [ "$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null)" != Z ]
+}
+
+svc_start() { # mode, name, netns
+    local mode=$1 name=$2 ns=$3 pidfile="$state/$2.pid" pid
+    if [ -f "$pidfile" ]; then
+        pid=$(cat "$pidfile" 2>/dev/null || true)
+        alive "$pid" && return 0
+    fi
+    (ip netns exec "$ns" python3 "$root/tests/lab/lab_server.py" "$mode" \
+        "$state" >>"$state/$name.log" 2>&1 & echo $! >"$pidfile")
+}
+
+svc_stop() { # name
+    local pidfile="$state/$1.pid" pid i
+    [ -f "$pidfile" ] || return 0
+    pid=$(cat "$pidfile" 2>/dev/null || true)
+    if alive "$pid"; then
+        kill "$pid" 2>/dev/null || true
+        for ((i = 0; i < 20; i++)); do
+            alive "$pid" || break
+            sleep 0.05
+        done
+    fi
+    rm -f "$pidfile"
+}
+
+valid_ipv4() {
+    python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "$1" \
+        2>/dev/null
+}
+
+set_exit_ip() {
+    local new=$1 old
+    valid_ipv4 "$new" || { echo "not an IPv4 address: $new" >&2; exit 2; }
+    old=$(cat "$state/exit_ip" 2>/dev/null || echo 10.20.0.3)
+    if [ "$old" != "$new" ]; then
+        if [ "$old" != 10.20.0.2 ]; then
+            nsgw ip addr del "$old/32" dev gweth 2>/dev/null || true
+        fi
+        if [ "$new" != 10.20.0.2 ]; then
+            nsgw ip addr add "$new/32" dev gweth 2>/dev/null || true
+        fi
+        echo "$new" >"$state/exit_ip"
+    fi
+    nsgw nft delete table ip labnat 2>/dev/null || true
+    nsgw nft -f - <<EOF
+table ip labnat {
+    chain postrouting {
+        type nat hook postrouting priority srcnat; policy accept;
+        oifname "gweth" ip saddr 10.77.0.0/24 snat to $new
+        oifname "gweth" ip saddr 10.30.0.0/24 snat to 10.20.0.2
+    }
+}
+EOF
+}
+
+link_down() {
+    ip route show default | head -n1 >"$state/default_route"
+    ip link set ceth down
+}
+
+link_up() {
+    local route
+    local -a argv
+    ip link set ceth up
+    if ! ip route show default | grep -q .; then
+        route=$(cat "$state/default_route" 2>/dev/null || true)
+        if [ -n "$route" ]; then
+            read -r -a argv <<<"$route"
+            ip route replace "${argv[@]}"
+        fi
+    fi
+}
+
+case "${1:-}" in
+tunnel)
+    case "${2:-}" in
+    up)
+        ip link set wg0 up
+        ip route replace default dev wg0
+        [ -n "${3:-}" ] && set_exit_ip "$3"
+        ;;
+    down)
+        ip link set wg0 down 2>/dev/null || true
+        ip route replace default via 10.30.0.1 dev ceth
+        ;;
+    *) echo "usage: labctl tunnel up [exit-ip] | down" >&2; exit 2 ;;
+    esac
+    ;;
+answer)
+    case "${2:-}" in
+    clear) rm -f "$state/ip_answer" ;;
+    '') echo "usage: labctl answer <ip>|clear" >&2; exit 2 ;;
+    *) printf '%s\n' "$2" >"$state/ip_answer" ;;
+    esac
+    ;;
+dns)
+    case "${2:-}" in
+    up) svc_start dns dns "$inet" ;;
+    down) svc_stop dns ;;
+    *) echo "usage: labctl dns up|down" >&2; exit 2 ;;
+    esac
+    ;;
+web)
+    case "${2:-}" in
+    up) svc_start web web "$inet" ;;
+    down) svc_stop web ;;
+    *) echo "usage: labctl web up|down" >&2; exit 2 ;;
+    esac
+    ;;
+portal)
+    case "${2:-}" in
+    up) svc_start portal portal "$gw" ;;
+    down) svc_stop portal ;;
+    *) echo "usage: labctl portal up|down" >&2; exit 2 ;;
+    esac
+    ;;
+link)
+    case "${2:-}" in
+    down) link_down ;;
+    up) link_up ;;
+    flap)
+        link_down
+        sleep "${3:-0.3}"
+        link_up
+        ;;
+    *) echo "usage: labctl link down|up|flap [seconds]" >&2; exit 2 ;;
+    esac
+    ;;
+loss)
+    p=${2:-}
+    case "$p" in
+    ''|*[!0-9]*) echo "usage: labctl loss <0-100>" >&2; exit 2 ;;
+    esac
+    if [ "$p" -gt 100 ]; then
+        echo "loss must be 0-100" >&2
+        exit 2
+    fi
+    if [ "$p" -eq 0 ]; then
+        tc qdisc del dev ceth root 2>/dev/null || true
+    else
+        tc qdisc replace dev ceth root netem loss "${p}%"
+    fi
+    ;;
+captive)
+    case "${2:-}" in
+    on)
+        nsgw nft delete table ip labportal 2>/dev/null || true
+        nsgw nft -f - <<'EOF'
+table ip labportal {
+    chain prerouting {
+        type nat hook prerouting priority dstnat; policy accept;
+        iifname "gwlan" tcp dport 80 redirect to :8080
+        iifname "wg0" tcp dport 80 redirect to :8080
+    }
+}
+EOF
+        ;;
+    off) nsgw nft delete table ip labportal 2>/dev/null || true ;;
+    *) echo "usage: labctl captive on|off" >&2; exit 2 ;;
+    esac
+    ;;
+status)
+    echo "exit IP: $(cat "$state/exit_ip" 2>/dev/null || echo 10.20.0.3)"
+    if ip link show wg0 2>/dev/null | grep -q 'state UP'; then
+        echo "tunnel: up"
+    else
+        echo "tunnel: down"
+    fi
+    if [ -f "$state/dns.pid" ] && alive "$(cat "$state/dns.pid")"; then
+        echo "dns: up"
+    else
+        echo "dns: down"
+    fi
+    if nsgw nft list table ip labportal >/dev/null 2>&1; then
+        echo "captive: on"
+    else
+        echo "captive: off"
+    fi
+    ;;
+*)
+    echo "usage: labctl tunnel|answer|dns|web|portal|link|loss|captive|status ..." >&2
+    exit 2
+    ;;
+esac
