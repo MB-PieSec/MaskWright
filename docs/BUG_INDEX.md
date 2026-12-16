@@ -52,5 +52,11 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-043 | S2 | open | src/net/dns.c | DoH upstream reply skips size/QR/opcode/transaction-ID validation and is forwarded |
 | BUG-044 | S2 | open | src/net/dns.c, src/net/dnsquery.c | DNS readiness timeouts reset per wait; slow upstream blocks daemon past ~2 s/unbounded |
 | BUG-045 | S3 | open | src/net/netmon_linux.c | IPv6 scan ignores flags, treating tentative/DADFAILED/deprecated addresses as public |
+| BUG-046 | S2 | open | src/fw/nft_rules.c | Exception accepts emitted after blanket drops; IPv6 pins, allow-LAN IPv6 and DNS-takeover pins are blocked |
+| BUG-047 | S2 | open | src/core/killswitch.c | Re-pausing can shorten the existing pause deadline despite "pausing again extends it" |
+| BUG-048 | S3 | open | src/core/rules.c | `mw_rules_save` leaks temp-file fd when write/fchmod/fsync fails |
+| BUG-049 | S2 | open | src/core/ksctl.c | Failed user-rules apply loses installed-table state; clearing all rules leaves stale firewall table |
+| BUG-050 | S1 | open | src/cli/main.c | `fw apply --dev-revert-after` ignores failed clear and reports "rules removed" with exit 0 |
+| BUG-051 | S3 | open | src/fw/fw_nft.c | `nft_armed` quiet probe leaves nft stdout attached; `fw status` dumps the ruleset |
 
-Open S0: 1. Open S1: 8. Open S2: 13. Open S3: 12. Open S4: 10.
+Open S0: 1. Open S1: 9. Open S2: 16. Open S3: 14. Open S4: 10.
