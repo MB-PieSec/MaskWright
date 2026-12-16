@@ -21,5 +21,18 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-012 | S4 | open | src/common/log.c | Log length handling inconsistent (silent truncate vs refuse 484..511) |
 | BUG-013 | S3 | open | src/common/http.c | pin_host leaks slist on setopt failure; curl setopt results ignored |
 | BUG-014 | S4 | open | src/common/mem.c | Stale libsodium comment (task M7.1 already done) |
+| BUG-015 | S0 | open | src/daemon/ipc_linux.c | No IPC peer authorization/allow-list; any socket client can send all daemon commands |
+| BUG-016 | S1 | open | src/daemon/main.c | Failed runtime DNS takeover leaves new listener/state active, config old, old takeover not restored |
+| BUG-017 | S1 | open | src/daemon/main.c | Runtime set-dns never updates dns_takeover flags; config, selftest and DNS-drop firewall rules go stale |
+| BUG-018 | S1 | open | src/daemon/main.c | Slow IPC client blocks single-threaded daemon main loop indefinitely (per-recv timeout resets) |
+| BUG-019 | S2 | open | src/daemon/main.c | dns-settings reply embeds raw strings; set-dns quote/backslash breaks JSON and injects fields |
+| BUG-020 | S2 | open | src/daemon/main.c | sync_dns_exempt not called after endpoint/geo/DNS changes; resolver exempt list goes stale |
+| BUG-021 | S2 | open | packaging/systemd/service.in | Installed daemon socket root:root 0660 with no group/chown; unprivileged UI/CLI cannot connect |
+| BUG-022 | S3 | open | CMakeLists.txt | configure_file for background.js.in lacks @ONLY; JS template literals expanded to empty |
+| BUG-023 | S3 | open | src/daemon/ipc_linux.c | mw_ipc_server_open binds before chmod, leaks socket path on failure, lstat/unlink/bind TOCTOU |
+| BUG-024 | S3 | open | src/native_host/main.c | Native host forwards arbitrary cmd from extension without allow-list |
+| BUG-025 | S3 | open | src/daemon/main.c | Several reply builders return silently on truncation instead of sending an error |
+| BUG-026 | S4 | open | src/ui/daemon_client.c | history_call skips wiping hex-encoded passphrase on snprintf failure path |
+| BUG-027 | S4 | open | src/ui/daemon_client.c | UI IPC readers ignore snprintf truncation and can keep partial state from failed replies |
 
-Open S0: 0. Open S1: 1. Open S2: 1. Open S3: 4. Open S4: 7.
+Open S0: 1. Open S1: 4. Open S2: 4. Open S3: 8. Open S4: 9.
