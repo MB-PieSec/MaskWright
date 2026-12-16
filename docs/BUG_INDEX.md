@@ -40,5 +40,12 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-031 | S3 | open | src/daemon/main.c | Invalid dns_mode goto done skips loading reconnect config |
 | BUG-032 | S3 | open | src/daemon/main.c | Config numeric keys dns_mode and ks_* accept trailing junk |
 | BUG-033 | S2 | open | src/daemon/main.c | No single-instance guard: second daemon unlinks live socket and applies rules/timezone before bind |
+| BUG-034 | S1 | open | src/daemon/main.c | `reply_sites` writes one byte past stack chunk at page boundary; ASan/UBSan abort daemon |
+| BUG-035 | S2 | open | src/daemon/main.c | Removing/replacing a referenced profile succeeds, leaving dangling rules/apps |
+| BUG-036 | S2 | open | src/daemon/main.c | Empty `site-action` mode 0 without mismatch fills allow-once slots |
+| BUG-037 | S2 | open | src/daemon/main.c, src/core/history.c | History mutations before save leave memory and disk inconsistent on save failure |
+| BUG-038 | S3 | open | src/daemon/main.c | `site_visit_exempt` omits configured reputation source hosts unlike resolver |
+| BUG-039 | S4 | open | src/daemon/main.c | `decode_passphrase` accepts DEL/high bytes and leaves partial passphrase on stack on error |
+| BUG-040 | S2 | open | src/daemon/main.c, src/core/history.c | `reply_mismatch` leaves IP fields unescaped, producing invalid JSON |
 
-Open S0: 1. Open S1: 5. Open S2: 7. Open S3: 10. Open S4: 9.
+Open S0: 1. Open S1: 6. Open S2: 11. Open S3: 11. Open S4: 10.
