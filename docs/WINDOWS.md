@@ -1,11 +1,11 @@
-# Windows build (M12.1-M12.3)
+# Windows build (M12.1-M12.4)
 
-Status: **CUI window, WFP firewall backend, and the service with named-pipe
-IPC and the timezone backend.** `maskwright-win.exe` shows the service state
-and the timezone controls; `maskwright-win-fw.exe` drives the WFP backend
-(M12.2); `maskwright-win-svc.exe` is the Windows service (M12.3). The full
-Linux application (IP monitor, profiles, full daemon) is not ported yet —
-M12.4 adds per-app rules.
+Status: **CUI window, WFP firewall backend (kill switch and per-app rules),
+and the service with named-pipe IPC and the timezone backend.**
+`maskwright-win.exe` shows the service state and the timezone controls;
+`maskwright-win-fw.exe` drives the WFP backend (M12.2, app rules M12.4);
+`maskwright-win-svc.exe` is the Windows service (M12.3). The full Linux
+application (IP monitor, profiles, full daemon) is not ported yet.
 
 ## WFP firewall (M12.2)
 
@@ -21,6 +21,7 @@ Because there is no Windows daemon yet, the safety controls mirror
 
 ```
 maskwright-win-fw.exe dry-run [--allow-lan] [--pin IP:PORT] [--allow-interface NAME]
+maskwright-win-fw.exe dry-run --app-only --app-block PATH [--app-allow PATH]...
 maskwright-win-fw.exe apply [same] --dev-revert-after=<seconds>
 maskwright-win-fw.exe status
 maskwright-win-fw.exe disarm
@@ -35,6 +36,33 @@ The WFP calls were cross-compiled with MinGW-w64; the ruleset render/parse
 logic is unit-tested and also run under Wine. The WFP API itself was **not**
 executed on Windows or Wine in M12.2 — verify `dry-run` first, then `apply`
 with `--dev-revert-after`, on a real Windows machine.
+
+## Per-app rules (M12.4)
+
+Tier-2 app rules use `FWPM_CONDITION_ALE_APP_ID` with the app id from
+`FwpmGetAppIdFromFileName0`, on the same connect/accept layers as the kill
+switch. They are a **separate ruleset form** — `block-app PATH` /
+`allow-app PATH` lines with no `block` — because applying one ruleset
+replaces the other: an `allow-app` must never be able to pierce a triggered
+kill switch, so the renderer and parser reject any mix of the two forms,
+including hand-written text. App paths must be absolute (drive letter or
+UNC); the target file must exist when the rules are applied, or the whole
+apply fails and the previous ruleset stays. Rules keep their given order
+(first match wins, via descending filter weights), up to 32 per ruleset.
+
+```
+maskwright-win-fw.exe dry-run --app-only --app-block C:\Apps\blocked.exe --app-allow C:\Apps\ok.exe
+maskwright-win-fw.exe apply --app-only --app-block C:\Apps\blocked.exe --dev-revert-after=60
+maskwright-win-fw.exe status   (kill-switch state only; app rules are not "armed")
+```
+
+Note that an app-only `apply` replaces a previously applied kill-switch
+ruleset (and vice versa) — the backend owns one filter set. Re-apply the
+kill-switch ruleset (`apply --dev-revert-after=...`) afterwards if you need
+both behaviours over time; they never coexist in one ruleset. As in M12.2,
+the WFP calls were cross-compiled only — the render/parse logic is
+unit-tested and run under Wine, but a live apply needs a real Windows
+machine with `--dev-revert-after`.
 
 ## Named-pipe IPC, timezone and service (M12.3)
 
@@ -125,9 +153,9 @@ created whenever `WIN32` is true.
 
 - No full daemon port: the service currently serves only `status` and the
   timezone commands. IP monitoring, profiles, history and the rest of the
-  Linux daemon surface have no Windows milestone task yet (M12.4 is per-app
-  rules); the kill switch on Windows is still driven by the standalone
-  `maskwright-win-fw.exe` tool from M12.2.
+  Linux daemon surface have no Windows milestone task yet; the kill switch
+  and the app rules on Windows are still driven by the standalone
+  `maskwright-win-fw.exe` tool (M12.2/M12.4), with no UI screen for them yet.
 - No Windows UI beyond the service/timezone window; the full framed UI
   stays Linux-only until the daemon port above exists.
 - WFP translation is compile-checked only on this Linux host; run it under

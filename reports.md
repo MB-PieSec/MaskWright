@@ -6444,3 +6444,52 @@ maskwright-win-svc.exe uninstall
 M12.4: Per-app rules via WFP app-id. Not started; waiting for your confirmation of M12.3. (Separate owner decision still needed: a milestone task for porting the full daemon to Windows.)
 
 Confirmed by owner: 2026-12-16
+
+## Task M12.4: Per-app rules via WFP app-id — 2026-12-16 12:59 +0330 — awaiting your confirmation
+
+**What I did**
+Added per-app (Tier 2) firewall rules to the Windows WFP backend. A ruleset can now also take the app form — `block-app PATH` / `allow-app PATH` lines for one executable each — instead of the kill-switch form, matched by `FWPM_CONDITION_ALE_APP_ID` with the app id derived from the file name at apply time. The two forms are never mixed: the renderer and the parser both reject any combination, so an app allow can never pierce a triggered kill switch, and applying one form replaces the other because the backend owns one filter set. Rules keep their given order (first match wins, via descending filter weights), up to 32 per ruleset, and paths must be absolute. The standalone tool `maskwright-win-fw.exe` gained `--app-only`, `--app-block PATH` and `--app-allow PATH`, under the same dry-run / apply-with-revert-timer / status / disarm safety flow as the kill switch.
+
+**Files changed**
+- `include/mw/wfp_rules.h` — app rule types, `mw_wfp_app` config entries, `no_block` form flag, `mw_wfp_app_path_valid()`, updated grammar docs
+- `src/fw/wfp_rules.c` — path validation, app-form rendering (with mix rejection), parser support for `block-app`/`allow-app` with fail-closed mixing rules
+- `src/fw/fw_wfp.c` — `FWPM_CONDITION_ALE_APP_ID` GUID (from the Windows SDK; MinGW headers omit it), `add_app()` via `FwpmGetAppIdFromFileName0`, order-by-weight, no block-all filter in app form
+- `src/win/fw_main.c` — `--app-only` / `--app-block` / `--app-allow` options with a clear mixed-form error message
+- `tests/test_wfp_rules.c` — render/parse round-trip for app rules, path validation, and rejection of every mixed kill-switch/app combination
+- `docs/WINDOWS.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md` — M12.4 status, usage, replaced-ruleset warning, threat note
+
+**How I verified it**
+- Linux build: `cmake --build build -j` succeeded; `ctest --test-dir build --output-on-failure` → 53 passed, 0 failed, 1 skipped (integration kill-switch, needs `MW_ALLOW_INTEGRATION=1`).
+- Windows cross-build: `cmake --build build-win -j` succeeded with `-Wall -Wextra -Wpedantic -Werror`; produces all five executables.
+- Wine: `maskwright-win-test-wfp.exe` → exit 0; `maskwright-win-test-svc.exe` → exit 0 (unchanged); `maskwright-win-fw.exe dry-run --app-only --app-block 'C:\Apps\blocked.exe' --app-allow '\\server\tool.exe'` printed exactly the two app lines; the same without `--app-only` exits 2 with "app rules need --app-only"; plain `dry-run` still prints `block` + `allow loopback`.
+
+**How YOU can verify it**
+On a real Windows machine, from an elevated prompt:
+```
+maskwright-win-fw.exe dry-run --app-only --app-block C:\Apps\blocked.exe
+maskwright-win-fw.exe apply --app-only --app-block C:\Apps\blocked.exe --dev-revert-after=60
+maskwright-win-fw.exe dry-run
+maskwright-win-fw.exe disarm
+```
+The dry-run shows the app ruleset; apply blocks that one program's traffic for 60 seconds unless you type `keep`.
+
+**UI delivered**
+None in this task, same as M12.2: this is the Windows backend layer reached through the elevated `maskwright-win-fw.exe` tool. The window screen for firewall/app rules arrives with the still-pending owner decision on a Windows daemon-port milestone task (the service currently serves only status/timezone) — it needs its own task ID before it can be built, exactly as noted in the M12.3 report.
+
+**Not tested / known gaps**
+- No real Windows machine or VM: the actual WFP calls (`FwpmGetAppIdFromFileName0`, the app-id condition, weight ordering against the default action) were cross-compiled only and the text logic run under Wine; Wine does not exercise the BFE/WFP path.
+- It was not verified on live Windows whether a needed app-id conversion requires the target file to exist (assumed yes: apply fails closed and keeps the previous ruleset) or how sublayer weight interacts in practice with weights above the kill-switch permits.
+- `status` still reports only the kill-switch marker, so an app-only ruleset reads as "armed: no" — documented, but it means status cannot confirm app rules are installed.
+- Applying the app form replaces a previously applied kill-switch ruleset (and vice versa); there is no combined state by design.
+
+**Risks or decisions I made**
+- App rules are a separate ruleset form, never exceptions inside the kill-switch ruleset: the smallest safe design with the existing one-filter-set backend, and it guarantees an `allow-app` can never bypass a triggered kill switch.
+- First-match order is kept with descending WFP weights (same convention as the product's other ordered rules), based on each rule's position.
+- The app-id condition GUID `{d78e1e87-8644-4ea5-9437-d809ecefc971}` was verified against the Windows SDK header text because MinGW omits the constant; already-existing local GUID defines in this file follow the same pattern.
+- No new dependency; everything uses the already-linked `fwpuclnt`.
+- This is the user-requested final task in the current scope; nothing after M12.4 is started without your confirmation.
+
+**Proposed next task**
+None in the current milestone list — M12.4 completes M12. Windows UI/daemon port would be a new owner-approved task. Not started; waiting for your confirmation of M12.4.
+
+Confirmed by owner: 2026-12-16 (real-Windows verification deferred to a VPS the owner will set up later)

@@ -237,6 +237,17 @@ public IP. It does not change the IP; it aligns everything around it.
   product's objects. The WFP API calls were only cross-compiled in M12.2
   (no Windows machine/VM), so the backend is not yet verified against a live
   BFE. The renderer/parser is unit-tested and run under Wine.
+- Windows per-app rules (M12.4): `block-app`/`allow-app` rules match the
+  ALE app-id of one executable on the same WFP layers as the kill switch.
+  They are a separate ruleset form from the kill switch and the two are
+  never mixed (renderer and parser both reject a mix), so an app allow can
+  never pierce a triggered kill switch; applying either form replaces the
+  other because the backend owns one filter set. App ids are derived from
+  the file name at apply time — the target file must exist then, and a
+  missing file fails the whole apply (previous ruleset kept). The condition
+  GUID and constant were taken from the Windows SDK headers (the MinGW
+  headers omit them) and, like all WFP calls here, were cross-compiled
+  only, not run against a live BFE.
 - Windows IPC, timezone and service (M12.3): the named pipe uses a protected
   DACL (System/Administrators full control, interactive users read/write),
   rejects remote clients and is first-instance only, so another process

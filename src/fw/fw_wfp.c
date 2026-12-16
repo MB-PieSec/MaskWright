@@ -56,6 +56,11 @@ static const GUID mw_cond_flags = {
 static const GUID mw_cond_local_if = {
     0x4cd62a49, 0x59c3, 0x4969,
     {0xb7, 0xf5, 0xbd, 0x37, 0xe7, 0x68, 0xc9, 0x1f}};
+/* {d78e1e87-8644-4ea5-9437-d809ecefc971}, FWPM_CONDITION_ALE_APP_ID; the
+ * MinGW headers declare FwpmGetAppIdFromFileName0 but not this condition. */
+static const GUID mw_cond_ale_app_id = {
+    0xd78e1e87, 0x8644, 0x4ea5,
+    {0x94, 0x37, 0xd8, 0x09, 0xec, 0xef, 0xc9, 0x71}};
 static const GUID mw_provider_key = {
     0x8f4d2a10, 0x6b7c, 0x4e21,
     {0x9a, 0x3d, 0x52, 0x71, 0xc0, 0x1f, 0x64, 0x00}};
@@ -273,17 +278,59 @@ static mw_err add_interface(struct build *b, const mw_wfp_rule *r)
     return MW_OK;
 }
 
+/* App rules keep the product's first-match order: an earlier rule gets a
+ * higher weight, so WFP picks it over a later one. */
+#define MW_WFP_APP_WEIGHT_BASE 0x800000000ULL
+#define MW_WFP_APP_WEIGHT_STEP 0x01000000ULL
+
+static void add_app(struct build *b, const mw_wfp_rule *r, unsigned index)
+{
+    wchar_t wide[MW_WFP_APP_MAX];
+    FWP_BYTE_BLOB *app_id = NULL;
+    FWPM_FILTER_CONDITION0 c;
+    UINT64 weight =
+        MW_WFP_APP_WEIGHT_BASE - (UINT64)index * MW_WFP_APP_WEIGHT_STEP;
+    FWP_ACTION_TYPE action = r->type == MW_WFP_RULE_APP_ALLOW
+                                 ? FWP_ACTION_PERMIT
+                                 : FWP_ACTION_BLOCK;
+    unsigned l;
+
+    if (MultiByteToWideChar(CP_UTF8, 0, r->app, -1, wide,
+                            (int)(sizeof wide / sizeof wide[0])) == 0 ||
+        FwpmGetAppIdFromFileName0(wide, &app_id) != ERROR_SUCCESS) {
+        b->failed = 1;
+        return;
+    }
+    memset(&c, 0, sizeof c);
+    c.fieldKey = mw_cond_ale_app_id;
+    c.matchType = FWP_MATCH_EQUAL;
+    c.conditionValue.type = FWP_BYTE_BLOB_TYPE;
+    c.conditionValue.byteBlob = app_id;
+    for (l = 0; l < 4; l++)
+        (void)add_filter(b, layer_pair[l / 2][l % 2], action, weight, &c, 1);
+    FwpmFreeMemory0((void **)&app_id);
+}
+
 static mw_err build_filters(HANDLE engine, const wchar_t *name,
                             const mw_wfp_rules *rules)
 {
     struct build b;
     size_t i;
+    unsigned app_index = 0;
+    int has_block = 0;
     mw_err rc = MW_OK;
 
     memset(&b, 0, sizeof b);
     b.engine = engine;
     b.name = name;
-    add_block_all(&b);
+    for (i = 0; i < rules->count; i++) {
+        if (rules->rules[i].type == MW_WFP_RULE_BLOCK)
+            has_block = 1;
+    }
+    if (has_block)
+        add_block_all(&b);
+    else
+        b.next = 1; /* filter key 0 stays the kill-switch marker */
     for (i = 0; i < rules->count && !b.failed; i++) {
         const mw_wfp_rule *r = &rules->rules[i];
 
@@ -304,6 +351,10 @@ static mw_err build_filters(HANDLE engine, const wchar_t *name,
             rc = add_interface(&b, r);
             if (rc != MW_OK)
                 return rc;
+            break;
+        case MW_WFP_RULE_APP_BLOCK:
+        case MW_WFP_RULE_APP_ALLOW:
+            add_app(&b, r, app_index++);
             break;
         }
     }

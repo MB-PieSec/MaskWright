@@ -73,5 +73,36 @@ int main(void)
                                 &parsed) == MW_OK);
     MW_CHECK(parsed.count == 2);
 
+    /* App rules are a separate fail-closed ruleset, never an exception to the
+     * kill switch. The parser preserves their order for WFP weights. */
+    memset(&cfg, 0, sizeof cfg);
+    cfg.no_block = 1;
+    cfg.app_count = 2;
+    cfg.apps[0].allow = 0;
+    memcpy(cfg.apps[0].path, "C:\\\\Apps\\\\blocked.exe", 22);
+    cfg.apps[1].allow = 1;
+    memcpy(cfg.apps[1].path, "\\\\server\\\\tool.exe", 19);
+    MW_CHECK(mw_wfp_app_path_valid(cfg.apps[0].path));
+    MW_CHECK(mw_wfp_app_path_valid(cfg.apps[1].path));
+    MW_CHECK(!mw_wfp_app_path_valid("tool.exe"));
+    MW_CHECK(mw_wfp_ruleset(&cfg, out, sizeof out) == MW_OK);
+    MW_CHECK_STR(out, "block-app C:\\\\Apps\\\\blocked.exe\n"
+                      "allow-app \\\\server\\\\tool.exe\n");
+    MW_CHECK(mw_wfp_rules_parse(out, &parsed) == MW_OK);
+    MW_CHECK(parsed.count == 2);
+    MW_CHECK(parsed.rules[0].type == MW_WFP_RULE_APP_BLOCK);
+    MW_CHECK(parsed.rules[1].type == MW_WFP_RULE_APP_ALLOW);
+    MW_CHECK(mw_wfp_rules_parse("block\nblock-app C:\\\\x.exe\n", &parsed) ==
+             MW_ERR_INVALID);
+    MW_CHECK(mw_wfp_rules_parse("block-app C:\\\\x.exe\nallow loopback\n",
+                                &parsed) == MW_ERR_INVALID);
+    MW_CHECK(mw_wfp_rules_parse("allow loopback\nblock-app C:\\\\x.exe\n",
+                                &parsed) == MW_ERR_INVALID);
+    cfg.no_block = 0;
+    MW_CHECK(mw_wfp_ruleset(&cfg, out, sizeof out) == MW_ERR_INVALID);
+    cfg.no_block = 1;
+    cfg.app_count = 0;
+    MW_CHECK(mw_wfp_ruleset(&cfg, out, sizeof out) == MW_ERR_INVALID);
+
     return mw_test_failures ? 1 : 0;
 }

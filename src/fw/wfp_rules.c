@@ -90,6 +90,28 @@ static int ifname_valid(const char *name)
     return 1;
 }
 
+int mw_wfp_app_path_valid(const char *path)
+{
+    size_t i, len;
+
+    if (!path)
+        return 0;
+    len = strlen(path);
+    if (len < 4 || len >= MW_WFP_APP_MAX)
+        return 0;
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)path[i];
+
+        if (c < 0x20 || c == 0x7f)
+            return 0;
+    }
+    if (path[0] == '\\' && path[1] == '\\')
+        return 1; /* UNC */
+    return ((path[0] >= 'A' && path[0] <= 'Z') ||
+            (path[0] >= 'a' && path[0] <= 'z')) &&
+           path[1] == ':' && (path[2] == '\\' || path[2] == '/');
+}
+
 struct out {
     char *p;
     size_t left;
@@ -118,47 +140,70 @@ mw_err mw_wfp_ruleset(const mw_wfp_config *cfg, char *out, size_t cap)
     if (!cfg || !out || cap == 0)
         return MW_ERR_INVALID;
     if (cfg->pin_count > MW_WFP_MAX_PINS ||
-        cfg->exempt_count > MW_WFP_MAX_EXEMPT)
+        cfg->exempt_count > MW_WFP_MAX_EXEMPT ||
+        cfg->app_count > MW_WFP_MAX_APPS)
+        return MW_ERR_INVALID;
+    /* The kill-switch form and the Tier-2 app form are never mixed. */
+    if (cfg->no_block &&
+        (cfg->app_count == 0 || cfg->allow_lan || cfg->pin_count != 0 ||
+         cfg->exempt_count != 0))
+        return MW_ERR_INVALID;
+    if (!cfg->no_block && cfg->app_count != 0)
         return MW_ERR_INVALID;
     o.p = out;
     o.left = cap;
     o.full = 0;
     out[0] = '\0';
 
-    put(&o, "block\n");
-    put(&o, "allow loopback\n");
-    if (cfg->allow_lan)
-        put(&o, "allow lan\n");
-    for (i = 0; i < cfg->pin_count; i++) {
-        char text[MW_WFP_ADDR_MAX + 16];
-        char line[MW_WFP_ADDR_MAX + 24];
-        mw_wfp_pin parsed;
+    if (!cfg->no_block) {
+        put(&o, "block\n");
+        put(&o, "allow loopback\n");
+        if (cfg->allow_lan)
+            put(&o, "allow lan\n");
+        for (i = 0; i < cfg->pin_count; i++) {
+            char text[MW_WFP_ADDR_MAX + 16];
+            char line[MW_WFP_ADDR_MAX + 24];
+            mw_wfp_pin parsed;
 
-        if (mw_wfp_pin_format(&cfg->pins[i], text, sizeof text) != MW_OK)
-            return MW_ERR_INVALID;
-        /* Re-parse so a hand-built config cannot smuggle a bad address. */
-        if (mw_wfp_pin_parse(text, &parsed) != MW_OK)
-            return MW_ERR_INVALID;
-        {
-            int n = snprintf(line, sizeof line, "allow %s\n", text);
-
-            if (n < 0 || (size_t)n >= sizeof line)
+            if (mw_wfp_pin_format(&cfg->pins[i], text, sizeof text) != MW_OK)
                 return MW_ERR_INVALID;
+            /* Re-parse so a hand-built config cannot smuggle a bad address. */
+            if (mw_wfp_pin_parse(text, &parsed) != MW_OK)
+                return MW_ERR_INVALID;
+            {
+                int n = snprintf(line, sizeof line, "allow %s\n", text);
+
+                if (n < 0 || (size_t)n >= sizeof line)
+                    return MW_ERR_INVALID;
+            }
+            put(&o, line);
         }
-        put(&o, line);
+        for (i = 0; i < cfg->exempt_count; i++) {
+            char line[MW_WFP_IFNAME_MAX + 16];
+
+            if (!ifname_valid(cfg->exempt[i]))
+                return MW_ERR_INVALID;
+            {
+                int n = snprintf(line, sizeof line, "allow-if %s\n",
+                                 cfg->exempt[i]);
+
+                if (n < 0 || (size_t)n >= sizeof line)
+                    return MW_ERR_INVALID;
+            }
+            put(&o, line);
+        }
     }
-    for (i = 0; i < cfg->exempt_count; i++) {
-        char line[MW_WFP_IFNAME_MAX + 16];
+    for (i = 0; i < cfg->app_count; i++) {
+        const mw_wfp_app *a = &cfg->apps[i];
+        char line[MW_WFP_APP_MAX + 16];
+        int n;
 
-        if (!ifname_valid(cfg->exempt[i]))
+        if (!mw_wfp_app_path_valid(a->path))
             return MW_ERR_INVALID;
-        {
-            int n = snprintf(line, sizeof line, "allow-if %s\n",
-                             cfg->exempt[i]);
-
-            if (n < 0 || (size_t)n >= sizeof line)
-                return MW_ERR_INVALID;
-        }
+        n = snprintf(line, sizeof line, "%s %s\n",
+                     a->allow ? "allow-app" : "block-app", a->path);
+        if (n < 0 || (size_t)n >= sizeof line)
+            return MW_ERR_INVALID;
         put(&o, line);
     }
     return o.full ? MW_ERR_RANGE : MW_OK;
@@ -181,6 +226,7 @@ mw_err mw_wfp_rules_parse(const char *text, mw_wfp_rules *out)
 {
     const char *p;
     int saw_block = 0;
+    int saw_app = 0;
 
     if (!text || !out)
         return MW_ERR_INVALID;
@@ -206,10 +252,23 @@ mw_err mw_wfp_rules_parse(const char *text, mw_wfp_rules *out)
         r = &out->rules[out->count];
         memset(r, 0, sizeof *r);
         if (strcmp(s, "block") == 0) {
-            if (saw_block)
+            if (saw_block || saw_app)
                 return MW_ERR_INVALID;
             saw_block = 1;
             r->type = MW_WFP_RULE_BLOCK;
+        } else if (strncmp(s, "block-app ", 10) == 0 ||
+                   strncmp(s, "allow-app ", 10) == 0) {
+            const char *path = s + 10;
+
+            if (saw_block || (!saw_app && out->count != 0) ||
+                !mw_wfp_app_path_valid(path))
+                return MW_ERR_INVALID;
+            saw_app = 1;
+            r->type = s[0] == 'a' ? MW_WFP_RULE_APP_ALLOW
+                                 : MW_WFP_RULE_APP_BLOCK;
+            memcpy(r->app, path, strlen(path) + 1);
+        } else if (saw_app) {
+            return MW_ERR_INVALID; /* no kill-switch exceptions with app rules */
         } else if (strcmp(s, "allow loopback") == 0) {
             r->type = MW_WFP_RULE_LOOPBACK;
         } else if (strcmp(s, "allow lan") == 0) {
@@ -235,5 +294,5 @@ mw_err mw_wfp_rules_parse(const char *text, mw_wfp_rules *out)
         }
         out->count++;
     }
-    return saw_block ? MW_OK : MW_ERR_INVALID;
+    return (saw_block || saw_app) ? MW_OK : MW_ERR_INVALID;
 }

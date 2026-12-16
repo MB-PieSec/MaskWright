@@ -79,7 +79,7 @@ The owner, not the agent, marks a task `confirmed`. The agent moves a task to
 | M12.1 | Windows build of UI/CUI                                                                                                                         | confirmed |
 | M12.2 | WFP firewall backend + persistent boot filters                                                                                                  | confirmed |
 | M12.3 | Windows timezone, named pipe IPC, service                                                                                                       | confirmed |
-| M12.4 | Per-app rules via WFP app-id                                                                                                                    | pending   |
+| M12.4 | Per-app rules via WFP app-id                                                                                                                    | confirmed |
 | M13.1 | Security review pass, threat model update, fuzzing run                                                                                          | pending   |
 | M13.2 | Packaging (deb/AppImage/installer), user docs, recovery guide                                                                                   | pending   |
 | M13.3 | Final name decision and rename                                                                                                                  | pending   |

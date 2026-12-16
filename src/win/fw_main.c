@@ -16,6 +16,7 @@ static void usage(void)
     fprintf(stderr,
             "%s-win-fw dry-run [--allow-lan] [--pin IP:PORT]..."
             " [--allow-interface NAME]...\n"
+            "         [--app-block PATH]... [--app-allow PATH]... [--app-only]\n"
             "%s-win-fw apply [same options] --dev-revert-after=<1..3600>\n"
             "%s-win-fw status | disarm\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
@@ -53,6 +54,23 @@ static int parse_opts(int argc, char **argv, mw_wfp_config *cfg, int allow_timer
             }
             memcpy(cfg->exempt[cfg->exempt_count], name, len + 1);
             cfg->exempt_count++;
+        } else if (strcmp(argv[i], "--app-block") == 0 ||
+                   strcmp(argv[i], "--app-allow") == 0) {
+            int allow = strcmp(argv[i], "--app-allow") == 0;
+            const char *path = i + 1 < argc ? argv[++i] : NULL;
+
+            if (!path || cfg->app_count == MW_WFP_MAX_APPS ||
+                !mw_wfp_app_path_valid(path)) {
+                fprintf(stderr, "%s-win-fw: bad or missing %s\n",
+                        MW_PRODUCT_SLUG,
+                        allow ? "--app-allow" : "--app-block");
+                return 2;
+            }
+            cfg->apps[cfg->app_count].allow = allow;
+            memcpy(cfg->apps[cfg->app_count].path, path, strlen(path) + 1);
+            cfg->app_count++;
+        } else if (strcmp(argv[i], "--app-only") == 0) {
+            cfg->no_block = 1;
         } else if (allow_timer &&
                    strncmp(argv[i], "--dev-revert-after=", 19) == 0) {
             char *end;
@@ -76,8 +94,21 @@ static int parse_opts(int argc, char **argv, mw_wfp_config *cfg, int allow_timer
 
 static int render(const mw_wfp_config *cfg, char *buf, size_t cap)
 {
-    mw_err rc = mw_wfp_ruleset(cfg, buf, cap);
+    mw_err rc;
 
+    if (cfg->no_block && cfg->app_count == 0) {
+        fprintf(stderr, "%s-win-fw: --app-only needs an app rule\n",
+                MW_PRODUCT_SLUG);
+        return 0;
+    }
+    if (!cfg->no_block && cfg->app_count != 0) {
+        fprintf(stderr,
+                "%s-win-fw: app rules need --app-only (they cannot be mixed"
+                " with the kill switch)\n",
+                MW_PRODUCT_SLUG);
+        return 0;
+    }
+    rc = mw_wfp_ruleset(cfg, buf, cap);
     if (rc != MW_OK) {
         fprintf(stderr, "%s-win-fw: cannot render ruleset: %s\n",
                 MW_PRODUCT_SLUG, mw_strerror(rc));
