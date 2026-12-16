@@ -1,5 +1,7 @@
 /* All user-visible strings, so translation and wording changes stay in one
- * place (AGENTS.md §6 F10). */
+ * place (AGENTS.md §6 F10). The product name/slug come from branding.h
+ * (AGENTS.md §14), never as literals. */
+#include <mw/branding.h>
 #include "ui.h"
 
 const ui_strings text = {
@@ -264,13 +266,13 @@ const ui_strings text = {
     "Wipe everything",
     "Site history wiped.",
     "Timezone",
-    "Maskwright can set the system timezone to match your identity. The clock itself never changes, only the zone it is reported in, and the original zone is always kept so it can be put back.",
+    MW_PRODUCT_NAME " can set the system timezone to match your identity. The clock itself never changes, only the zone it is reported in, and the original zone is always kept so it can be put back.",
     "Timezone status is unavailable. Is the daemon running?",
     "The daemon cannot read the current zone, so it will not change it.",
     "Original zone: %s",
     "Current zone: %s",
-    "Maskwright has set the zone to %s.",
-    "The system zone is the original one; Maskwright has not changed it.",
+    MW_PRODUCT_NAME " has set the zone to %s.",
+    "The system zone is the original one; " MW_PRODUCT_NAME " has not changed it.",
     "Put the original zone back when the daemon stops",
     "On by default. Turn it off and the applied zone stays until the daemon next starts, which restores it then.",
     "Let the matching profile set the zone",
@@ -390,7 +392,7 @@ const ui_strings text = {
     "Suggested sources filled in (IPFighter, Scamalytics). Press Save to use them.",
     "Checking services…",
     "Global panic shortcut",
-    "Super+Shift+P anywhere blocks all traffic and reverts the timezone, even when this window is not focused. Needs the small helper program below running; on Wayland, bind `maskwrightctl panic` in your desktop's shortcut settings instead.",
+    "Super+Shift+P anywhere blocks all traffic and reverts the timezone, even when this window is not focused. Needs the small helper program below running; on Wayland, bind `" MW_PRODUCT_SLUG "ctl panic` in your desktop's shortcut settings instead.",
     "Start helper",
     "Stop helper",
     "Helper running (pid %d).",

@@ -224,11 +224,12 @@ public IP. It does not change the IP; it aligns everything around it.
   see the session (the documented path there is a desktop shortcut bound
   to `maskwrightctl panic`, see `docs/HOTKEY.md`).
 
-- Windows smoke build (M12.1): `maskwright-win.exe` is a CUI hello window
-  only — no daemon, IPC, network, or firewall code linked. It exists to
-  prove the Windows toolchain path before the backends land (M12.2+,
-  building on the verified MinGW-w64/Wine result recorded in
-  `docs/WINDOWS.md`).
+- Windows window (M12.1 smoke build, extended in M12.3): `maskwright-win.exe`
+  is a CUI window linked against the named-pipe IPC and timezone code. It
+  never runs privileged itself; it talks to the service (`-win-svc`) only and
+  shows a red unreachable state when the service is down. It originated as
+  the M12.1 toolchain smoke window (MinGW-w64/Wine result in
+  `docs/WINDOWS.md`); there is still no full daemon port behind it.
 - Windows WFP backend (M12.2): `maskwright-win-fw.exe` owns a persistent WFP
   provider/sublayer and deterministic filter keys (block all at ALE auth
   connect/accept for v4/v6, permits for loopback, pinned endpoints, optional
@@ -264,6 +265,18 @@ public IP. It does not change the IP; it aligns everything around it.
   and interactive-user access to the pipe means any local interactive
   process can ask for a timezone change — the same trust level as the Linux
   UI socket, not a boundary against malware already running as the user.
+- Security review pass (M13.1): no forbidden functions (`gets`, `strcpy`,
+  `strcat`, `sprintf`, `system`, `popen`) in `src/`; randomness is libsodium
+  `randombytes_buf`; the product name no longer appears as string literals
+  in code (the UI strings that hardcoded it now use the branding macros —
+  comments and docs still mention the temporary name, and the final rename
+  is M13.3). The libFuzzer harnesses ran clean for 60 s each (IPC framing
+  ~1.22M executions, JSON parser ~7.06M, no crashes); a Clang-only
+  `-Werror` build break in the netlink reader was found and fixed by that
+  run. Still unverified at this point: every Windows-only path (WFP apply,
+  SCM service lifecycle, live timezone setting, pipe DACL against real
+  tokens) — cross-compiled and Wine-tested only. The owner plans to verify
+  on a VPS; until then treat the Windows backend as unproven on a live BFE.
 
 - Fingerprint consistency (M10.6): the daemon derives a deterministic
   per-profile seed (profile name hash); the extension derives stable

@@ -222,7 +222,7 @@ mw_err mw_netmon_poll(mw_netmon *mon, unsigned *events)
     for (;;) {
         struct nlmsghdr *nh;
         ssize_t got;
-        int rem;
+        unsigned int rem;
 
         got = recv(mon->fd, buf.bytes, sizeof buf.bytes, 0);
         if (got < 0) {
@@ -235,7 +235,7 @@ mw_err mw_netmon_poll(mw_netmon *mon, unsigned *events)
         if (got == 0)
             break;
 
-        rem = (int)got;
+        rem = (unsigned int)got;
         for (nh = (struct nlmsghdr *)buf.bytes; NLMSG_OK(nh, rem);
              nh = NLMSG_NEXT(nh, rem)) {
             switch (nh->nlmsg_type) {

@@ -6493,3 +6493,45 @@ None in this task, same as M12.2: this is the Windows backend layer reached thro
 None in the current milestone list — M12.4 completes M12. Windows UI/daemon port would be a new owner-approved task. Not started; waiting for your confirmation of M12.4.
 
 Confirmed by owner: 2026-12-16 (real-Windows verification deferred to a VPS the owner will set up later)
+
+## Task M13.1: Security review pass, threat model update, fuzzing run — 2026-12-16 13:08 +0330 — awaiting your confirmation
+
+**What I did**
+Ran a focused security review of the parts where a mistake costs the most, plus the existing fuzzers. The review found and fixed three concrete issues: UI strings that hardcoded the temporary product name (forbidden by §14 — they now use the branding macros), a Clang-only build break in the netlink reader that made `scripts/fuzz.sh` fail before it could run (the remaining-length counter is now unsigned, matching the netlink macros), and one stale paragraph in the threat model that still described the Windows window as the M12.1 hello-window smoke build. Both fuzz targets then ran clean, and the threat model gained an M13.1 entry stating plainly what remains unverified until the real-Windows checks happen on your VPS.
+
+**Files changed**
+- `src/ui/strings.c` — product name/slug in four UI strings now come from `mw/branding.h` macros; rendered text is unchanged
+- `src/net/netmon_linux.c` — `rem` loop counter changed from `int` to `unsigned int` so the file builds under Clang `-Werror`; behavior identical (recv length is buffer-bounded)
+- `docs/THREAT_MODEL.md` — corrected the stale M12.1 window bullet; added the M13.1 review/fuzzing entry including the deferred real-Windows verification
+- `docs/PROGRESS.md` — M13.1 status
+
+**How I verified it**
+- Audit greps: no `gets`/`strcpy`/`strcat`/`sprintf`/`system`/`popen` calls anywhere in `src/`; the only randomness call is libsodium `randombytes_buf`; no TODO/FIXME comments in `src/`; string-literal occurrences of the product name in `src/` went from 4 user-visible ones to 0 (remaining mentions are comments, and the final rename is M13.3).
+- Fuzzing: `sh scripts/fuzz.sh -max_total_time=60 -print_final_stats=1` → exit 0. IPC framing harness: 1,223,308 executions in 60 s, 0 crashes. JSON parser harness: 7,059,214 executions in 60 s, 0 crashes (99 new non-crashing corpus units were generated under `build-fuzz/`, gitignored, deliberately not committed).
+- Linux build after the fixes: `cmake --build build -j` succeeded; `ctest --test-dir build --output-on-failure` → 53 passed, 0 failed, 1 skipped (integration kill-switch, needs `MW_ALLOW_INTEGRATION=1`). The Clang fuzz build also compiles the whole tree clean, which is what caught the netlink issue.
+
+**How YOU can verify it**
+```
+grep -rnE '\b(gets|strcpy|strcat|sprintf|system|popen)\s*\(' src/   # expect: no matches
+sh scripts/fuzz.sh -max_total_time=60                              # expect: exit 0, no crash files
+ctest --test-dir build --output-on-failure                         # expect: 53 passed, 1 skipped
+```
+
+**UI delivered**
+None — this task changes no user-facing behavior. The strings change renders byte-identical text (the macro expands to the same temporary name), so no screen needed to change.
+
+**Not tested / known gaps**
+- This was a targeted review (forbidden functions, randomness, name literals, parser fuzzing, threat-model accuracy), not a line-by-line audit of every file — e.g. the full daemon main loop and the DNS resolver internals were not re-read end to end in this task.
+- The two fuzz harnesses cover IPC framing and JSON parsing only; the DNS wire parser, profile/rules file parsers, and the history file format have unit tests but no fuzz harness (adding one would be a new task if you want it).
+- All Windows-only paths remain unverified on a live system until your VPS checks (WFP apply, SCM lifecycle, live timezone, pipe DACL) — unchanged from M12.4.
+- Integration tests in a network namespace were not run (need `MW_ALLOW_INTEGRATION=1` and root).
+
+**Risks or decisions I made**
+- Only the three concrete findings were fixed; no speculative hardening refactors, per the smallest-change rule. If you want a deeper audit (full line-by-line or more fuzz harnesses), that should be its own task.
+- The 99 generated fuzz corpus units were left in the gitignored build directory instead of committed, to avoid bloating the repo with machine-generated seeds.
+- The Clang fix was kept behavior-identical rather than restructuring the netlink loop.
+
+**Proposed next task**
+M13.2: Packaging (deb/AppImage/installer), user docs, recovery guide. Not started; waiting for your confirmation of M13.1.
+
+Confirmed by owner: 2026-12-16
