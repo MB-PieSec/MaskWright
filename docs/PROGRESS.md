@@ -105,6 +105,60 @@ Design authority is `DESIGN.md`. Same confirmation protocol as everything else: 
 
 New UI pages from later feature tasks (M5.10, M5.11, M6.3, M7, M8.4, M9.4, M11.2) are built after R1–R4 so they land in the new module structure and shell. The owner decides that ordering.
 
+## Test phase
+
+Defined by `TestPhase.md` (process authority for this phase). Reports go to `bugReports.md`, not `reports.md`.
+
+| Task | Title | Status |
+| --- | --- | --- |
+| A1 | Baseline: build matrix, test counts, LOC, open decisions | confirmed |
+| A2 | Tool approval and `scripts/audit/` scripts | pending |
+| A3 | Namespace lab and old-name leftover check | pending |
+| A4 | Baseline snapshot of behavior (screenshots, `--help`, IPC/flags/config) | pending |
+| B1 | Audit: common library | pending |
+| B2 | Audit: IPC (with command/field cross-check table) | pending |
+| B3 | Audit: daemon core (split by handler group) | pending |
+| B4 | Audit: network layer | pending |
+| B5 | Audit: firewall layer | pending |
+| B6 | Audit: core logic | pending |
+| B7 | Audit: helpers (launcher, hotkey, native host) | pending |
+| B8 | Audit: UI | pending |
+| B9 | Audit: browser extension | pending |
+| B10 | Audit: build, packaging, service files | pending |
+| B11 | Audit: Windows code (static only) | pending |
+| B12 | Audit: the tests themselves | pending |
+| B13 | Audit: docs vs reality | pending |
+| C1 | Sanitizer and valgrind runs | pending |
+| C2 | Fuzzing beyond IPC/JSON | pending |
+| C3 | IPC abuse tests | pending |
+| C4 | Kill switch lab matrix | pending |
+| C5 | Chaos run | pending |
+| C6 | Soak test | pending |
+| C7 | UI tests | pending |
+| C8 | Browser and extension tests | pending |
+| C9 | Resource and performance | pending |
+| C10 | Durability | pending |
+| C11 | Privacy and egress audit | pending |
+| C12 | Real-host staged test | pending |
+| D1 | IPC contract, single source of truth | pending |
+| D2 | Connection lifecycle in the UI | pending |
+| D3 | Socket path, permissions, authentication | pending |
+| D4 | Settings matrix | pending |
+| D5 | Truth check | pending |
+| D6 | Error propagation | pending |
+| D7 | Install wiring (`.deb`) | pending |
+| D8 | Shutdown and crash semantics | pending |
+| D9 | Diagnostics (`doctor`, Health panel) | pending |
+| D10 | Final acceptance run | pending |
+| E1 | Dead-code removal | pending |
+| E2 | Duplication and consistency cleanup | pending |
+| E3 | Stricter compile checks | pending |
+| E4 | Privilege reduction | pending |
+| E5 | Release-build checks | pending |
+| F1 | Documentation sync | pending |
+| F2 | Changelog and version | pending |
+| F3 | Final regression | pending |
+
 ## Open decisions
 
 These are owner decisions; the agent must not guess them (AGENTS.md §15).
@@ -119,3 +173,18 @@ These are owner decisions; the agent must not guess them (AGENTS.md §15).
 | D6 | Final product name | M13.3 |
 | D7 | systemd-resolved integration — decided: `resolvectl` through `execve` (argv array, no shell), exit status only. No libsystemd dependency (headers absent on the build host, two calls needed) and no hand-written D-Bus client (≈10x the code and the riskiest thing to own). Undo is the documented `resolvectl revert`, and the setting is re-applied on netlink link/route events so DHCP/NetworkManager churn is repaired. | done (M4.2b) |
 | D8 | Timezone backend transport — decided (owner, M8.1): `timedatectl` through `execve` (argv array, no shell), the same exception F5 made room for via D7. No libsystemd (sd-bus headers absent on the build host) and no hand-written D-Bus client. The zone id is validated (shape + must exist under /usr/share/zoneinfo) before any call, and nothing is changed when the original zone cannot be read. | done (M8.1) |
+
+Test-phase decisions (`TestPhase.md` §9), answered 2026-12-16:
+
+| # | Decision | Answer |
+|---|---|---|
+| TD1 | Target distros | ZorinOS, Debian 12, Ubuntu 24.04; `.deb` only |
+| TD2 | IPC authentication | `SO_PEERCRED` + allow-list file, reject before parsing |
+| TD3 | stop/restart/crash behavior | the D8 table defaults |
+| TD4 | Arm at boot | UI setting, off by default |
+| TD5 | Tool approvals | all five approved and installed 2026-12-16: cppcheck 2.13.0, clang-tidy 18.1.3, lcov 2.0-1, shellcheck, lintian 2.117.0ubuntu1.6 |
+| TD6 | Captive portal | document + test, propose one-click flow as an ENH |
+| TD7 | Event push vs polling | keep polling unless measured costly |
+| TD8 | CI workflow file | propose only, do not add |
+| TD9 | Dead-code removal | owner approves each batch |
+| TD10 | `bugReports.md` committed? | no, git-ignored |
