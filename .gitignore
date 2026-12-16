@@ -14,3 +14,5 @@
 # Generated extension folders in the source tree (CMake configure).
 /extension/chromium/
 /extension/firefox/
+/AGENTS.md
+/reports.md
