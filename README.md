@@ -7,8 +7,6 @@
 It watches your public IP, aligns DNS, IPv6, WebRTC, timezone, locale and browser behaviour to it,
 and blocks traffic if the connection changes or drops unexpectedly.
 
-<img src="docs/screenshots/dashboard-protected.png" alt="SteadiPie dashboard, dark mode" width="49%"> <img src="docs/screenshots/dashboard-protected-light.png" alt="SteadiPie dashboard, light mode" width="49%">
-
 | Platform | Status |
 |---|---|
 | **Linux** | ✅ Built and tested — daemon, window, CLI, launcher, browser extension |
