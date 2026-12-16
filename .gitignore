@@ -10,6 +10,7 @@
 /build-fuzz/
 /build-pkg/
 /build-win/
+/build-audit/
 
 # Generated extension folders in the source tree (CMake configure).
 /extension/chromium/

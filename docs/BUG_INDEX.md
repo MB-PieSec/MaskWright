@@ -7,7 +7,7 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 
 | Bug | Sev | Status | Component | Title |
 | --- | --- | --- | --- | --- |
-| BUG-001 | S4 | open | CMakeLists.txt | No TSan/coverage build type; Debug hardcodes ASan+UBSan |
+| BUG-001 | S4 | confirmed | CMakeLists.txt | No TSan/coverage build type; Debug hardcodes ASan+UBSan (fixed in A2) |
 | BUG-002 | S4 | open | tests/CMakeLists.txt | "node not found" message names one skipped test, three are skipped |
 
 Open S0: 0. Open S1: 0.

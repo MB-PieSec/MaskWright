@@ -49,6 +49,12 @@ if(NOT WIN32)
     endif()
 endif()
 
+# Sanitizer for Debug builds (TestPhase.md §2.2). Debug defaults to
+# ASan+UBSan; TSan and the valgrind/coverage builds need a clean one instead.
+set(MW_SANITIZER "address" CACHE STRING
+    "Debug sanitizer: address (ASan+UBSan), thread (TSan) or none")
+set_property(CACHE MW_SANITIZER PROPERTY STRINGS address thread none)
+
 # AGENTS.md §8 hardening. An INTERFACE target keeps these on our code only:
 # third-party code (CUI) must not inherit -Werror or -Wpedantic.
 add_library(mw_hardening INTERFACE)
@@ -59,10 +65,19 @@ target_compile_options(mw_hardening INTERFACE
     -fPIE
 )
 target_link_options(mw_hardening INTERFACE -pie -Wl,-z,relro -Wl,-z,now)
-target_compile_options(mw_hardening INTERFACE
-    $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
-target_link_options(mw_hardening INTERFACE
-    $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+if(MW_SANITIZER STREQUAL "address")
+    target_compile_options(mw_hardening INTERFACE
+        $<$<CONFIG:Debug>:-fsanitize=address,undefined -fno-omit-frame-pointer>)
+    target_link_options(mw_hardening INTERFACE
+        $<$<CONFIG:Debug>:-fsanitize=address,undefined>)
+elseif(MW_SANITIZER STREQUAL "thread")
+    target_compile_options(mw_hardening INTERFACE
+        $<$<CONFIG:Debug>:-fsanitize=thread -fno-omit-frame-pointer>)
+    target_link_options(mw_hardening INTERFACE
+        $<$<CONFIG:Debug>:-fsanitize=thread>)
+elseif(NOT MW_SANITIZER STREQUAL "none")
+    message(FATAL_ERROR "MW_SANITIZER must be address, thread or none")
+endif()
 
 configure_file(
     include/mw/branding.h.in

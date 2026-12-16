@@ -112,7 +112,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Task | Title | Status |
 | --- | --- | --- |
 | A1 | Baseline: build matrix, test counts, LOC, open decisions | confirmed |
-| A2 | Tool approval and `scripts/audit/` scripts | pending |
+| A2 | Tool approval and `scripts/audit/` scripts | confirmed |
 | A3 | Namespace lab and old-name leftover check | pending |
 | A4 | Baseline snapshot of behavior (screenshots, `--help`, IPC/flags/config) | pending |
 | B1 | Audit: common library | pending |
