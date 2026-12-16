@@ -67,5 +67,8 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-057 | S3 | open | src/launcher/main.c | `join_cgroup` ignores write/close failures and launches ungrouped without a warning |
 | BUG-058 | S3 | open | src/launcher/main.c | `waitpid` failure is turned into exit status 0 |
 | BUG-059 | S3 | open | src/hotkey/main.c | Panic request sent on every auto-repeat KeyPress while the combo is held |
+| BUG-060 | S3 | open | src/ui/page_eventlog.c | Event log page keeps first 24 lines of daemon tail, silently dropping newest events |
+| BUG-061 | S4 | open | src/ui/main.c | `MW_UI_WINDOW_SIZE` remains active in release builds despite baseline saying it is NDEBUG-compiled-out |
+| BUG-062 | S4 | open | src/ui/demo.c | `fill_profiles` writes second profile without `count < 2` guard unlike `fill_rules`/`fill_apps` |
 
-Open S0: 1. Open S1: 9. Open S2: 18. Open S3: 20. Open S4: 10.
+Open S0: 1. Open S1: 9. Open S2: 18. Open S3: 21. Open S4: 12.
