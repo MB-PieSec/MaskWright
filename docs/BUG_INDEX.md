@@ -34,5 +34,11 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-025 | S3 | open | src/daemon/main.c | Several reply builders return silently on truncation instead of sending an error |
 | BUG-026 | S4 | open | src/ui/daemon_client.c | history_call skips wiping hex-encoded passphrase on snprintf failure path |
 | BUG-027 | S4 | open | src/ui/daemon_client.c | UI IPC readers ignore snprintf truncation and can keep partial state from failed replies |
+| BUG-028 | S1 | open | src/daemon/main.c | Failed kill-switch disable ignored: replies ok, reports disabled and rejects controls while blocking rules stay installed |
+| BUG-029 | S2 | open | src/daemon/main.c | Saving kill-switch settings while armed resets to init, installs blocking rules until next check; failed init half-resets controller |
+| BUG-030 | S2 | open | src/daemon/main.c | Saved config overrides explicit kill-switch CLI flags despite "flag always wins" |
+| BUG-031 | S3 | open | src/daemon/main.c | Invalid dns_mode goto done skips loading reconnect config |
+| BUG-032 | S3 | open | src/daemon/main.c | Config numeric keys dns_mode and ks_* accept trailing junk |
+| BUG-033 | S2 | open | src/daemon/main.c | No single-instance guard: second daemon unlinks live socket and applies rules/timezone before bind |
 
-Open S0: 1. Open S1: 4. Open S2: 4. Open S3: 8. Open S4: 9.
+Open S0: 1. Open S1: 5. Open S2: 7. Open S3: 10. Open S4: 9.

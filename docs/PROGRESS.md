@@ -109,55 +109,56 @@ New UI pages from later feature tasks (M5.10, M5.11, M6.3, M7, M8.4, M9.4, M11.2
 
 Defined by `TestPhase.md` (process authority for this phase). Reports go to `bugReports.md`, not `reports.md`.
 
-| Task | Title | Status |
-| --- | --- | --- |
-| A1 | Baseline: build matrix, test counts, LOC, open decisions | confirmed |
-| A2 | Tool approval and `scripts/audit/` scripts | confirmed |
-| A3 | Namespace lab and old-name leftover check | confirmed |
-| A4 | Baseline snapshot of behavior (screenshots, `--help`, IPC/flags/config) | confirmed |
-| B1 | Audit: common library | confirmed |
-| B2 | Audit: IPC (with command/field cross-check table) | confirmed |
-| B3 | Audit: daemon core (split by handler group) | pending |
-| B4 | Audit: network layer | pending |
-| B5 | Audit: firewall layer | pending |
-| B6 | Audit: core logic | pending |
-| B7 | Audit: helpers (launcher, hotkey, native host) | pending |
-| B8 | Audit: UI | pending |
-| B9 | Audit: browser extension | pending |
-| B10 | Audit: build, packaging, service files | pending |
-| B11 | Audit: Windows code (static only) | pending |
-| B12 | Audit: the tests themselves | pending |
-| B13 | Audit: docs vs reality | pending |
-| C1 | Sanitizer and valgrind runs | pending |
-| C2 | Fuzzing beyond IPC/JSON | pending |
-| C3 | IPC abuse tests | pending |
-| C4 | Kill switch lab matrix | pending |
-| C5 | Chaos run | pending |
-| C6 | Soak test | pending |
-| C7 | UI tests | pending |
-| C8 | Browser and extension tests | pending |
-| C9 | Resource and performance | pending |
-| C10 | Durability | pending |
-| C11 | Privacy and egress audit | pending |
-| C12 | Real-host staged test | pending |
-| D1 | IPC contract, single source of truth | pending |
-| D2 | Connection lifecycle in the UI | pending |
-| D3 | Socket path, permissions, authentication | pending |
-| D4 | Settings matrix | pending |
-| D5 | Truth check | pending |
-| D6 | Error propagation | pending |
-| D7 | Install wiring (`.deb`) | pending |
-| D8 | Shutdown and crash semantics | pending |
-| D9 | Diagnostics (`doctor`, Health panel) | pending |
-| D10 | Final acceptance run | pending |
-| E1 | Dead-code removal | pending |
-| E2 | Duplication and consistency cleanup | pending |
-| E3 | Stricter compile checks | pending |
-| E4 | Privilege reduction | pending |
-| E5 | Release-build checks | pending |
-| F1 | Documentation sync | pending |
-| F2 | Changelog and version | pending |
-| F3 | Final regression | pending |
+| Task | Title                                                                   | Status      |
+| ---- | ----------------------------------------------------------------------- | ----------- |
+| A1   | Baseline: build matrix, test counts, LOC, open decisions                | confirmed   |
+| A2   | Tool approval and `scripts/audit/` scripts                              | confirmed   |
+| A3   | Namespace lab and old-name leftover check                               | confirmed   |
+| A4   | Baseline snapshot of behavior (screenshots, `--help`, IPC/flags/config) | confirmed   |
+| B1   | Audit: common library                                                   | confirmed   |
+| B2   | Audit: IPC (with command/field cross-check table)                       | confirmed   |
+| B3a  | Audit: daemon core — startup/shutdown, config, kill-switch and reconnect handlers | confirmed   |
+| B3b  | Audit: daemon core — remaining handlers and dispatcher/event loop       | pending     |
+| B4   | Audit: network layer                                                    | pending     |
+| B5   | Audit: firewall layer                                                   | pending     |
+| B6   | Audit: core logic                                                       | pending     |
+| B7   | Audit: helpers (launcher, hotkey, native host)                          | pending     |
+| B8   | Audit: UI                                                               | pending     |
+| B9   | Audit: browser extension                                                | pending     |
+| B10  | Audit: build, packaging, service files                                  | pending     |
+| B11  | Audit: Windows code (static only)                                       | pending     |
+| B12  | Audit: the tests themselves                                             | pending     |
+| B13  | Audit: docs vs reality                                                  | pending     |
+| C1   | Sanitizer and valgrind runs                                             | pending     |
+| C2   | Fuzzing beyond IPC/JSON                                                 | pending     |
+| C3   | IPC abuse tests                                                         | pending     |
+| C4   | Kill switch lab matrix                                                  | pending     |
+| C5   | Chaos run                                                               | pending     |
+| C6   | Soak test                                                               | pending     |
+| C7   | UI tests                                                                | pending     |
+| C8   | Browser and extension tests                                             | pending     |
+| C9   | Resource and performance                                                | pending     |
+| C10  | Durability                                                              | pending     |
+| C11  | Privacy and egress audit                                                | pending     |
+| C12  | Real-host staged test                                                   | pending     |
+| D1   | IPC contract, single source of truth                                    | pending     |
+| D2   | Connection lifecycle in the UI                                          | pending     |
+| D3   | Socket path, permissions, authentication                                | pending     |
+| D4   | Settings matrix                                                         | pending     |
+| D5   | Truth check                                                             | pending     |
+| D6   | Error propagation                                                       | pending     |
+| D7   | Install wiring (`.deb`)                                                 | pending     |
+| D8   | Shutdown and crash semantics                                            | pending     |
+| D9   | Diagnostics (`doctor`, Health panel)                                    | pending     |
+| D10  | Final acceptance run                                                    | pending     |
+| E1   | Dead-code removal                                                       | pending     |
+| E2   | Duplication and consistency cleanup                                     | pending     |
+| E3   | Stricter compile checks                                                 | pending     |
+| E4   | Privilege reduction                                                     | pending     |
+| E5   | Release-build checks                                                    | pending     |
+| F1   | Documentation sync                                                      | pending     |
+| F2   | Changelog and version                                                   | pending     |
+| F3   | Final regression                                                        | pending     |
 
 ## Open decisions
 
