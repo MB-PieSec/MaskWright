@@ -7,7 +7,7 @@
 It watches your public IP, aligns DNS, IPv6, WebRTC, timezone, locale and browser behaviour to it,
 and blocks traffic if the connection changes or drops unexpectedly.
 
-![SteadiPie dashboard](docs/screenshots/hero-c-dark.png)
+<img src="docs/screenshots/dashboard-protected.png" alt="SteadiPie dashboard, dark mode" width="49%"> <img src="docs/screenshots/dashboard-protected-light.png" alt="SteadiPie dashboard, light mode" width="49%">
 
 | Platform | Status |
 |---|---|
