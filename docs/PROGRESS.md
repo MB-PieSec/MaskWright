@@ -122,7 +122,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | B4   | Audit: network layer                                                    | confirmed   |
 | B5   | Audit: firewall layer                                                   | confirmed   |
 | B6   | Audit: core logic                                                       | confirmed   |
-| B7   | Audit: helpers (launcher, hotkey, native host)                          | in-progress |
+| B7   | Audit: helpers (launcher, hotkey, native host)                          | confirmed   |
 | B8   | Audit: UI                                                               | pending     |
 | B9   | Audit: browser extension                                                | pending     |
 | B10  | Audit: build, packaging, service files                                  | pending     |

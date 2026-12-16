@@ -63,5 +63,9 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-053 | S2 | open | src/core/tz.c, src/net/tz_linux.c | Timezone capture/restore and Linux set accept unvalidated ids; invalid original can fail to restore |
 | BUG-054 | S2 | open | src/core/rules.c, src/launcher | `app` match rules parsed, saved and shown but never enforced |
 | BUG-055 | S3 | open | src/net/reputation.c | IPFighter score parser overflows on long digit runs and accepts wrapped score |
+| BUG-056 | S3 | open | src/launcher/main.c | `mkdir_p` accepts a non-directory or loose-mode path as the browser profile directory |
+| BUG-057 | S3 | open | src/launcher/main.c | `join_cgroup` ignores write/close failures and launches ungrouped without a warning |
+| BUG-058 | S3 | open | src/launcher/main.c | `waitpid` failure is turned into exit status 0 |
+| BUG-059 | S3 | open | src/hotkey/main.c | Panic request sent on every auto-repeat KeyPress while the combo is held |
 
-Open S0: 1. Open S1: 9. Open S2: 18. Open S3: 16. Open S4: 10.
+Open S0: 1. Open S1: 9. Open S2: 18. Open S3: 20. Open S4: 10.
