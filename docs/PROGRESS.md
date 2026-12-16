@@ -114,7 +114,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | A1 | Baseline: build matrix, test counts, LOC, open decisions | confirmed |
 | A2 | Tool approval and `scripts/audit/` scripts | confirmed |
 | A3 | Namespace lab and old-name leftover check | confirmed |
-| A4 | Baseline snapshot of behavior (screenshots, `--help`, IPC/flags/config) | pending |
+| A4 | Baseline snapshot of behavior (screenshots, `--help`, IPC/flags/config) | confirmed |
 | B1 | Audit: common library | pending |
 | B2 | Audit: IPC (with command/field cross-check table) | pending |
 | B3 | Audit: daemon core (split by handler group) | pending |
