@@ -1,0 +1,508 @@
+/* Windows service host and manager (M12.3). The service owns the named-pipe
+ * IPC endpoint and keeps the timezone state in memory, restoring the original
+ * zone on stop/shutdown. The manager commands register, start, stop, query
+ * and remove the service; all require an elevated prompt. */
+#include <mw/branding.h>
+#include <mw/ipc.h>
+#include <mw/json.h>
+#include <mw/tz.h>
+#include <mw/version.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <windows.h>
+#include <winsvc.h>
+
+#define MW_SVC_WAIT_MS 10000u
+#define MW_SVC_POLL_MS 100
+
+static HANDLE g_stop_event;
+static SERVICE_STATUS_HANDLE g_status_handle;
+static SERVICE_STATUS g_status;
+
+static void set_status(DWORD state, DWORD exit_code, DWORD wait_hint)
+{
+    static DWORD checkpoint;
+
+    g_status.dwServiceType = SERVICE_WIN32_OWN_PROCESS;
+    g_status.dwCurrentState = state;
+    g_status.dwWin32ExitCode = exit_code;
+    g_status.dwServiceSpecificExitCode = 0;
+    g_status.dwWaitHint = wait_hint;
+    g_status.dwControlsAccepted =
+        state == SERVICE_RUNNING ? (SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN)
+                                 : 0;
+    checkpoint = state == SERVICE_RUNNING || state == SERVICE_STOPPED
+                     ? 0
+                     : checkpoint + 1;
+    g_status.dwCheckPoint = checkpoint;
+    if (g_status_handle)
+        (void)SetServiceStatus(g_status_handle, &g_status);
+}
+
+static void WINAPI service_ctrl(DWORD control)
+{
+    if (control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN) {
+        set_status(SERVICE_STOP_PENDING, NO_ERROR, 3000);
+        if (g_stop_event)
+            SetEvent(g_stop_event);
+    } else if (control == SERVICE_CONTROL_INTERROGATE) {
+        if (g_status_handle)
+            (void)SetServiceStatus(g_status_handle, &g_status);
+    }
+}
+
+static void reply_error(mw_ipc_conn *conn, uint64_t id, const char *message)
+{
+    char buf[160];
+    int n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":0,\"error\":\"%s\"}",
+                     (unsigned long long)id, message);
+
+    if (n > 0 && (size_t)n < sizeof buf)
+        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+static void reply_ok(mw_ipc_conn *conn, uint64_t id)
+{
+    char buf[64];
+    int n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":1}",
+                     (unsigned long long)id);
+
+    if (n > 0 && (size_t)n < sizeof buf)
+        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+static void reply_status(mw_ipc_conn *conn, uint64_t id)
+{
+    char buf[256];
+    int n = snprintf(buf, sizeof buf,
+                     "{\"id\":%llu,\"ok\":1,\"pid\":%lu,\"version\":\"%s\","
+                     "\"status\":\"running\",\"ip\":\"\",\"family\":0,"
+                     "\"tunnel\":0,\"since\":0}",
+                     (unsigned long long)id,
+                     (unsigned long)GetCurrentProcessId(), mw_version());
+
+    if (n > 0 && (size_t)n < sizeof buf)
+        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+static void reply_tz_status(mw_ipc_conn *conn, const mw_tz_state *tz,
+                            uint64_t id)
+{
+    char current[MW_TZ_ID_MAX] = "";
+    char buf[640];
+    int n;
+
+    if (tz->backend && tz->backend->get)
+        (void)tz->backend->get(current, sizeof current);
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":1,\"readable\":%d,\"changed\":%d,"
+                 "\"revert_on_exit\":1,\"follow_profile\":0,"
+                 "\"original\":\"%s\",\"applied\":\"%s\",\"current\":\"%s\"}",
+                 (unsigned long long)id, tz->original[0] != '\0',
+                 mw_tz_changed(tz), tz->original, tz->applied, current);
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(conn, id, "timezone reply too large");
+        return;
+    }
+    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+}
+
+static void handle_conn(mw_tz_state *tz, mw_ipc_conn *conn)
+{
+    const void *body = NULL;
+    size_t len = 0;
+    mw_json_obj req;
+    const char *cmd;
+    uint64_t id = 0;
+
+    if (mw_ipc_conn_recv(conn, &body, &len) != MW_OK)
+        return;
+    if (mw_json_parse(body, len, &req) != MW_OK) {
+        reply_error(conn, 0, "bad request");
+        return;
+    }
+    (void)mw_json_uint(&req, "id", &id);
+    cmd = mw_json_str(&req, "cmd");
+    if (!cmd) {
+        reply_error(conn, id, "missing cmd");
+        return;
+    }
+    if (strcmp(cmd, "status") == 0) {
+        reply_status(conn, id);
+    } else if (strcmp(cmd, "tz-status") == 0) {
+        reply_tz_status(conn, tz, id);
+    } else if (strcmp(cmd, "tz-set") == 0) {
+        const char *zone = mw_json_str(&req, "zone");
+
+        if (!zone) {
+            reply_error(conn, id, "missing zone");
+        } else if (mw_tz_apply(tz, zone) != MW_OK) {
+            reply_error(conn, id, "cannot set timezone");
+        } else {
+            reply_ok(conn, id);
+        }
+    } else if (strcmp(cmd, "tz-restore") == 0) {
+        if (mw_tz_restore(tz) != MW_OK)
+            reply_error(conn, id, "cannot restore timezone");
+        else
+            reply_ok(conn, id);
+    } else {
+        reply_error(conn, id, "unknown command");
+    }
+}
+
+static DWORD WINAPI service_runtime(void)
+{
+    mw_ipc_server *ipc = NULL;
+    mw_tz_state tz;
+    char path[128];
+    DWORD exit_code = NO_ERROR;
+
+    mw_tz_state_init(&tz, &mw_tz_backend_win32);
+    (void)mw_tz_capture(&tz);
+    if (mw_ipc_default_path(path, sizeof path) != MW_OK ||
+        mw_ipc_server_open(path, &ipc) != MW_OK) {
+        exit_code = ERROR_SERVICE_SPECIFIC_ERROR;
+    } else {
+        set_status(SERVICE_RUNNING, NO_ERROR, 0);
+        while (WaitForSingleObject(g_stop_event, 0) != WAIT_OBJECT_0) {
+            mw_ipc_conn *conn = NULL;
+            mw_err rc = mw_ipc_server_accept_timeout(ipc, 250, &conn);
+
+            if (rc == MW_OK) {
+                handle_conn(&tz, conn);
+                mw_ipc_conn_close(conn);
+            } else if (rc != MW_ERR_TIMEOUT) {
+                exit_code = ERROR_SERVICE_SPECIFIC_ERROR;
+                break;
+            }
+        }
+        if (mw_tz_changed(&tz))
+            (void)mw_tz_restore(&tz);
+        mw_ipc_server_close(ipc);
+    }
+    if (exit_code != NO_ERROR)
+        set_status(SERVICE_STOPPED, exit_code, 0);
+    return exit_code;
+}
+
+static void WINAPI service_main(DWORD argc, LPSTR *argv)
+{
+    (void)argc;
+    (void)argv;
+    memset(&g_status, 0, sizeof g_status);
+    g_status_handle = RegisterServiceCtrlHandlerA(MW_PRODUCT_SLUG,
+                                                  service_ctrl);
+    if (!g_status_handle)
+        return;
+    set_status(SERVICE_START_PENDING, NO_ERROR, 3000);
+    g_stop_event = CreateEventA(NULL, TRUE, FALSE, NULL);
+    if (!g_stop_event) {
+        set_status(SERVICE_STOPPED, GetLastError(), 0);
+        return;
+    }
+    (void)service_runtime();
+    CloseHandle(g_stop_event);
+    g_stop_event = NULL;
+    set_status(SERVICE_STOPPED, NO_ERROR, 0);
+}
+
+static const char *state_name(DWORD state)
+{
+    switch (state) {
+    case SERVICE_STOPPED: return "stopped";
+    case SERVICE_START_PENDING: return "start pending";
+    case SERVICE_STOP_PENDING: return "stop pending";
+    case SERVICE_RUNNING: return "running";
+    case SERVICE_CONTINUE_PENDING: return "continue pending";
+    case SERVICE_PAUSE_PENDING: return "pause pending";
+    case SERVICE_PAUSED: return "paused";
+    }
+    return "unknown";
+}
+
+static int wait_state(SC_HANDLE svc, DWORD want, DWORD *last)
+{
+    ULONGLONG start = GetTickCount64();
+    SERVICE_STATUS_PROCESS ssp;
+
+    for (;;) {
+        DWORD needed = 0;
+
+        memset(&ssp, 0, sizeof ssp);
+        if (!QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, (LPBYTE)&ssp,
+                                  sizeof ssp, &needed)) {
+            fprintf(stderr, "%s-win-svc: cannot query service: %lu\n",
+                    MW_PRODUCT_SLUG, (unsigned long)GetLastError());
+            return 0;
+        }
+        *last = ssp.dwCurrentState;
+        if (ssp.dwCurrentState == want)
+            return 1;
+        if (ssp.dwCurrentState == SERVICE_STOPPED && want != SERVICE_STOPPED)
+            return 0;
+        if (GetTickCount64() - start >= MW_SVC_WAIT_MS)
+            return 0;
+        Sleep(MW_SVC_POLL_MS);
+    }
+}
+
+static int cmd_install(void)
+{
+    SERVICE_DESCRIPTIONA desc;
+    SC_HANDLE scm;
+    SC_HANDLE svc;
+    char exe[MAX_PATH];
+    char bin[MAX_PATH + 3];
+    DWORD n;
+
+    scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_CREATE_SERVICE);
+    if (!scm) {
+        fprintf(stderr, "%s-win-svc: cannot open service manager (run"
+                " elevated): %lu\n", MW_PRODUCT_SLUG,
+                (unsigned long)GetLastError());
+        return 1;
+    }
+    n = GetModuleFileNameA(NULL, exe, (DWORD)sizeof exe);
+    if (n == 0 || n >= sizeof exe) {
+        fprintf(stderr, "%s-win-svc: cannot locate executable\n",
+                MW_PRODUCT_SLUG);
+        CloseServiceHandle(scm);
+        return 1;
+    }
+    (void)snprintf(bin, sizeof bin, "\"%s\"", exe);
+    svc = CreateServiceA(scm, MW_PRODUCT_SLUG, MW_PRODUCT_NAME,
+                         SERVICE_ALL_ACCESS, SERVICE_WIN32_OWN_PROCESS,
+                         SERVICE_AUTO_START, SERVICE_ERROR_NORMAL, bin, NULL,
+                         NULL, NULL, NULL, NULL);
+    if (!svc) {
+        DWORD err = GetLastError();
+
+        CloseServiceHandle(scm);
+        if (err == ERROR_SERVICE_EXISTS) {
+            fprintf(stderr, "%s-win-svc: service already installed\n",
+                    MW_PRODUCT_SLUG);
+            return 1;
+        }
+        fprintf(stderr, "%s-win-svc: cannot create service: %lu\n",
+                MW_PRODUCT_SLUG, (unsigned long)err);
+        return 1;
+    }
+    desc.lpDescription = "Keeps the network identity consistent and leak-free.";
+    (void)ChangeServiceConfig2A(svc, SERVICE_CONFIG_DESCRIPTION, &desc);
+    CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+    printf("installed %s\n", MW_PRODUCT_SLUG);
+    return 0;
+}
+
+static int cmd_uninstall(void)
+{
+    SC_HANDLE scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
+    SC_HANDLE svc;
+    SERVICE_STATUS_PROCESS st;
+    DWORD last = 0;
+
+    if (!scm) {
+        fprintf(stderr, "%s-win-svc: cannot open service manager (run"
+                " elevated): %lu\n", MW_PRODUCT_SLUG,
+                (unsigned long)GetLastError());
+        return 1;
+    }
+    svc = OpenServiceA(scm, MW_PRODUCT_SLUG,
+                       SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);
+    if (!svc) {
+        fprintf(stderr, "%s-win-svc: cannot open service: %lu\n",
+                MW_PRODUCT_SLUG, (unsigned long)GetLastError());
+        CloseServiceHandle(scm);
+        return 1;
+    }
+    memset(&st, 0, sizeof st);
+    if (QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, (LPBYTE)&st,
+                             sizeof st, NULL) &&
+        st.dwCurrentState != SERVICE_STOPPED) {
+        SERVICE_STATUS out;
+
+        memset(&out, 0, sizeof out);
+        (void)ControlService(svc, SERVICE_CONTROL_STOP, &out);
+        (void)wait_state(svc, SERVICE_STOPPED, &last);
+    }
+    if (!DeleteService(svc)) {
+        fprintf(stderr, "%s-win-svc: cannot delete service: %lu\n",
+                MW_PRODUCT_SLUG, (unsigned long)GetLastError());
+        CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+        return 1;
+    }
+    CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+    printf("uninstalled %s\n", MW_PRODUCT_SLUG);
+    return 0;
+}
+
+static int cmd_start(void)
+{
+    SC_HANDLE scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
+    SC_HANDLE svc;
+    DWORD err;
+    DWORD last = 0;
+
+    if (!scm)
+        goto scm_fail;
+    svc = OpenServiceA(scm, MW_PRODUCT_SLUG, SERVICE_START | SERVICE_QUERY_STATUS);
+    if (!svc) {
+        fprintf(stderr, "%s-win-svc: cannot open service: %lu\n",
+                MW_PRODUCT_SLUG, (unsigned long)GetLastError());
+        CloseServiceHandle(scm);
+        return 1;
+    }
+    if (!StartServiceA(svc, 0, NULL)) {
+        err = GetLastError();
+        if (err != ERROR_SERVICE_ALREADY_RUNNING) {
+            fprintf(stderr, "%s-win-svc: cannot start service: %lu\n",
+                    MW_PRODUCT_SLUG, (unsigned long)err);
+            CloseServiceHandle(svc);
+            CloseServiceHandle(scm);
+            return 1;
+        }
+    }
+    if (!wait_state(svc, SERVICE_RUNNING, &last)) {
+        fprintf(stderr, "%s-win-svc: service did not reach running (%s)\n",
+                MW_PRODUCT_SLUG, state_name(last));
+        CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+        return 1;
+    }
+    CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+    printf("running %s\n", MW_PRODUCT_SLUG);
+    return 0;
+
+scm_fail:
+    fprintf(stderr, "%s-win-svc: cannot open service manager (run elevated):"
+            " %lu\n", MW_PRODUCT_SLUG, (unsigned long)GetLastError());
+    return 1;
+}
+
+static int cmd_stop(void)
+{
+    SC_HANDLE scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
+    SC_HANDLE svc;
+    SERVICE_STATUS st;
+    DWORD err;
+    DWORD last = 0;
+
+    if (!scm)
+        goto scm_fail;
+    svc = OpenServiceA(scm, MW_PRODUCT_SLUG, SERVICE_STOP | SERVICE_QUERY_STATUS);
+    if (!svc) {
+        fprintf(stderr, "%s-win-svc: cannot open service: %lu\n",
+                MW_PRODUCT_SLUG, (unsigned long)GetLastError());
+        CloseServiceHandle(scm);
+        return 1;
+    }
+    memset(&st, 0, sizeof st);
+    if (!ControlService(svc, SERVICE_CONTROL_STOP, &st)) {
+        err = GetLastError();
+        CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+        if (err == ERROR_SERVICE_NOT_ACTIVE) {
+            printf("stopped %s\n", MW_PRODUCT_SLUG);
+            return 0;
+        }
+        fprintf(stderr, "%s-win-svc: cannot stop service: %lu\n",
+                MW_PRODUCT_SLUG, (unsigned long)err);
+        return 1;
+    }
+    if (!wait_state(svc, SERVICE_STOPPED, &last)) {
+        fprintf(stderr, "%s-win-svc: service did not stop (%s)\n",
+                MW_PRODUCT_SLUG, state_name(last));
+        CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+        return 1;
+    }
+    CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+    printf("stopped %s\n", MW_PRODUCT_SLUG);
+    return 0;
+
+scm_fail:
+    fprintf(stderr, "%s-win-svc: cannot open service manager (run elevated):"
+            " %lu\n", MW_PRODUCT_SLUG, (unsigned long)GetLastError());
+    return 1;
+}
+
+static int cmd_status(void)
+{
+    SC_HANDLE scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
+    SC_HANDLE svc;
+    SERVICE_STATUS_PROCESS ssp;
+    DWORD needed = 0;
+
+    if (!scm)
+        goto scm_fail;
+    svc = OpenServiceA(scm, MW_PRODUCT_SLUG, SERVICE_QUERY_STATUS);
+    if (!svc) {
+        fprintf(stderr, "%s-win-svc: cannot open service: %lu\n",
+                MW_PRODUCT_SLUG, (unsigned long)GetLastError());
+        CloseServiceHandle(scm);
+        return 1;
+    }
+    memset(&ssp, 0, sizeof ssp);
+    if (!QueryServiceStatusEx(svc, SC_STATUS_PROCESS_INFO, (LPBYTE)&ssp,
+                              sizeof ssp, &needed)) {
+        fprintf(stderr, "%s-win-svc: cannot query service: %lu\n",
+                MW_PRODUCT_SLUG, (unsigned long)GetLastError());
+        CloseServiceHandle(svc);
+        CloseServiceHandle(scm);
+        return 1;
+    }
+    printf("state: %s (pid %lu)\n", state_name(ssp.dwCurrentState),
+           (unsigned long)ssp.dwProcessId);
+    CloseServiceHandle(svc);
+    CloseServiceHandle(scm);
+    return 0;
+
+scm_fail:
+    fprintf(stderr, "%s-win-svc: cannot open service manager (run elevated):"
+            " %lu\n", MW_PRODUCT_SLUG, (unsigned long)GetLastError());
+    return 1;
+}
+
+static void usage(void)
+{
+    fprintf(stderr,
+            "%s-win-svc install | uninstall | start | stop | status\n",
+            MW_PRODUCT_SLUG);
+}
+
+int main(int argc, char **argv)
+{
+    SERVICE_TABLE_ENTRYA table[] = {
+        { (LPSTR)MW_PRODUCT_SLUG, service_main },
+        { NULL, NULL },
+    };
+
+    if (argc < 2) {
+        if (!StartServiceCtrlDispatcherA(table)) {
+            fprintf(stderr, "%s-win-svc: this executable is started by the"
+                    " Windows service manager; use install/start/stop/status"
+                    " from an elevated prompt\n", MW_PRODUCT_SLUG);
+            return 1;
+        }
+        return 0;
+    }
+    if (strcmp(argv[1], "install") == 0 && argc == 2)
+        return cmd_install();
+    if (strcmp(argv[1], "uninstall") == 0 && argc == 2)
+        return cmd_uninstall();
+    if (strcmp(argv[1], "start") == 0 && argc == 2)
+        return cmd_start();
+    if (strcmp(argv[1], "stop") == 0 && argc == 2)
+        return cmd_stop();
+    if (strcmp(argv[1], "status") == 0 && argc == 2)
+        return cmd_status();
+    usage();
+    return 2;
+}

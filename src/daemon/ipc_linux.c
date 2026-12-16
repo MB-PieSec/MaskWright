@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -220,14 +221,28 @@ int mw_ipc_server_fd(const mw_ipc_server *server)
     return server ? server->fd : -1;
 }
 
-mw_err mw_ipc_server_accept(mw_ipc_server *server, mw_ipc_conn **out)
+mw_err mw_ipc_server_accept_timeout(mw_ipc_server *server, int timeout_ms,
+                                    mw_ipc_conn **out)
 {
+    struct pollfd pfd;
+    int ready;
     int fd;
     mw_err rc;
 
     if (!server || !out)
         return MW_ERR_INVALID;
     *out = NULL;
+
+    pfd.fd = server->fd;
+    pfd.events = POLLIN;
+    pfd.revents = 0;
+    do {
+        ready = poll(&pfd, 1, timeout_ms);
+    } while (ready < 0 && errno == EINTR);
+    if (ready == 0)
+        return MW_ERR_TIMEOUT;
+    if (ready < 0 || !(pfd.revents & POLLIN))
+        return MW_ERR_IO;
 
     do {
         fd = accept4(server->fd, NULL, NULL, SOCK_CLOEXEC);
@@ -239,6 +254,11 @@ mw_err mw_ipc_server_accept(mw_ipc_server *server, mw_ipc_conn **out)
     if (rc != MW_OK)
         close(fd);
     return rc;
+}
+
+mw_err mw_ipc_server_accept(mw_ipc_server *server, mw_ipc_conn **out)
+{
+    return mw_ipc_server_accept_timeout(server, -1, out);
 }
 
 void mw_ipc_server_close(mw_ipc_server *server)

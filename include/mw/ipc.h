@@ -14,21 +14,34 @@
 typedef struct mw_ipc_server mw_ipc_server;
 typedef struct mw_ipc_conn mw_ipc_conn;
 
-/* Credentials of the process at the other end (SO_PEERCRED). */
+/* Credentials of the process at the other end: SO_PEERCRED on Linux, the
+ * client process id on Windows (uid/gid -1 there). */
 typedef struct mw_ipc_peer {
     pid_t pid;
+#ifdef _WIN32
+    long uid;
+    long gid;
+#else
     uid_t uid;
     gid_t gid;
+#endif
 } mw_ipc_peer;
 
-/* Writes the default socket path (/run/<product>/daemon.sock) into buf. */
+/* Writes the default endpoint into buf: /run/<product>/daemon.sock on Linux,
+ * \\.\pipe\<product>-daemon on Windows. */
 mw_err mw_ipc_default_path(char *buf, size_t len);
 
 /* Server: binds a Unix stream socket at path (removing a stale one first),
- * mode 0660, and listens. The caller owns the containing directory. */
+ * mode 0660, and listens, or creates a named pipe with an explicit ACL on
+ * Windows. The caller owns the containing directory. */
 mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out);
+/* Pollable descriptor on Linux; -1 on Windows (use accept_timeout there). */
 int mw_ipc_server_fd(const mw_ipc_server *server);
 mw_err mw_ipc_server_accept(mw_ipc_server *server, mw_ipc_conn **out);
+/* Waits at most timeout_ms (negative = forever) for a connection. Returns
+ * MW_ERR_TIMEOUT when none arrived in time. */
+mw_err mw_ipc_server_accept_timeout(mw_ipc_server *server, int timeout_ms,
+                                    mw_ipc_conn **out);
 void mw_ipc_server_close(mw_ipc_server *server);
 
 /* Client: connects to an existing server. */
@@ -37,7 +50,7 @@ mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out);
 /* Connections (either side). recv returns a pointer into the connection that
  * stays valid until the next recv or close on that connection. Both directions
  * time out after a couple of seconds (MW_ERR_TIMEOUT), so a silent peer cannot
- * stall the daemon. */
+ * stall the daemon. fd is -1 on Windows. */
 int mw_ipc_conn_fd(const mw_ipc_conn *conn);
 const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn);
 mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len);

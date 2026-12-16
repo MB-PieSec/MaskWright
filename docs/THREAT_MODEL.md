@@ -237,6 +237,22 @@ public IP. It does not change the IP; it aligns everything around it.
   product's objects. The WFP API calls were only cross-compiled in M12.2
   (no Windows machine/VM), so the backend is not yet verified against a live
   BFE. The renderer/parser is unit-tested and run under Wine.
+- Windows IPC, timezone and service (M12.3): the named pipe uses a protected
+  DACL (System/Administrators full control, interactive users read/write),
+  rejects remote clients and is first-instance only, so another process
+  cannot squat the pipe name; framing, body cap and JSON validation are the
+  same bounds-checked code as Linux, and the server can read the client
+  process id (no uid/gid exists on Windows). The service runs as LocalSystem
+  (auto-start, installed only from an elevated prompt) and its only
+  state-changing surface is the timezone: an id must be a well-formed
+  Windows zone key name that exists in the registry (no path separators pass
+  the shape check), the clock/NTP are never touched, the original zone is
+  captured before any change and restored on stop. What this does not cover:
+  the SCM install/start/stop path and live timezone setting were not run on
+  a real Windows machine (MinGW compile + Wine pipe/timezone tests only),
+  and interactive-user access to the pipe means any local interactive
+  process can ask for a timezone change — the same trust level as the Linux
+  UI socket, not a boundary against malware already running as the user.
 
 - Fingerprint consistency (M10.6): the daemon derives a deterministic
   per-profile seed (profile name hash); the extension derives stable

@@ -139,10 +139,28 @@ FetchContent_Declare(cui
 FetchContent_MakeAvailable(cui)
 set_target_properties(cui PROPERTIES C_EXTENSIONS ON)
 
-# Windows (M12.1-M12.2): the CUI smoke window and the WFP firewall backend
-# plus its safety tool. The rest of the application is Linux-only until the
-# Windows backends land (M12.3-M12.4).
+# Windows (M12.1-M12.3): the CUI window, the WFP firewall backend plus its
+# safety tool, and the service with named-pipe IPC and the timezone backend.
+# The full application is still Linux-only until the remaining backends land
+# (M12.4).
 if(WIN32)
+    add_library(mw_win_common STATIC
+        src/common/err.c
+        src/common/version.c
+        src/common/mem.c
+        src/common/json.c
+        src/core/tz.c
+        src/daemon/ipc_win32.c
+        src/net/tz_win32.c
+    )
+    target_include_directories(mw_win_common PUBLIC
+        ${CMAKE_BINARY_DIR}/include
+        ${CMAKE_SOURCE_DIR}/include)
+    target_compile_definitions(mw_win_common PUBLIC
+        _WIN32_WINNT=0x0600 WIN32_LEAN_AND_MEAN)
+    target_compile_options(mw_win_common PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+    target_link_libraries(mw_win_common PUBLIC advapi32)
     add_library(mw_win_fw STATIC
         src/common/err.c
         src/fw/fw.c
@@ -164,12 +182,19 @@ if(WIN32)
     target_compile_options(${MW_PRODUCT_SLUG}-win-fw PRIVATE
         -Wall -Wextra -Wpedantic -Werror)
 
+    add_executable(${MW_PRODUCT_SLUG}-win-svc src/win/svc_main.c)
+    target_link_libraries(${MW_PRODUCT_SLUG}-win-svc PRIVATE mw_win_common)
+    target_compile_options(${MW_PRODUCT_SLUG}-win-svc PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
+
     add_executable(${MW_PRODUCT_SLUG}-win src/win/main.c)
     cui_app_target(${MW_PRODUCT_SLUG}-win)
     target_include_directories(${MW_PRODUCT_SLUG}-win PRIVATE
         ${CMAKE_BINARY_DIR}/include
         ${CMAKE_SOURCE_DIR}/include)
-    target_link_libraries(${MW_PRODUCT_SLUG}-win PRIVATE cui::cui)
+    target_link_libraries(${MW_PRODUCT_SLUG}-win PRIVATE mw_win_common cui::cui)
+    target_compile_options(${MW_PRODUCT_SLUG}-win PRIVATE
+        -Wall -Wextra -Wpedantic -Werror)
 
     if(BUILD_TESTING)
         add_executable(${MW_PRODUCT_SLUG}-win-test-wfp tests/test_wfp_rules.c)
@@ -178,6 +203,14 @@ if(WIN32)
         target_link_libraries(${MW_PRODUCT_SLUG}-win-test-wfp PRIVATE
             mw_win_fw)
         target_compile_options(${MW_PRODUCT_SLUG}-win-test-wfp PRIVATE
+            -Wall -Wextra -Wpedantic -Werror)
+
+        add_executable(${MW_PRODUCT_SLUG}-win-test-svc tests/test_win_svc.c)
+        target_include_directories(${MW_PRODUCT_SLUG}-win-test-svc PRIVATE
+            ${CMAKE_SOURCE_DIR}/tests)
+        target_link_libraries(${MW_PRODUCT_SLUG}-win-test-svc PRIVATE
+            mw_win_common)
+        target_compile_options(${MW_PRODUCT_SLUG}-win-test-svc PRIVATE
             -Wall -Wextra -Wpedantic -Werror)
     endif()
     return()

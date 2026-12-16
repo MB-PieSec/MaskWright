@@ -105,7 +105,12 @@ static mw_err profile_check(const mw_profile *p)
                                                   strlen(p->locale)))
         return MW_ERR_INVALID;
     if (p->tz_mode == MW_TZ_CUSTOM) {
+#ifdef _WIN32
+        /* Windows zone key names contain spaces and parentheses. */
+        if (!p->tz[0] || !charset_ok(p->tz, "_+-/ ()"))
+#else
         if (!p->tz[0] || !charset_ok(p->tz, "_+-/"))
+#endif
             return MW_ERR_INVALID;
     } else if (p->tz_mode != MW_TZ_FOLLOW_IP &&
                p->tz_mode != MW_TZ_SYSTEM) {

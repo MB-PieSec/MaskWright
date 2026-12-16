@@ -6379,3 +6379,68 @@ No new user-facing screen in this task: it is the Windows backend layer. The Win
 M12.3: Windows timezone, named-pipe IPC and service. Not started; waiting for your confirmation of M12.2.
 
 Confirmed by owner: 2026-12-16
+
+## Task M12.3: Windows timezone, named pipe IPC, service — 2026-12-16 01:00 +0330 — awaiting your confirmation
+
+**What I did**
+Added the three Windows pieces behind the existing shared contracts. The named-pipe IPC (`mw_ipc_*`) keeps the same 6-byte framing and 64 KiB cap as Linux, uses a protected DACL (System/Administrators full control, interactive users read/write), rejects remote clients, is first-instance only so nothing can squat the pipe name, and reads the client process id on the server side. The timezone backend uses Windows zone key names (not IANA ids): it reads the active zone with the dynamic time-zone API, validates an id against the `Time Zones` registry key, and sets a zone from that key's registry values with `SetDynamicTimeZoneInformation` — the clock and NTP are never touched, and the shared capture/restore state logic is reused unchanged. The new service (`maskwright-win-svc.exe`) owns the pipe and the in-memory timezone state, restores the original zone on stop, and installs/starts/stops/queries/uninstalls itself from an elevated prompt; the Windows window now shows the reachable/unreachable state plus the timezone controls.
+
+**Files changed**
+- `include/mw/ipc.h` — Windows peer fields (pid only), pipe default path, and `mw_ipc_server_accept_timeout` shared by both platforms.
+- `src/daemon/ipc_win32.c` — new named-pipe IPC: explicit DACL, remote-client rejection, overlapped I/O with timeouts, same framing/cap as Linux.
+- `src/net/tz_win32.c` — new Windows timezone backend (dynamic API get, registry-validated set, `SeTimeZonePrivilege` around the call).
+- `include/mw/tz.h`, `src/core/tz.c` — platform guards so the state logic and `mw_tz_validate` work on both OSes (Linux behaviour unchanged).
+- `src/daemon/ipc_linux.c` — accept-with-timeout implemented with `poll()`; behaviour otherwise unchanged.
+- `src/win/svc_main.c` — new service host/manager: SCM install/start/stop/status/uninstall, pipe loop serving `status`/`tz-status`/`tz-set`/`tz-restore`, restore-on-stop.
+- `src/win/main.c` — window now reports service reachability (red alert when down) and offers Set zone / Restore original / Refresh against the service.
+- `src/core/profile.c` — custom timezone ids on Windows may contain spaces/parentheses (Windows key names), guarded by `_WIN32`.
+- `tests/test_win_svc.c` — new Windows test: pipe round-trip over the real ACL, timeout/not-found/oversize cases, timezone shape+registry validation, apply-current-then-restore.
+- `CMakeLists.txt` — `mw_win_common` library, `maskwright-win-svc.exe`, and the Windows test target.
+- `docs/WINDOWS.md`, `docs/THREAT_MODEL.md`, `docs/PROGRESS.md` — M12.3 behaviour, commands, trust notes and status.
+
+**How I verified it**
+- Linux build: `cmake --build build -j` succeeded; `ctest --test-dir build --output-on-failure` → 52 passed, 0 failed, 1 skipped (integration kill-switch, needs `MW_ALLOW_INTEGRATION=1`).
+- Windows cross-build: `cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake && cmake --build build-win -j` succeeded with `-Wall -Wextra -Wpedantic -Werror` on all new files.
+- Wine: `wine build-win/maskwright-win-test-svc.exe` → exit 0 (pipe round-trip through the DACL, peer pid = test pid, timezone validation, apply/restore of the current zone); `maskwright-win-test-wfp.exe` still exit 0; `maskwright-win-fw.exe dry-run` printed the expected ruleset.
+- Wine service manager paths: `maskwright-win-svc.exe` with no args prints the "started by the service manager" guidance (exit 1); `status` executes the SCM query path and reports the service does not exist (1060) since nothing is installed under Wine.
+- Wine UI: `CUI_SCREENSHOT=win-tz.png CUI_SCREENSHOT_FRAMES=120 wine build-win/maskwright-win.exe` rendered the expected red "Service unreachable" state with the elevated install/start hint (no service can run under Wine).
+
+**How YOU can verify it**
+Cross-build and run the Wine checks:
+```
+cmake -S . -B build-win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.toolchain.cmake
+cmake --build build-win
+WINEDEBUG=-all wine build-win/maskwright-win-test-svc.exe
+```
+On a real Windows machine, from an elevated prompt:
+```
+maskwright-win-svc.exe install
+maskwright-win-svc.exe start
+maskwright-win-svc.exe status
+maskwright-win.exe advice: open the window; it should show Service running and the current timezone
+# in the window, type a zone key name such as: Central Standard Time -> Set zone, then Restore original
+maskwright-win-svc.exe stop
+maskwright-win-svc.exe uninstall
+```
+
+**UI delivered**
+`src/win/main.c` (the `maskwright-win.exe` window): service reachability with a red unmissable alert when the service is down, original/current/applied timezone display, zone input with validation-gated Set button, Restore original, Refresh, and inline success/failure notices. The full framed application (all Linux screens) is not ported — it needs the full daemon port, which has no milestone task yet; M12.4 (per-app rules) does not cover it either, so this needs an owner decision/task after M12.4.
+
+**Not tested / known gaps**
+- No real Windows machine or VM: SCM install/start/stop/uninstall, the service running as LocalSystem, `SetDynamicTimeZoneInformation` against a live system, and the pipe DACL against real token types were compile-checked under MinGW and pipe/timezone exercised under Wine only.
+- The window's reachable state (service up, timezone card populated) was not screenshot-verified — Wine cannot run the service, so only the unreachable state was rendered. The reachable path uses the same IPC calls the test exercises.
+- The service serves only `status` and the timezone commands. There is no Windows IP monitor, kill switch wiring, profiles/history, or event log yet; the kill switch on Windows remains the standalone `maskwright-win-fw.exe` tool from M12.2.
+- Week-boundary/dynamic-daylight details of a zone come straight from its registry `TZI` blob; zones whose rules Windows updates dynamically beyond the blob were not specially verified.
+- Timezone ids are Windows key names on Windows and IANA ids on Linux; a profile written on Linux will not carry its custom zone to Windows unchanged (documented in `include/mw/tz.h`).
+
+**Risks or decisions I made**
+- Windows zone ids are native key names instead of adding an IANA→Windows mapping table: smallest complete change, and the format is documented where profiles are defined. Adding a mapping later is a contained change in `tz_win32.c`.
+- The service keeps timezone state in memory only and always restores the original on stop (there is no settings file or `tz-settings` command on Windows yet); `tz-status` therefore always reports `revert_on_exit: 1, follow_profile: 0`.
+- A single pipe instance is kept for the service lifetime (no concurrent clients): the first-instance flag prevents pipe squatting, and the UI makes one short connection per action.
+- This task is larger than the ~300-line guideline because M12.3 as listed in PROGRESS is itself three subsystems (IPC + timezone + service); splitting it would have needed owner approval to split the milestone.
+- No new dependency was added; everything uses Windows system libraries (`advapi32`).
+
+**Proposed next task**
+M12.4: Per-app rules via WFP app-id. Not started; waiting for your confirmation of M12.3. (Separate owner decision still needed: a milestone task for porting the full daemon to Windows.)
+
+Confirmed by owner: 2026-12-16

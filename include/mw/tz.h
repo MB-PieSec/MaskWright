@@ -8,10 +8,11 @@
  * only changes which zone the system reports: the clock and NTP are never
  * touched, and true per-site system timezones stay impossible.
  *
- * All OS access sits behind mw_tz_backend so Windows can be added later without
- * touching this logic. Linux reads /etc/localtime and writes through
- * timedatectl (execve with an argument vector, never a shell), the same choice
- * D7 made for resolvectl.
+ * All OS access sits behind mw_tz_backend so Windows can use the same state
+ * logic. Linux reads /etc/localtime and writes through timedatectl (execve with
+ * an argument vector, never a shell), the same choice D7 made for resolvectl.
+ * Windows uses the registry and SetDynamicTimeZoneInformation; its ids are
+ * native Windows time-zone key names (e.g. "Central Standard Time"), not IANA.
  *
  * mw_tz_state stores the zone that was in effect before the first change and
  * can put it back. It refuses to change anything while it cannot tell what the
@@ -32,12 +33,21 @@ typedef struct mw_tz_backend {
 
 /* Linux: /etc/localtime (readlink/realpath, with /etc/timezone as fallback)
  * and the timedatectl CLI. Needs root, which the daemon has. */
+#ifndef _WIN32
 extern const mw_tz_backend mw_tz_backend_linux;
+#endif
+/* Windows: Get/SetDynamicTimeZoneInformation and the Time Zones registry key.
+ * Needs SeTimeZonePrivilege (the service runs as LocalSystem). */
+#ifdef _WIN32
+extern const mw_tz_backend mw_tz_backend_win32;
+#endif
 
-/* A zone id is 1..MW_TZ_ID_MAX-1 bytes from [A-Za-z0-9_+/-], with no leading,
- * trailing or doubled slash, no "." at all (a dot would allow leaving the
- * zoneinfo tree), and it must exist under /usr/share/zoneinfo. Returns
- * MW_ERR_INVALID for the shape and MW_ERR_NOTFOUND for an unknown but
+/* Linux: a zone id is 1..MW_TZ_ID_MAX-1 bytes from [A-Za-z0-9_+/-], with no
+ * leading, trailing or doubled slash, no "." at all (a dot would allow leaving
+ * the zoneinfo tree), and it must exist under /usr/share/zoneinfo.
+ * Windows: a printable ASCII Windows time-zone key name (no backslash, quote
+ * or pipe) that exists under the Time Zones registry key.
+ * Returns MW_ERR_INVALID for the shape and MW_ERR_NOTFOUND for an unknown but
  * well-formed id. */
 mw_err mw_tz_validate(const char *id);
 

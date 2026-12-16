@@ -5,8 +5,11 @@
 #include <mw/tz.h>
 #include <stdio.h>
 #include <string.h>
+#ifndef _WIN32
 #include <unistd.h>
+#endif
 
+#ifndef _WIN32
 #define MW_TZ_ZONEINFO "/usr/share/zoneinfo/"
 
 /* The shape check, without touching the disk: this is what keeps a zone id
@@ -46,6 +49,7 @@ mw_err mw_tz_validate(const char *id)
     /* R_OK, not F_OK: a zoneinfo entry that cannot be read cannot be used. */
     return access(path, R_OK) == 0 ? MW_OK : MW_ERR_NOTFOUND;
 }
+#endif /* !_WIN32 */
 
 void mw_tz_state_init(mw_tz_state *state, const mw_tz_backend *backend)
 {
