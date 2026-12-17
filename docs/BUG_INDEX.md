@@ -88,5 +88,10 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-078 | S3 | open | CMakeLists.txt (install rules) | Chromium native manifest installed only for Google Chrome; RECOVERY mislabels the path |
 | BUG-079 | S4 | open | scripts/ui_shots.sh | Hardcodes the steadipie slug instead of the branding variable |
 | BUG-080 | S4 | open | packaging (install rules) | No logrotate for the append-only daemon event log |
+| BUG-081 | S1 | open | src/win/main.c | GUI call_service parses reply after freeing connection buffer (use-after-free) |
+| BUG-082 | S1 | open | src/win/fw_main.c | fw apply --dev-revert-after reverter ignores clear failures and reports rules removed; persistent filters survive |
+| BUG-083 | S2 | open | src/daemon/ipc_win32.c, src/win/svc_main.c | IPC timeouts reset per chunk; trickling client stalls service loop and timezone restore on stop is skipped |
+| BUG-084 | S3 | open | src/win/fw_main.c, src/fw/fw_wfp.c | Documented 32-app-rule maximum neither renders (8192 buffer) nor applies (127 filter slots) |
+| BUG-085 | S3 | open | src/daemon/ipc_win32.c | mw_ipc_server_close frees server/OVERLAPPED without waiting for canceled pending connect |
 
-Open S0: 1. Open S1: 12. Open S2: 23. Open S3: 27. Open S4: 16.
+Open S0: 1. Open S1: 14. Open S2: 24. Open S3: 29. Open S4: 16.

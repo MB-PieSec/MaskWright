@@ -126,7 +126,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | B8   | Audit: UI                                                               | confirmed   |
 | B9   | Audit: browser extension                                                | confirmed   |
 | B10  | Audit: build, packaging, service files                                  | confirmed   |
-| B11  | Audit: Windows code (static only)                                       | pending     |
+| B11  | Audit: Windows code (static only)                                       | confirmed   |
 | B12  | Audit: the tests themselves                                             | pending     |
 | B13  | Audit: docs vs reality                                                  | pending     |
 | C1   | Sanitizer and valgrind runs                                             | pending     |
