@@ -320,7 +320,11 @@ configure_file(
     ${CMAKE_BINARY_DIR}/postinst
     @ONLY)
 # Maintainer scripts must be executable in the control archive.
-execute_process(COMMAND chmod 0755 ${CMAKE_BINARY_DIR}/postinst)
+execute_process(COMMAND chmod 0755 ${CMAKE_BINARY_DIR}/postinst
+                RESULT_VARIABLE MW_POSTINST_CHMOD)
+if(NOT MW_POSTINST_CHMOD EQUAL 0)
+    message(FATAL_ERROR "cannot chmod generated postinst")
+endif()
 
 # Browser extension (Tier 3, M10+): manifests are generated from templates
 # (product name/ids come from the variables above, never literals in the
@@ -465,11 +469,11 @@ set(CPACK_PACKAGE_NAME ${MW_PRODUCT_SLUG})
 set(CPACK_PACKAGE_VENDOR "${MW_PRODUCT_NAME} contributors")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY
     "Keeps network identity consistent and leak-free around the current public IP")
-set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${MW_PRODUCT_NAME} contributors")
+set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${MW_PRODUCT_NAME} contributors <MB-PieSec@gmail.com>")
 set(CPACK_COMPONENTS_ALL Runtime)
 set(CPACK_DEB_COMPONENT_INSTALL ON)
 set(CPACK_DEBIAN_RUNTIME_PACKAGE_NAME ${MW_PRODUCT_SLUG})
-set(CPACK_DEBIAN_RUNTIME_PACKAGE_MAINTAINER "${MW_PRODUCT_NAME} contributors")
+set(CPACK_DEBIAN_RUNTIME_PACKAGE_MAINTAINER "${MW_PRODUCT_NAME} contributors <MB-PieSec@gmail.com>")
 set(CPACK_DEBIAN_PACKAGE_DEPENDS
     "libc6, libcurl4, libssl3, libsodium23, libmaxminddb0, libx11-6")
 set(CPACK_DEBIAN_PACKAGE_SECTION "net")

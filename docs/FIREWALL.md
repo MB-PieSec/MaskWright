@@ -144,7 +144,9 @@ It is **not installed or enabled**. When enabled it starts before the network:
   (`--endpoint ... --expect-ip ... --pin ...`). The unit's `ExecStart` always
   passes `--kill-switch`. Without the file the daemon exits and systemd retries.
 - Hardening: `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE`,
-  `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes` (the atomic nft
+  `ProtectSystem=full` (/usr read-only; /etc stays writable because DNS
+  takeover edits `resolv.conf` and the NetworkManager drop-in, BUG-074),
+  `ProtectHome=yes`, `PrivateTmp=yes` (the atomic nft
   ruleset file goes to the private `/tmp`), `NoNewPrivileges=yes`.
 
 Enabling it today is a deliberate decision: with no VPN integration the first

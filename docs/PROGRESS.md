@@ -133,6 +133,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Fix-A1 | Batch A rework 1: socket/dir modes, allow-list file policy (BUG-104/105/110, BUG-023 rest) | awaiting-confirmation |
 | Fix-C | Fix batch C: daemon loop robustness (BUG-034/042/018/033/025)          | awaiting-confirmation |
 | Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | awaiting-confirmation |
+| Fix-B1 | Batch B rework 1: daemon-reload, ProtectSystem decision, deb test (BUG-111..115) | awaiting-confirmation |
 | C1   | Sanitizer and valgrind runs                                             | pending     |
 | C2   | Fuzzing beyond IPC/JSON                                                 | pending     |
 | C3   | IPC abuse tests                                                         | pending     |
@@ -172,7 +173,7 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 | Batch | Status |
 | --- | --- |
 | Batch A | reworked-awaiting-rereview |
-| Batch B | unreviewed |
+| Batch B | reworked-awaiting-rereview |
 | Batch C | unreviewed |
 
 ## Open decisions
