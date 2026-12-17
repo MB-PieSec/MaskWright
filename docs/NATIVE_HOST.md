@@ -20,12 +20,18 @@ directions. The host:
 - forwards valid messages byte for byte to the daemon over the usual IPC
   (one connection per message, like the launcher), checks the reply carries
   the same `id`, and frames the daemon's reply back unchanged;
+- refuses any `cmd` other than the four the extension sends
+  (`browser-context`, `site-visit`, `site-action`, `browser-status`) with
+  a framed `command not allowed` reply, without opening a daemon
+  connection;
 - answers `daemon unreachable` / `daemon did not answer` /
   `bad daemon reply` as framed errors instead of hanging the extension.
 
-The daemon re-validates everything it receives, so this relay grants a
-hostile or confused extension nothing beyond what any other local IPC
-client can already ask. Diagnostics go to stderr only — stdout is the
+The daemon re-validates everything it receives and authenticates the
+peer uid against its allow-list (`--users`, default
+`/etc/<slug>/users.conf`; root always allowed) before parsing, so this
+relay grants a hostile or confused extension only those four commands,
+only from an authorized uid. Diagnostics go to stderr only — stdout is the
 protocol channel.
 
 Chromium launches the host with the extension origin as `argv[1]`; Firefox

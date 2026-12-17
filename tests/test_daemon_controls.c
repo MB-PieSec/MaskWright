@@ -1586,6 +1586,7 @@ int main(void)
                 MW_CHECK(fputs("65534\n", uf) >= 0);
                 MW_CHECK(fclose(uf) == 0);
             }
+            MW_CHECK(chmod(users_path, 0644) == 0);
         }
         pid2 = fork();
         if (pid2 == 0) {
@@ -1759,6 +1760,7 @@ int main(void)
             MW_CHECK(uf != NULL);
             if (uf)
                 MW_CHECK(fclose(uf) == 0);
+            MW_CHECK(chmod(users_path, 0644) == 0);
         }
         (void)unlink(socket2);
         pid2 = fork();
@@ -1793,6 +1795,7 @@ int main(void)
                 MW_CHECK(fputs(line, uf) >= 0);
                 MW_CHECK(fclose(uf) == 0);
             }
+            MW_CHECK(chmod(users_path, 0644) == 0);
         }
         (void)unlink(socket2);
         pid2 = fork();

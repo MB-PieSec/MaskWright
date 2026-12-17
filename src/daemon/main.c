@@ -218,6 +218,11 @@ struct daemon {
     size_t users_count;
     int users_strict;
     uid_t daemon_euid;
+    /* Rejection-log rate limit (BUG-105): first 5 per minute logged,
+     * the rest counted and summarized when the window rolls. */
+    uint64_t reject_window_ms;
+    unsigned reject_count;
+    unsigned reject_suppressed;
     /* UI appearance (R7b1). The daemon only stores it; the UI applies it. */
     int ui_theme;  /* 0 light, 1 dark, 2 follow the system */
     int ui_accent; /* index into the UI's accent list */
@@ -2649,12 +2654,49 @@ static int load_users(struct daemon *d, const char *path, int explicit)
                 MW_PRODUCT_SLUG, path, strerror(errno));
         return -1;
     }
+    /* The file itself is part of the trust boundary (BUG-104): it must
+     * be owned by root (or by the daemon user in unprivileged dev runs)
+     * and not group/world-writable, or anyone who can write it can
+     * grant themselves daemon access. */
+    {
+        struct stat st;
+
+        if (fstat(fileno(fp), &st) != 0) {
+            fprintf(stderr, "%s-daemon: cannot stat users file %s: %s\n",
+                    MW_PRODUCT_SLUG, path, strerror(errno));
+            (void)fclose(fp);
+            return -1;
+        }
+        if (st.st_uid != 0 && st.st_uid != geteuid()) {
+            fprintf(stderr,
+                    "%s-daemon: users file %s must be owned by root or "
+                    "the daemon user\n",
+                    MW_PRODUCT_SLUG, path);
+            (void)fclose(fp);
+            return -1;
+        }
+        if ((st.st_mode & 022) != 0) {
+            fprintf(stderr,
+                    "%s-daemon: users file %s must not be group- or "
+                    "world-writable\n",
+                    MW_PRODUCT_SLUG, path);
+            (void)fclose(fp);
+            return -1;
+        }
+    }
     d->users_strict = 1;
     d->users_count = 0;
     while (fgets(line, sizeof line, fp)) {
         char *p = line;
         char *end;
         unsigned long v;
+
+        if (!strchr(line, '\n') && !feof(fp)) {
+            fprintf(stderr, "%s-daemon: overlong line in %s\n",
+                    MW_PRODUCT_SLUG, path);
+            (void)fclose(fp);
+            return -1;
+        }
 
         while (*p == ' ' || *p == '\t')
             p++;
@@ -2681,6 +2723,21 @@ static int load_users(struct daemon *d, const char *path, int explicit)
                     MW_PRODUCT_SLUG, path, MW_USERS_MAX);
             (void)fclose(fp);
             return -1;
+        }
+        {
+            size_t di;
+            int dup = 0;
+
+            for (di = 0; di < d->users_count; di++) {
+                if (d->allow_uids[di] == (uid_t)v)
+                    dup = 1;
+            }
+            if (dup) {
+                fprintf(stderr, "%s-daemon: duplicate uid in %s\n",
+                        MW_PRODUCT_SLUG, path);
+                (void)fclose(fp);
+                return -1;
+            }
         }
         d->allow_uids[d->users_count++] = (uid_t)v;
     }
@@ -2722,9 +2779,25 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
 
     /* Authenticate before reading or parsing anything (TD2). */
     if (!peer_authorized(d, mw_ipc_conn_peer(conn)->uid)) {
-        log_line(d, MW_LOG_WARN,
-                 "ipc: rejected pid %ld uid %ld (not authorized)",
-                 peer, (long)mw_ipc_conn_peer(conn)->uid);
+        int64_t now = mono_ms();
+
+        if (now - (int64_t)d->reject_window_ms >= 60000) {
+            if (d->reject_suppressed)
+                log_line(d, MW_LOG_WARN,
+                         "ipc: suppressed %u further rejected connections",
+                         d->reject_suppressed);
+            d->reject_window_ms = (uint64_t)now;
+            d->reject_count = 0;
+            d->reject_suppressed = 0;
+        }
+        if (d->reject_count < 5) {
+            log_line(d, MW_LOG_WARN,
+                     "ipc: rejected pid %ld uid %ld (not authorized)",
+                     peer, (long)mw_ipc_conn_peer(conn)->uid);
+            d->reject_count++;
+        } else {
+            d->reject_suppressed++;
+        }
         return 0;
     }
 

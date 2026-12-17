@@ -2,6 +2,12 @@
 # Copy to /etc/@MW_PRODUCT_SLUG@/users.conf and add the uid of every user
 # allowed to talk to the daemon (UI, CLI, native host). Root is always
 # allowed. Lines starting with # are comments. The daemon reads this file
-# once at startup; restart it after editing.
+# once at startup; restart it after editing. The file must be owned by
+# root (or the daemon user) and not group/world-writable.
+# Also add each allowed user to the socket group -- the daemon socket is
+# only reachable by group members:
+#   sudo usermod -aG @MW_PRODUCT_SLUG@ <user>
+# (then log out and back in). Without group membership connections fail
+# with EACCES even when the uid below is correct.
 # Example (replace 1000 with your uid from `id -u`):
 # 1000

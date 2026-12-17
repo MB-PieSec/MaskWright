@@ -130,6 +130,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | B12  | Audit: the tests themselves                                             | confirmed   |
 | B13  | Audit: docs vs reality                                                  | confirmed   |
 | Fix-A | Fix batch A: IPC peer authorization (BUG-015/021/023/024)              | confirmed   |
+| Fix-A1 | Batch A rework 1: socket/dir modes, allow-list file policy (BUG-104/105/110, BUG-023 rest) | awaiting-confirmation |
 | Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | awaiting-confirmation |
 | C1   | Sanitizer and valgrind runs                                             | pending     |
 | C2   | Fuzzing beyond IPC/JSON                                                 | pending     |
@@ -169,7 +170,7 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 
 | Batch | Status |
 | --- | --- |
-| Batch A | confirmed |
+| Batch A | reworked-awaiting-rereview |
 | Batch B | unreviewed |
 
 ## Open decisions

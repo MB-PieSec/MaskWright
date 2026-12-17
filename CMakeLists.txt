@@ -309,10 +309,12 @@ configure_file(
 )
 configure_file(
     packaging/systemd/sysusers.in
-    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.sysusers)
+    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.sysusers
+    @ONLY)
 configure_file(
     packaging/systemd/users.conf.example.in
-    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-users.conf.example)
+    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-users.conf.example
+    @ONLY)
 configure_file(
     packaging/debian/postinst.in
     ${CMAKE_BINARY_DIR}/postinst

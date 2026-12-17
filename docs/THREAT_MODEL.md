@@ -69,7 +69,9 @@ public IP. It does not change the IP; it aligns everything around it.
   the IP they were seen with are stored, never paths or queries. While locked
   no key material exists in the daemon and the resolver enforces no site
   policy. What this does not cover: the passphrase travels hex-encoded over the
-  local IPC socket (peer-credential checked, mode 0660) and the daemon holds
+  local IPC socket (the daemon authenticates the peer uid against
+  `/etc/<slug>/users.conf` / `--users` before parsing, TD2; socket mode
+  0660 in the `<slug>` group) and the daemon holds
   the derived key in memory until it locks, so a privileged attacker on the
   host, or one who can read the daemon's memory, is outside its protection. A
   forgotten passphrase means the history cannot be recovered.
@@ -304,10 +306,13 @@ public IP. It does not change the IP; it aligns everything around it.
   promise invisibility (see F17).
 
 - The native messaging host (M10.1) is the browser extension's only bridge
-  to the daemon. It validates framing and JSON shape, forwards to the
-  daemon byte for byte, and checks the reply id; the daemon re-validates
-  everything, so the host adds no privilege beyond the IPC any local client
-  already has. Oversized frames exit the host (fail closed). What this does
+  to the daemon. It validates framing and JSON shape, accepts only the
+  four browser commands the extension sends (`browser-context`,
+  `site-visit`, `site-action`, `browser-status`; anything else is refused
+  host-side), forwards to the daemon byte for byte, and checks the reply
+  id; the daemon re-validates everything and authenticates the peer uid
+  (TD2), so the host adds no privilege beyond the IPC any authorized
+  local client already has. Oversized frames exit the host (fail closed). What this does
   not cover: it is request/response only (no daemon push events forwarded
   yet), and there is no extension connected to it until M10.2+, so the
   browser-side trust story is completed by those tasks and the M10.7

@@ -111,11 +111,12 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-101 | S3 | open | docs/FIREWALL.md, LEAKCHECK.md, NATIVE_HOST.md, HOTKEY.md, README.md | Docs still describe pre-M13.2 world (not installed yet, no extension yet, quickstart w/o --kill-switch) |
 | BUG-102 | S3 | open | docs/THREAT_MODEL.md | Threat model overstates guarantees (peer checked, tz validation, stub framing, Date residual) |
 | BUG-103 | S3 | open | docs/DNS.md, FIREWALL.md | Milestone-future tense for shipped M4.x work; DoH validation claim contradicted by BUG-043 |
-| BUG-104 | S2 | open | src/daemon/main.c (load_users) | users.conf accepted without ownership/mode check; must be root-owned and not group/world-writable or be refused |
-| BUG-105 | S3 | open | src/daemon/main.c (handle_conn) | IPC rejection log lines are not rate-limited |
+| BUG-104 | S2 | fixed-awaiting-confirmation | src/daemon/main.c (load_users) | users.conf accepted without ownership/mode check; must be root-owned and not group/world-writable or be refused |
+| BUG-105 | S3 | fixed-awaiting-confirmation | src/daemon/main.c (handle_conn) | IPC rejection log lines are not rate-limited |
 | BUG-106 | S3 | fixed-awaiting-confirmation | packaging/systemd (Batch B postinst) | Allow-list read once at startup; Batch B postinst must restart service after adding a user |
 | BUG-107 | S3 | open | src/daemon/main.c (file creation) | Files created under Group=<slug>: verify settings/history/logs/DNS backups are not accidentally group-readable |
 | BUG-108 | S2 | open | src/daemon/ipc_win32.c, src/win/svc_main.c | Windows peer-check half of BUG-015 (pipe token/SID authorization) |
 | BUG-109 | S2 | open | packaging/systemd/service.in | Follow-up after Batch C (BUG-018): remove socket group gate, open socket with uid checks only |
+| BUG-110 | S1 | fixed-awaiting-confirmation | packaging/systemd/service.in, src/daemon/ipc_linux.c | Group-writable runtime dir + path chmod let socket-group member replace daemon socket (Batch A review; fixed in rework 1) |
 
-Open S0: 0. Open S1: 14. Open S2: 34. Open S3: 38. Open S4: 18. (Unresolved = open + triaged-fix + deferred + fixed-awaiting-confirmation.)
+Open S0: 0. Open S1: 15. Open S2: 34. Open S3: 38. Open S4: 18. (Unresolved = open + triaged-fix + deferred + fixed-awaiting-confirmation.)

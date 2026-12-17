@@ -211,7 +211,7 @@ int main(int argc, char **argv)
                     allowed_cmd = 1;
             }
             if (!allowed_cmd) {
-                if (reply_error(id, "invalid message") != 0)
+                if (reply_error(id, "command not allowed") != 0)
                     return 1;
                 continue;
             }

@@ -185,36 +185,56 @@ mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out)
     server->fd = -1;
 
     fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-    if (fd < 0)
+    if (fd < 0) {
+        fprintf(stderr, "%s-ipc: socket: %s\n",
+                MW_PRODUCT_SLUG, strerror(errno));
         goto fail;
+    }
     make_addr(path, path_len, &addr, &addr_len);
 
     /* Remove a stale socket from a previous run, but never delete a regular
      * file or anything else that happens to sit at the path. */
     if (lstat(path, &st) == 0) {
-        if (!S_ISSOCK(st.st_mode))
+        if (!S_ISSOCK(st.st_mode)) {
+            fprintf(stderr, "%s-ipc: %s exists and is not a socket\n",
+                    MW_PRODUCT_SLUG, path);
             goto fail;
-        if (unlink(path) != 0)
+        }
+        if (unlink(path) != 0) {
+            fprintf(stderr, "%s-ipc: unlink stale %s: %s\n",
+                    MW_PRODUCT_SLUG, path, strerror(errno));
             goto fail;
+        }
     } else if (errno != ENOENT) {
+        fprintf(stderr, "%s-ipc: stat %s: %s\n",
+                MW_PRODUCT_SLUG, path, strerror(errno));
         goto fail;
     }
     /* Bind under a restrictive umask so the socket is never visible with
-     * wider permissions than 0660 (the chmod below is then just a belt);
-     * any failure after bind removes the path again. The lstat/unlink
+     * wider permissions than 0660, then set the mode on the fd itself
+     * (never by path: a swapped symlink must not redirect a root chmod).
+     * Any failure after bind removes the path again. The lstat/unlink
      * above still races a hostile replacement in a shared directory,
-     * bounded by the runtime directory being daemon-owned in installs. */
+     * bounded by the runtime directory not being group-writable. */
     old_umask = umask(0117);
     if (bind(fd, (struct sockaddr *)&addr, addr_len) != 0) {
+        fprintf(stderr, "%s-ipc: bind %s: %s\n",
+                MW_PRODUCT_SLUG, path, strerror(errno));
         (void)umask(old_umask);
         goto fail;
     }
     (void)umask(old_umask);
     bound = 1;
-    if (chmod(path, 0660) != 0)
+    if (fchmod(fd, 0660) != 0) {
+        fprintf(stderr, "%s-ipc: fchmod %s: %s\n",
+                MW_PRODUCT_SLUG, path, strerror(errno));
         goto fail;
-    if (listen(fd, MW_IPC_BACKLOG) != 0)
+    }
+    if (listen(fd, MW_IPC_BACKLOG) != 0) {
+        fprintf(stderr, "%s-ipc: listen %s: %s\n",
+                MW_PRODUCT_SLUG, path, strerror(errno));
         goto fail;
+    }
 
     server->fd = fd;
     memcpy(server->path, path, path_len + 1);

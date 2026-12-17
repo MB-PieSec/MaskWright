@@ -31,7 +31,7 @@ RestartSec=1
 # (BUG-074). nft only needs netlink and the private /tmp for its atomic
 # ruleset file.
 RuntimeDirectory=@MW_PRODUCT_SLUG@
-RuntimeDirectoryMode=0770
+RuntimeDirectoryMode=0750
 LogsDirectory=@MW_PRODUCT_SLUG@
 StateDirectory=@MW_PRODUCT_SLUG@
 # Socket group (BUG-021): the daemon keeps euid root for nft but runs with
