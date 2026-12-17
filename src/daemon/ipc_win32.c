@@ -392,6 +392,33 @@ int mw_ipc_conn_fd(const mw_ipc_conn *conn)
     return -1;
 }
 
+mw_err mw_ipc_conn_set_nonblocking(mw_ipc_conn *conn)
+{
+    (void)conn;
+    return MW_ERR_IO;
+}
+
+mw_err mw_ipc_conn_recv_nonblocking(mw_ipc_conn *conn, const void **body,
+                                    size_t *len)
+{
+    (void)conn;
+    (void)body;
+    (void)len;
+    return MW_ERR_IO;
+}
+
+int mw_ipc_conn_has_pending_output(const mw_ipc_conn *conn)
+{
+    (void)conn;
+    return 0;
+}
+
+mw_err mw_ipc_conn_flush(mw_ipc_conn *conn)
+{
+    (void)conn;
+    return MW_ERR_IO;
+}
+
 const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn)
 {
     return conn ? &conn->peer : NULL;

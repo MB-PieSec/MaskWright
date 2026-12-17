@@ -6,6 +6,7 @@
 #include <mw/ipc.h>
 #include <mw/mem.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -34,6 +35,13 @@ struct mw_ipc_conn {
     mw_ipc_peer peer;
     uint8_t *buf;
     size_t cap;
+    uint8_t *out;
+    size_t out_len;
+    size_t out_off;
+    uint8_t header[MW_IPC_HEADER];
+    size_t header_used;
+    uint32_t body_len;
+    size_t body_used;
 };
 
 static void put_u16(uint8_t *p, uint16_t v)
@@ -374,6 +382,102 @@ int mw_ipc_conn_fd(const mw_ipc_conn *conn)
     return conn ? conn->fd : -1;
 }
 
+mw_err mw_ipc_conn_set_nonblocking(mw_ipc_conn *conn)
+{
+    int flags;
+
+    if (!conn)
+        return MW_ERR_INVALID;
+    flags = fcntl(conn->fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(conn->fd, F_SETFL, flags | O_NONBLOCK) < 0)
+        return MW_ERR_IO;
+    return MW_OK;
+}
+
+int mw_ipc_conn_has_pending_output(const mw_ipc_conn *conn)
+{
+    return conn && conn->out_off < conn->out_len;
+}
+
+mw_err mw_ipc_conn_flush(mw_ipc_conn *conn)
+{
+    ssize_t n;
+
+    if (!conn)
+        return MW_ERR_INVALID;
+    while (conn->out_off < conn->out_len) {
+        n = send(conn->fd, conn->out + conn->out_off,
+                 conn->out_len - conn->out_off, MSG_NOSIGNAL);
+        if (n > 0) {
+            conn->out_off += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return MW_ERR_TIMEOUT;
+        return MW_ERR_IO;
+    }
+    free(conn->out);
+    conn->out = NULL;
+    conn->out_len = conn->out_off = 0;
+    return MW_OK;
+}
+
+mw_err mw_ipc_conn_recv_nonblocking(mw_ipc_conn *conn, const void **body,
+                                    size_t *len)
+{
+    ssize_t n;
+
+    if (!conn || !body || !len)
+        return MW_ERR_INVALID;
+    *body = NULL;
+    *len = 0;
+    while (conn->header_used < sizeof conn->header) {
+        n = recv(conn->fd, conn->header + conn->header_used,
+                 sizeof conn->header - conn->header_used, 0);
+        if (n > 0) {
+            conn->header_used += (size_t)n;
+            continue;
+        }
+        if (n == 0)
+            return MW_ERR_IO;
+        if (errno == EINTR)
+            continue;
+        return errno == EAGAIN || errno == EWOULDBLOCK ? MW_ERR_TIMEOUT : MW_ERR_IO;
+    }
+    if (get_u16(conn->header) != MW_IPC_VERSION)
+        return MW_ERR_PARSE;
+    if (conn->body_len == 0)
+        conn->body_len = get_u32(conn->header + 2);
+    if (conn->body_len > MW_IPC_MAX_BODY)
+        return MW_ERR_RANGE;
+    if ((size_t)conn->body_len > conn->cap) {
+        uint8_t *grown = mw_realloc_array(conn->buf, conn->body_len ?
+                                          (size_t)conn->body_len : 1, 1);
+        if (!grown)
+            return MW_ERR_NOMEM;
+        conn->buf = grown;
+        conn->cap = conn->body_len ? (size_t)conn->body_len : 1;
+    }
+    while (conn->body_used < (size_t)conn->body_len) {
+        n = recv(conn->fd, conn->buf + conn->body_used,
+                 (size_t)conn->body_len - conn->body_used, 0);
+        if (n > 0) {
+            conn->body_used += (size_t)n;
+            continue;
+        }
+        if (n == 0)
+            return MW_ERR_IO;
+        if (errno == EINTR)
+            continue;
+        return errno == EAGAIN || errno == EWOULDBLOCK ? MW_ERR_TIMEOUT : MW_ERR_IO;
+    }
+    *body = conn->buf;
+    *len = conn->body_len;
+    return MW_OK;
+}
+
 const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn)
 {
     return conn ? &conn->peer : NULL;
@@ -382,6 +486,7 @@ const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn)
 mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
 {
     uint8_t header[MW_IPC_HEADER];
+    uint8_t *queued;
     mw_err rc;
 
     if (!conn)
@@ -393,6 +498,23 @@ mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
 
     put_u16(header, MW_IPC_VERSION);
     put_u32(header + 2, (uint32_t)len);
+    if (fcntl(conn->fd, F_GETFL, 0) & O_NONBLOCK) {
+        if (mw_ipc_conn_has_pending_output(conn))
+            return MW_ERR_TIMEOUT;
+        if (len > SIZE_MAX - MW_IPC_HEADER)
+            return MW_ERR_RANGE;
+        queued = mw_calloc(MW_IPC_HEADER + len, 1);
+        if (!queued)
+            return MW_ERR_NOMEM;
+        memcpy(queued, header, MW_IPC_HEADER);
+        if (len > 0)
+            memcpy(queued + MW_IPC_HEADER, body, len);
+        conn->out = queued;
+        conn->out_len = MW_IPC_HEADER + len;
+        conn->out_off = 0;
+        rc = mw_ipc_conn_flush(conn);
+        return rc == MW_OK ? MW_OK : rc;
+    }
     {
         int64_t deadline = mono_ms() + (int64_t)MW_IPC_TIMEOUT_SEC * 1000;
 
@@ -455,6 +577,7 @@ void mw_ipc_conn_close(mw_ipc_conn *conn)
     if (conn->fd >= 0)
         close(conn->fd);
     free(conn->buf);
+    free(conn->out);
     mw_memzero(conn, sizeof *conn);
     free(conn);
 }

@@ -99,6 +99,13 @@ static void notify_ready(void)
     close(fd);
 }
 
+#define MW_IPC_PENDING 32
+
+struct pending_ipc {
+    mw_ipc_conn *conn;
+    int64_t started;
+};
+
 struct daemon {
     char endpoint_text[MW_ENDPOINT_MAX][MW_ENDPOINT_URL_MAX];
     const char *endpoints[MW_ENDPOINT_MAX]; /* point into endpoint_text */
@@ -205,6 +212,7 @@ struct daemon {
     char cgroup_warned[MW_RULE_PATTERN_MAX]; /* last failed pattern warned */
     /* shortcut: dead subscribers are reaped on the next broadcast, not before */
     mw_ipc_conn *subs[MW_MAX_SUBS];
+    struct pending_ipc pending[MW_IPC_PENDING];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
     int64_t ks_retry_at;      /* retry failed pause-expiry firewall sync */
     int64_t check_interval_ms; /* fallback poll when no netlink event */
@@ -2815,9 +2823,9 @@ static int peer_authorized(const struct daemon *d, uid_t uid)
     return !d->users_strict && uid == d->daemon_euid;
 }
 
-static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
-    const void *body = NULL;
-    size_t len = 0;
+static int handle_conn(struct daemon *d, mw_ipc_conn *conn,
+                       const void *body, size_t len)
+{
     mw_json_obj req;
     mw_err rc;
     uint64_t id = 0;
@@ -2873,13 +2881,6 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
                 b->suppressed++;
             }
         }
-        return 0;
-    }
-
-    rc = mw_ipc_conn_recv(conn, &body, &len);
-    if (rc != MW_OK) {
-        log_line(d, MW_LOG_WARN, "ipc: request from pid %ld failed: %s",
-                 peer, mw_strerror(rc));
         return 0;
     }
 
@@ -4894,11 +4895,15 @@ int main(int argc, char **argv)
     }
 
     for (;;) {
-        struct pollfd fds[4];
+        struct pollfd fds[4 + MW_IPC_PENDING];
+        int pending_index[MW_IPC_PENDING];
+        int pending_fdi[MW_IPC_PENDING];
         nfds_t nfds = 0;
+        nfds_t pending_nfds = 0;
         int timeout = -1;
         int dns_index = -1;
         int rc;
+        size_t pi;
 
         /* Before waiting: the commands handled in the previous pass have
          * already changed the kill switch state, so each transition is
@@ -4931,6 +4936,18 @@ int main(int argc, char **argv)
             fds[nfds].revents = 0;
             nfds++;
         }
+        for (pi = 0; pi < MW_IPC_PENDING; pi++) {
+            if (!d.pending[pi].conn)
+                continue;
+            pending_index[pending_nfds] = (int)pi;
+            pending_fdi[pending_nfds] = (int)nfds;
+            fds[nfds].fd = mw_ipc_conn_fd(d.pending[pi].conn);
+            fds[nfds].events = POLLIN | (mw_ipc_conn_has_pending_output(
+                d.pending[pi].conn) ? POLLOUT : 0);
+            fds[nfds].revents = 0;
+            nfds++;
+            pending_nfds++;
+        }
 
         if (d.endpoint_count > 0) {
             int64_t now = mono_ms();
@@ -4943,6 +4960,8 @@ int main(int argc, char **argv)
                 timeout = (int)(d.next_check - now);
             }
         }
+        if (pending_nfds > 0 && (timeout < 0 || timeout > 100))
+            timeout = 100;
         if (d.ks_enabled) {
             unsigned long long until = mw_ks_pause_until(&d.ksctl.ks);
             unsigned long long now = (unsigned long long)(mono_ms() / 1000);
@@ -4996,12 +5015,60 @@ int main(int argc, char **argv)
             mw_ipc_conn *conn = NULL;
 
             if (mw_ipc_server_accept(d.server, &conn) == MW_OK) {
-                if (!handle_conn(&d, conn))
+                size_t slot;
+
+                (void)mw_ipc_conn_set_nonblocking(conn);
+                for (slot = 0; slot < MW_IPC_PENDING; slot++)
+                    if (!d.pending[slot].conn)
+                        break;
+                if (slot == MW_IPC_PENDING) {
                     mw_ipc_conn_close(conn);
+                    log_line(&d, MW_LOG_WARN, "ipc: too many pending clients");
+                } else {
+                    d.pending[slot].conn = conn;
+                    d.pending[slot].started = mono_ms();
+                }
             } else {
                 log_line(&d, MW_LOG_WARN, "ipc: accept failed");
             }
         }
+        for (pi = 0; pi < pending_nfds; pi++) {
+            int slot = pending_index[pi];
+            mw_ipc_conn *conn = d.pending[slot].conn;
+            const void *body = NULL;
+            size_t len = 0;
+            mw_err er;
+
+            if (fds[pending_fdi[pi]].revents & POLLOUT) {
+                er = mw_ipc_conn_flush(conn);
+                if (er != MW_OK && er != MW_ERR_TIMEOUT) {
+                    mw_ipc_conn_close(conn);
+                    d.pending[slot].conn = NULL;
+                    continue;
+                }
+            }
+            if (mono_ms() - d.pending[slot].started > 2000 ||
+                (fds[pending_fdi[pi]].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))) {
+                er = mw_ipc_conn_recv_nonblocking(conn, &body, &len);
+                if (er == MW_OK) {
+                    if (!handle_conn(&d, conn, body, len)) {
+                        if (mw_ipc_conn_has_pending_output(conn))
+                            d.pending[slot].conn = conn;
+                        else {
+                            mw_ipc_conn_close(conn);
+                            d.pending[slot].conn = NULL;
+                        }
+                    } else {
+                        d.pending[slot].conn = NULL;
+                    }
+                } else if (er != MW_ERR_TIMEOUT ||
+                           mono_ms() - d.pending[slot].started > 2000) {
+                    mw_ipc_conn_close(conn);
+                    d.pending[slot].conn = NULL;
+                }
+            }
+        }
+
         if (fds[1].revents & (POLLERR | POLLHUP | POLLNVAL)) {
             log_line(&d, MW_LOG_ERROR, "ipc: listening socket failed");
             exit_code = EXIT_FAILURE;
@@ -5039,6 +5106,10 @@ int main(int argc, char **argv)
     for (i = 0; i < MW_MAX_SUBS; i++) {
         if (d.subs[i])
             mw_ipc_conn_close(d.subs[i]);
+    }
+    for (i = 0; i < MW_IPC_PENDING; i++) {
+        if (d.pending[i].conn)
+            mw_ipc_conn_close(d.pending[i].conn);
     }
     if (d.netmon)
         mw_netmon_close(d.netmon);

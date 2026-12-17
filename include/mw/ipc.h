@@ -55,6 +55,13 @@ int mw_ipc_conn_fd(const mw_ipc_conn *conn);
 const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn);
 mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len);
 mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len);
+/* Incrementally receive one frame from a nonblocking connection. Returns
+ * MW_ERR_TIMEOUT while more bytes are needed. */
+mw_err mw_ipc_conn_recv_nonblocking(mw_ipc_conn *conn, const void **body,
+                                    size_t *len);
+mw_err mw_ipc_conn_set_nonblocking(mw_ipc_conn *conn);
+int mw_ipc_conn_has_pending_output(const mw_ipc_conn *conn);
+mw_err mw_ipc_conn_flush(mw_ipc_conn *conn);
 void mw_ipc_conn_close(mw_ipc_conn *conn);
 
 #endif /* MW_IPC_H */
