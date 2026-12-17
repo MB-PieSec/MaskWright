@@ -58,9 +58,29 @@ public IP. It does not change the IP; it aligns everything around it.
 - The resolved takeover (M4.2b) runs `resolvectl` with an argument vector (never
   a shell) and reads nothing from its output. It changes transient per-link DNS
   on default-route interfaces only, puts it back with `resolvectl revert`, and
-  re-applies on link/route events. It cannot stop a manager from re-applying its
-  own DNS afterwards (M4.2c), and a resolvectl that hangs would stall the
-  daemon, so there is no timeout yet.
+  re-applies on link/route events. At `MW_RESOLVED_MAX_LINKS`, an unknown link
+  is left untouched rather than changed without revert state; every link
+  modified by apply is represented in the revert state. It cannot stop a
+  manager from re-applying its own DNS afterwards (M4.2c), and a resolvectl
+  that hangs would stall the daemon, so there is no timeout yet.
+
+- The daemon resolves the IPC socket path and takes an exclusive lock on
+  `<socket>.lock` before opening DNS, initializing firewall state, capturing
+  or changing timezone state, applying rules, or binding the IPC socket. The
+  lock is held for the daemon lifetime; a duplicate exits without changing
+  firewall, DNS, timezone, or socket state. Lock failure closes resources on
+  every path. The lock file may remain after clean exit: the kernel lock, not
+  file existence, represents ownership. It lives in the protected runtime
+  directory under the same restrictive policy as the socket directory.
+
+- IPC uses one absolute monotonic deadline for each framed message, for both
+  receive and send. Accepted daemon clients are nonblocking and serviced by
+  bounded per-connection state in the poll loop, so a slow or non-reading
+  client cannot delay other clients, netlink, public-IP polling, DNS, timers,
+  kill-switch transitions, or subscribers. Timeouts terminate the connection
+  and log the failure; partially processed requests are not retained. Every
+  valid request receives either a success or structured error reply, including
+  serialization failures; pin-format failures report the actual pin error.
 
 - The site history file (M7.1) is one XChaCha20-Poly1305 secretstream
   message. Its key comes from the user's passphrase with Argon2id; the salt and
