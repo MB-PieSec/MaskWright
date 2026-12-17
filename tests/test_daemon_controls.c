@@ -7,6 +7,7 @@
 #include <mw/tz.h>
 #include <errno.h>
 #include <signal.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -244,6 +245,51 @@ int main(void)
 
     MW_CHECK(status(socket_path, &reply) == 1);
     MW_CHECK_STR(ks_state(&reply), "init");
+
+    /* BUG-DRAFT-C2: a client that trickles an incomplete frame must not
+     * prevent a second client from receiving status promptly. */
+    {
+        mw_ipc_conn *slow = NULL;
+        uint8_t header[6] = { 0, 1, 0, 0, 0, 10 };
+        struct timespec t0, t1;
+        long elapsed_ms;
+
+        MW_CHECK(mw_ipc_client_connect(socket_path, &slow) == MW_OK);
+        if (slow) {
+            (void)signal(SIGPIPE, SIG_IGN);
+            MW_CHECK(write(mw_ipc_conn_fd(slow), header, sizeof header) ==
+                     (ssize_t)sizeof header);
+            (void)clock_gettime(CLOCK_MONOTONIC, &t0);
+            MW_CHECK(status(socket_path, &reply) == 1);
+            (void)clock_gettime(CLOCK_MONOTONIC, &t1);
+            elapsed_ms = (long)(t1.tv_sec - t0.tv_sec) * 1000L +
+                         (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+            MW_CHECK(elapsed_ms < 500);
+            mw_ipc_conn_close(slow);
+        }
+    }
+
+    /* A client that never reads its bounded reply must not delay another
+     * request. The daemon-side accepted socket is nonblocking for output. */
+    {
+        mw_ipc_conn *silent = NULL;
+        struct timespec t0, t1;
+        long elapsed_ms;
+
+        MW_CHECK(mw_ipc_client_connect(socket_path, &silent) == MW_OK);
+        if (silent) {
+            MW_CHECK(mw_ipc_conn_send(silent, "{\"id\":3,\"cmd\":\"events\"}",
+                                      strlen("{\"id\":3,\"cmd\":\"events\"}")) ==
+                     MW_OK);
+            (void)clock_gettime(CLOCK_MONOTONIC, &t0);
+            MW_CHECK(status(socket_path, &reply) == 1);
+            (void)clock_gettime(CLOCK_MONOTONIC, &t1);
+            elapsed_ms = (long)(t1.tv_sec - t0.tv_sec) * 1000L +
+                         (t1.tv_nsec - t0.tv_nsec) / 1000000L;
+            MW_CHECK(elapsed_ms < 500);
+            mw_ipc_conn_close(silent);
+        }
+    }
     MW_CHECK(read_events_reply(socket_path, &reply) == 1);
 
     /* Export paging (M5.10): walk events-export to EOF; the pages must
