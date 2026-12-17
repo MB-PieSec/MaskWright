@@ -379,6 +379,21 @@ static void tz_follow_profile(struct daemon *d, const char *why);
 
 /* Endpoints come from argv or IPC, so they are validated before use: https
  * only, bounded length, and no bytes that would break the JSON reply. */
+static int has_control_chars(const char *s)
+{
+    size_t i;
+
+    if (!s)
+        return 1;
+    for (i = 0; s[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)s[i];
+
+        if (c < 0x20 || c == 0x7f)
+            return 1;
+    }
+    return 0;
+}
+
 static int endpoint_valid(const char *url)
 {
     size_t len, i;
@@ -3480,7 +3495,9 @@ static void load_config(struct daemon *d, int flags_interval,
             strlen(upstream ? upstream : "") < sizeof d->dns_upstream_text &&
             strlen(doh ? doh : "") < sizeof d->dns_doh_text &&
             strlen(dot ? dot : "") < sizeof d->dns_dot_text) {
-            int m = (int)strtol(mode, NULL, 10);
+            char *end = NULL;
+            long parsed = strtol(mode, &end, 10);
+            int m = (end != mode && *end == '\0') ? (int)parsed : -1;
 
             if (m < 0 || m > 2 ||
                 (m == 0 && !upstream) || (m == 1 && !doh) ||
@@ -3548,9 +3565,11 @@ done:
             *expected_set = 1;
         value = mw_config_get(cfg, "ks_auto_resume");
         if (value) {
-            unsigned long secs = strtoul(value, NULL, 10);
+            char *end = NULL;
+            unsigned long secs = strtoul(value, &end, 10);
 
-            if (secs <= MW_KS_AUTO_RESUME_MAX)
+            if (end != value && *end == '\0' &&
+                secs <= MW_KS_AUTO_RESUME_MAX)
                 d->auto_resume = (unsigned)secs;
         }
         value = mw_config_get(cfg, "ks_allow_lan");
@@ -3561,9 +3580,10 @@ done:
             d->nft_cfg.ipv6_allow_tunnel = strcmp(value, "1") == 0;
         value = mw_config_get(cfg, "ks_pin_count");
         if (value) {
-            unsigned long count = strtoul(value, NULL, 10);
+            char *end = NULL;
+            unsigned long count = strtoul(value, &end, 10);
 
-            if (count <= MW_NFT_MAX_PINS) {
+            if (end != value && *end == '\0' && count <= MW_NFT_MAX_PINS) {
                 unsigned long i;
 
                 for (i = 0; i < count; i++) {
@@ -3581,9 +3601,11 @@ done:
         }
         value = mw_config_get(cfg, "ks_exempt_count");
         if (value) {
-            unsigned long count = strtoul(value, NULL, 10);
+            char *end = NULL;
+            unsigned long count = strtoul(value, &end, 10);
 
-            if (count <= MW_NFT_MAX_EXEMPT) {
+            if (end != value && *end == '\0' &&
+                count <= MW_NFT_MAX_EXEMPT) {
                 unsigned long i;
 
                 for (i = 0; i < count; i++) {
@@ -3678,8 +3700,6 @@ static void save_config(struct daemon *d)
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->ui_reduce_motion);
     (void)mw_config_set(cfg, "ui_reduce_motion", nbuf);
 
-    (void)snprintf(nbuf, sizeof nbuf, "%d", d->dns_listen_text[0] ? 1 : 0);
-    (void)mw_config_set(cfg, "dns_enabled", nbuf);
     (void)snprintf(nbuf, sizeof nbuf, "%d", d->dns_mode);
     (void)mw_config_set(cfg, "dns_mode", nbuf);
     (void)mw_config_set(cfg, "dns_listen", d->dns_listen_text);
@@ -3698,8 +3718,6 @@ static void save_config(struct daemon *d)
     (void)mw_config_set(cfg, "tz_original", d->tz_saved_original);
     (void)mw_config_set(cfg, "tz_applied", d->tz_saved_applied);
 
-    (void)snprintf(nbuf, sizeof nbuf, "%d", d->ks_enabled);
-    (void)mw_config_set(cfg, "ks_enabled", nbuf);
     (void)mw_config_set(cfg, "ks_expected",
                         mw_ksctl_expected(&d->ksctl)->address);
     (void)snprintf(nbuf, sizeof nbuf, "%u", d->auto_resume);
@@ -3925,6 +3943,8 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
         strlen(upstream) >= sizeof d->dns_upstream_text ||
         strlen(doh) >= sizeof d->dns_doh_text ||
         strlen(dot) >= sizeof d->dns_dot_text ||
+        has_control_chars(listen) || has_control_chars(upstream) ||
+        has_control_chars(doh) || has_control_chars(dot) ||
         ((mode == 0 && upstream[0] == '\0') ||
          (mode == 1 && strncmp(doh, "https://", 8) != 0) ||
          (mode == 2 && dot[0] == '\0'))) {
@@ -4027,7 +4047,8 @@ static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     if (strlen(url) >= sizeof d->geo_url_text ||
-        strlen(path) >= sizeof d->geodb_path_text) {
+        strlen(path) >= sizeof d->geodb_path_text ||
+        has_control_chars(url) || has_control_chars(path)) {
         reply_error(d, conn, id, "invalid geo settings");
         return;
     }

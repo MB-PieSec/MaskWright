@@ -1,5 +1,6 @@
 #define _GNU_SOURCE /* O_CLOEXEC, PATH_MAX */
 
+#include <mw/atomic_file.h>
 #include <mw/config.h>
 #include <mw/mem.h>
 #include <errno.h>
@@ -12,9 +13,11 @@
 #include <unistd.h>
 
 #define MW_CONFIG_MAX_ENTRIES 256
-#define MW_CONFIG_MAX_LINE    1024
 #define MW_CONFIG_MAX_KEY     128
 #define MW_CONFIG_MAX_VALUE   1024
+/* One full line: key + " = " + value + newline (+ NUL slack), so every
+ * value mw_config_set accepts also loads back (BUG-010). */
+#define MW_CONFIG_MAX_LINE    (MW_CONFIG_MAX_KEY + 3 + MW_CONFIG_MAX_VALUE + 2)
 
 struct mw_config_entry {
     char *key;
@@ -165,11 +168,34 @@ mw_err mw_config_new(mw_config **out)
     return MW_OK;
 }
 
+/* Text that cannot round-trip the "key = value" line format (BUG-008):
+ * control bytes (a newline would inject extra config lines), '=' in a
+ * key, and leading/trailing blanks that load-time trimming would eat. */
+static int config_text_bad(const char *s, int is_key)
+{
+    size_t len = strlen(s);
+    size_t i;
+
+    if (len > 0 && (s[0] == ' ' || s[0] == '\t' ||
+                    s[len - 1] == ' ' || s[len - 1] == '\t'))
+        return 1;
+    for (i = 0; i < len; i++) {
+        unsigned char c = (unsigned char)s[i];
+
+        if (c < 0x20 || c == 0x7f)
+            return 1;
+        if (is_key && c == '=')
+            return 1;
+    }
+    return 0;
+}
+
 mw_err mw_config_set(mw_config *config, const char *key, const char *value)
 {
     if (!config || !key || !value || *key == '\0' ||
         strlen(key) > MW_CONFIG_MAX_KEY ||
-        strlen(value) > MW_CONFIG_MAX_VALUE)
+        strlen(value) > MW_CONFIG_MAX_VALUE ||
+        config_text_bad(key, 1) || config_text_bad(value, 0))
         return MW_ERR_INVALID;
     return set_entry(config, key, value);
 }
@@ -202,48 +228,31 @@ const char *mw_config_get(const mw_config *config, const char *key)
     return NULL;
 }
 
+static mw_err config_fill(int fd, void *ctx)
+{
+    const mw_config *config = ctx;
+    size_t i;
+
+    for (i = 0; i < config->count; i++) {
+        const char *val = config->entries[i].value
+                              ? config->entries[i].value
+                              : "";
+
+        if (mw_write_all_fd(fd, config->entries[i].key,
+                            strlen(config->entries[i].key)) != MW_OK ||
+            mw_write_all_fd(fd, " = ", 3) != MW_OK ||
+            mw_write_all_fd(fd, val, strlen(val)) != MW_OK ||
+            mw_write_all_fd(fd, "\n", 1) != MW_OK)
+            return MW_ERR_IO;
+    }
+    return MW_OK;
+}
+
 /* Writes the entries as "key = value" lines, atomically: temp file + fsync +
  * rename, mode 0600. An existing file at path is replaced. */
 mw_err mw_config_save(const char *path, const mw_config *config)
 {
-    char tmp[PATH_MAX];
-    int fd = -1;
-    size_t i;
-    int n;
-
     if (!path || !config)
         return MW_ERR_INVALID;
-
-    n = snprintf(tmp, sizeof tmp, "%s.tmp.%ld", path, (long)getpid());
-    if (n < 0 || (size_t)n >= sizeof tmp)
-        return MW_ERR_RANGE;
-    (void)unlink(tmp);
-
-    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0)
-        return MW_ERR_IO;
-
-    for (i = 0; i < config->count; i++) {
-        size_t len = strlen(config->entries[i].key);
-        const char *val = config->entries[i].value ? config->entries[i].value : "";
-        size_t vlen = strlen(val);
-
-        if (write(fd, config->entries[i].key, len) != (ssize_t)len ||
-            write(fd, " = ", 3) != 3 ||
-            write(fd, val, vlen) != (ssize_t)vlen ||
-            write(fd, "\n", 1) != 1) {
-            (void)unlink(tmp);
-            (void)close(fd);
-            return MW_ERR_IO;
-        }
-    }
-    if (fsync(fd) != 0 || close(fd) != 0) {
-        (void)unlink(tmp);
-        return MW_ERR_IO;
-    }
-    if (rename(tmp, path) != 0) {
-        (void)unlink(tmp);
-        return MW_ERR_IO;
-    }
-    return MW_OK;
+    return mw_atomic_save(path, config_fill, (void *)config);
 }

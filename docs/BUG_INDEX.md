@@ -11,15 +11,15 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-002 | S4  | open        | tests/CMakeLists.txt                  | "node not found" message names one skipped test, three are skipped                                                                   |
 | BUG-003 | S4  | open        | docs/screenshots/README.md            | Screenshot README says 45 states / 180 images; actual 50 states / 200, omits states                                                  |
 | BUG-004 | S4  | open        | help/usage strings                    | Help/usage handling and synopsis text inconsistent across binaries                                                                   |
-| BUG-005 | S4  | triaged-fix | src/daemon/main.c                     | Persisted config keys `dns_enabled` and `ks_enabled` are written but never read                                                      |
+| BUG-005 | S4  | fixed-awaiting-confirmation | src/daemon/main.c                     | Persisted config keys `dns_enabled` and `ks_enabled` are written but never read                                                      |
 | BUG-006 | S4  | triaged-fix | IPC client request ids                | Request ids differ across UI, tests and extension (apps, tz, browser-context)                                                        |
 | BUG-007 | S2  | triaged-fix | include/mw/json.h                     | JSON member/string limits too small for kill-switch settings, rules text and status replies                                          |
-| BUG-008 | S1  | triaged-fix | src/common/config.c                   | Config values with newlines inject/corrupt settings.conf; edge whitespace lost                                                       |
-| BUG-009 | S3  | triaged-fix | src/common/config.c                   | mw_config_save leaks temp fd when fsync fails                                                                                        |
-| BUG-010 | S3  | triaged-fix | src/common/config.c                   | Saved config value (<=1024) rejected by loader line buffer                                                                           |
+| BUG-008 | S1  | fixed-awaiting-confirmation | src/common/config.c                   | Config values with newlines inject/corrupt settings.conf; edge whitespace lost                                                       |
+| BUG-009 | S3  | fixed-awaiting-confirmation | src/common/config.c                   | mw_config_save leaks temp fd when fsync fails                                                                                        |
+| BUG-010 | S3  | fixed-awaiting-confirmation | src/common/config.c                   | Saved config value (<=1024) rejected by loader line buffer                                                                           |
 | BUG-011 | S3  | open        | src/common/eventlog.c                 | mw_eventlog_tail returns unterminated final line as complete                                                                         |
-| BUG-012 | S4  | triaged-fix | src/common/log.c                      | Log length handling inconsistent (silent truncate vs refuse 484..511)                                                                |
-| BUG-013 | S3  | triaged-fix | src/common/http.c                     | pin_host leaks slist on setopt failure; curl setopt results ignored                                                                  |
+| BUG-012 | S4  | fixed-awaiting-confirmation | src/common/log.c                      | Log length handling inconsistent (silent truncate vs refuse 484..511)                                                                |
+| BUG-013 | S3  | fixed-awaiting-confirmation | src/common/http.c                     | pin_host leaks slist on setopt failure; curl setopt results ignored                                                                  |
 | BUG-014 | S4  | open        | src/common/mem.c                      | Stale libsodium comment (task M7.1 already done)                                                                                     |
 | BUG-015 | S0  | confirmed   | src/daemon/ipc_linux.c                | No IPC peer authorization/allow-list; any socket client can send all daemon commands                                                 |
 | BUG-016 | S1  | triaged-fix | src/daemon/main.c                     | Failed runtime DNS takeover leaves new listener/state active, config old, old takeover not restored                                  |
@@ -38,7 +38,7 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-029 | S2  | triaged-fix | src/daemon/main.c                     | Saving kill-switch settings while armed resets to init, installs blocking rules until next check; failed init half-resets controller |
 | BUG-030 | S2  | triaged-fix | src/daemon/main.c                     | Saved config overrides explicit kill-switch CLI flags despite "flag always wins"                                                     |
 | BUG-031 | S3  | triaged-fix | src/daemon/main.c                     | Invalid dns_mode goto done skips loading reconnect config                                                                            |
-| BUG-032 | S3  | triaged-fix | src/daemon/main.c                     | Config numeric keys dns_mode and ks_* accept trailing junk                                                                           |
+| BUG-032 | S3  | fixed-awaiting-confirmation | src/daemon/main.c                     | Config numeric keys dns_mode and ks_* accept trailing junk                                                                           |
 | BUG-033 | S2  | fixed-awaiting-confirmation | src/daemon/main.c                     | No single-instance guard: second daemon unlinks live socket and applies rules/timezone before bind                                   |
 | BUG-034 | S1  | fixed-awaiting-confirmation | src/daemon/main.c                     | `reply_sites` writes one byte past stack chunk at page boundary; ASan/UBSan abort daemon                                             |
 | BUG-035 | S2  | triaged-fix | src/daemon/main.c                     | Removing/replacing a referenced profile succeeds, leaving dangling rules/apps                                                        |
@@ -54,12 +54,12 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-045 | S3  | triaged-fix | src/net/netmon_linux.c                | IPv6 scan ignores flags, treating tentative/DADFAILED/deprecated addresses as public                                                 |
 | BUG-046 | S2  | triaged-fix | src/fw/nft_rules.c                    | Exception accepts emitted after blanket drops; IPv6 pins, allow-LAN IPv6 and DNS-takeover pins are blocked                           |
 | BUG-047 | S2  | triaged-fix | src/core/killswitch.c                 | Re-pausing can shorten the existing pause deadline despite "pausing again extends it"                                                |
-| BUG-048 | S3  | triaged-fix | src/core/rules.c                      | `mw_rules_save` leaks temp-file fd when write/fchmod/fsync fails                                                                     |
+| BUG-048 | S3  | fixed-awaiting-confirmation | src/core/rules.c                      | `mw_rules_save` leaks temp-file fd when write/fchmod/fsync fails                                                                     |
 | BUG-049 | S2  | triaged-fix | src/core/ksctl.c                      | Failed user-rules apply loses installed-table state; clearing all rules leaves stale firewall table                                  |
 | BUG-050 | S1  | triaged-fix | src/cli/main.c                        | `fw apply --dev-revert-after` ignores failed clear and reports "rules removed" with exit 0                                           |
 | BUG-051 | S3  | triaged-fix | src/fw/fw_nft.c                       | `nft_armed` quiet probe leaves nft stdout attached; `fw status` dumps the ruleset                                                    |
 
-| BUG-052 | S3 | triaged-fix | src/core/profile.c, src/core/apps.c, src/core/history.c | Atomic-save helpers for profiles/apps/history leak temp fd on write/fchmod/fsync failure |
+| BUG-052 | S3 | fixed-awaiting-confirmation | src/core/profile.c, src/core/apps.c, src/core/history.c | Atomic-save helpers for profiles/apps/history leak temp fd on write/fchmod/fsync failure |
 | BUG-053 | S2 | triaged-fix | src/core/tz.c, src/net/tz_linux.c | Timezone capture/restore and Linux set accept unvalidated ids; invalid original can fail to restore |
 | BUG-054 | S2 | triaged-fix | src/core/rules.c, src/launcher | `app` match rules parsed, saved and shown but never enforced |
 | BUG-055 | S3 | triaged-fix | src/net/reputation.c | IPFighter score parser overflows on long digit runs and accepts wrapped score |

@@ -1,6 +1,7 @@
 #include <mw/log.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 
 /* singleton: process-wide log level */
 static mw_log_level g_level = MW_LOG_INFO;
@@ -40,5 +41,7 @@ void mw_log(mw_log_level level, const char *fmt, ...)
     va_end(ap);
     if (n < 0)
         return;
+    if ((size_t)n >= sizeof buf)
+        memcpy(buf + sizeof buf - 4, "...", 4); /* visible truncation */
     fprintf(stderr, "%s: %s\n", level_name(level), buf);
 }

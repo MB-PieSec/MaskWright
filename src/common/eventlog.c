@@ -80,7 +80,9 @@ mw_err mw_eventlog_write(mw_eventlog *log, mw_log_level level,
                          const char *fmt, ...)
 {
     char msg[MW_EVENTLOG_LINE_MAX];
-    char line[MW_EVENTLOG_LINE_MAX];
+    /* Sized for stamp + level + the longest accepted message (BUG-012),
+     * so the 483..511-char range is not refused by the prefix. */
+    char line[MW_EVENTLOG_LINE_MAX + 64];
     char stamp[32];
     struct tm tm;
     time_t now;

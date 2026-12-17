@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <mw/history.h>
+#include <mw/atomic_file.h>
 #include <mw/mem.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -91,37 +92,7 @@ static void free_sites(mw_history *h)
 static mw_err write_atomic(const char *path, const unsigned char *data,
                            size_t len)
 {
-    char tmp[MW_HISTORY_PATH_MAX + 32];
-    size_t off = 0;
-    int fd;
-    int n;
-
-    n = snprintf(tmp, sizeof tmp, "%s.tmp.%ld", path, (long)getpid());
-    if (n < 0 || (size_t)n >= sizeof tmp)
-        return MW_ERR_RANGE;
-    (void)unlink(tmp);
-    fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    if (fd < 0)
-        return MW_ERR_IO;
-    while (off < len) {
-        ssize_t w = write(fd, data + off, len - off);
-
-        if (w < 0 && errno == EINTR)
-            continue;
-        if (w <= 0)
-            break;
-        off += (size_t)w;
-    }
-    if (off != len || fchmod(fd, 0600) != 0 || fsync(fd) != 0 ||
-        close(fd) != 0) {
-        (void)unlink(tmp);
-        return MW_ERR_IO;
-    }
-    if (rename(tmp, path) != 0) {
-        (void)unlink(tmp);
-        return MW_ERR_IO;
-    }
-    return MW_OK;
+    return mw_atomic_write(path, data, len);
 }
 
 /* Reads the whole file into a heap buffer. A missing file is MW_ERR_NOTFOUND;

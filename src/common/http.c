@@ -21,6 +21,15 @@
 #define MW_HTTP_CONNECT_TIMEOUT 5L
 #define MW_HTTP_TIMEOUT        10L
 
+/* Every setopt result is checked (BUG-013): a failed security-relevant
+ * option (TLS verify, protocols, proxy, timeouts) must fail the request,
+ * never silently proceed. */
+#define MW_HTTP_SETOPT(...)                                                    \
+    do {                                                                       \
+        if (curl_easy_setopt(__VA_ARGS__) != CURLE_OK)                         \
+            goto setopt_fail;                                                  \
+    } while (0)
+
 struct sink {
     char *data;
     size_t cap;
@@ -105,8 +114,11 @@ static mw_err pin_host(CURL *curl, const char *url, struct curl_slist **out)
     *out = curl_slist_append(NULL, spec);
     if (!*out)
         return MW_ERR_NOMEM;
-    if (curl_easy_setopt(curl, CURLOPT_RESOLVE, *out) != CURLE_OK)
+    if (curl_easy_setopt(curl, CURLOPT_RESOLVE, *out) != CURLE_OK) {
+        curl_slist_free_all(*out);
+        *out = NULL;
         return MW_ERR_IO;
+    }
     return MW_OK;
 }
 #endif
@@ -167,30 +179,37 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     sink.len = 0;
     sink.overflow = 0;
 
-    curl_easy_setopt(curl, CURLOPT_URL, url);
+    MW_HTTP_SETOPT(curl, CURLOPT_URL, url);
 #if LIBCURL_VERSION_NUM >= 0x075500
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    MW_HTTP_SETOPT(curl, CURLOPT_PROTOCOLS_STR, "https");
 #else
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
+    MW_HTTP_SETOPT(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
 #endif
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    MW_HTTP_SETOPT(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    MW_HTTP_SETOPT(curl, CURLOPT_NOSIGNAL, 1L);
     /* Ignore http_proxy/https_proxy: a proxy would add a party the user did
      * not choose and could rewrite the answer. */
-    curl_easy_setopt(curl, CURLOPT_PROXY, "");
+    MW_HTTP_SETOPT(curl, CURLOPT_PROXY, "");
 #ifdef SO_MARK
-    curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, on_sockopt);
-    curl_easy_setopt(curl, CURLOPT_SOCKOPTDATA,
+    MW_HTTP_SETOPT(curl, CURLOPT_SOCKOPTFUNCTION, on_sockopt);
+    MW_HTTP_SETOPT(curl, CURLOPT_SOCKOPTDATA,
                      (void *)(intptr_t)MW_FW_MARK);
 #endif
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, MW_HTTP_CONNECT_TIMEOUT);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, MW_HTTP_TIMEOUT);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, on_body);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+    MW_HTTP_SETOPT(curl, CURLOPT_CONNECTTIMEOUT, MW_HTTP_CONNECT_TIMEOUT);
+    MW_HTTP_SETOPT(curl, CURLOPT_TIMEOUT, MW_HTTP_TIMEOUT);
+    MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    MW_HTTP_SETOPT(curl, CURLOPT_USERAGENT, user_agent);
+    MW_HTTP_SETOPT(curl, CURLOPT_WRITEFUNCTION, on_body);
+    MW_HTTP_SETOPT(curl, CURLOPT_WRITEDATA, &sink);
+    goto perform;
 
+setopt_fail:
+    curl_slist_free_all(resolve);
+    curl_easy_cleanup(curl);
+    return MW_ERR_IO;
+
+perform:
     cres = curl_easy_perform(curl);
     if (cres == CURLE_WRITE_ERROR || sink.overflow)
         rc = MW_ERR_RANGE;
@@ -270,32 +289,40 @@ mw_err mw_http_post(const char *url, const char *content_type,
         return MW_ERR_NOMEM;
     }
 
-    curl_easy_setopt(curl, CURLOPT_URL, url);
+    MW_HTTP_SETOPT(curl, CURLOPT_URL, url);
 #if LIBCURL_VERSION_NUM >= 0x075500
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    MW_HTTP_SETOPT(curl, CURLOPT_PROTOCOLS_STR, "https");
 #else
-    curl_easy_setopt(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
+    MW_HTTP_SETOPT(curl, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS);
 #endif
-    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
-    curl_easy_setopt(curl, CURLOPT_POST, 1L);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body);
-    curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, (long)body_len);
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 0L);
-    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(curl, CURLOPT_PROXY, "");
+    MW_HTTP_SETOPT(curl, CURLOPT_HTTPHEADER, headers);
+    MW_HTTP_SETOPT(curl, CURLOPT_POST, 1L);
+    MW_HTTP_SETOPT(curl, CURLOPT_POSTFIELDS, body);
+    MW_HTTP_SETOPT(curl, CURLOPT_POSTFIELDSIZE, (long)body_len);
+    MW_HTTP_SETOPT(curl, CURLOPT_FOLLOWLOCATION, 0L);
+    MW_HTTP_SETOPT(curl, CURLOPT_NOSIGNAL, 1L);
+    MW_HTTP_SETOPT(curl, CURLOPT_PROXY, "");
 #ifdef SO_MARK
-    curl_easy_setopt(curl, CURLOPT_SOCKOPTFUNCTION, on_sockopt);
-    curl_easy_setopt(curl, CURLOPT_SOCKOPTDATA,
+    MW_HTTP_SETOPT(curl, CURLOPT_SOCKOPTFUNCTION, on_sockopt);
+    MW_HTTP_SETOPT(curl, CURLOPT_SOCKOPTDATA,
                      (void *)(intptr_t)MW_FW_MARK);
 #endif
-    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, MW_HTTP_CONNECT_TIMEOUT);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, MW_HTTP_TIMEOUT);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
-    curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-    curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent);
-    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, on_body);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+    MW_HTTP_SETOPT(curl, CURLOPT_CONNECTTIMEOUT, MW_HTTP_CONNECT_TIMEOUT);
+    MW_HTTP_SETOPT(curl, CURLOPT_TIMEOUT, MW_HTTP_TIMEOUT);
+    MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+    MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    MW_HTTP_SETOPT(curl, CURLOPT_USERAGENT, user_agent);
+    MW_HTTP_SETOPT(curl, CURLOPT_WRITEFUNCTION, on_body);
+    MW_HTTP_SETOPT(curl, CURLOPT_WRITEDATA, &sink);
+    goto perform;
 
+setopt_fail:
+    curl_slist_free_all(headers);
+    curl_easy_cleanup(curl);
+    curl_slist_free_all(resolve);
+    return MW_ERR_IO;
+
+perform:
     cres = curl_easy_perform(curl);
     if (cres == CURLE_WRITE_ERROR || sink.overflow)
         rc = MW_ERR_RANGE;
