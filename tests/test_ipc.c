@@ -11,6 +11,7 @@
 #include <string.h>
 #include <errno.h>
 #include <sys/stat.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -201,6 +202,40 @@ int main(void)
         }
         mw_ipc_server_close(server2);
         (void)unlink(path2);
+    }
+
+    /* Nonblocking send with a full output queue (BUG-DRAFT-C10): a frame
+     * dropped because another is still queued must be MW_ERR_BUSY, while
+     * MW_ERR_TIMEOUT only means "queued, flush pending". */
+    {
+        const char *path3 = MW_TEST_TMP_DIR "/test_ipc_busy.sock";
+        mw_ipc_server *server3 = NULL;
+        mw_ipc_conn *client = NULL;
+        mw_ipc_conn *peer = NULL;
+        uint8_t big[MW_IPC_MAX_BODY];
+        int sndbuf = 4096;
+        mw_err rc;
+
+        memset(big, 'x', sizeof big);
+        MW_CHECK(mw_ipc_server_open(path3, &server3) == MW_OK);
+        MW_CHECK(mw_ipc_client_connect(path3, &client) == MW_OK);
+        MW_CHECK(mw_ipc_server_accept(server3, &peer) == MW_OK);
+        if (client) {
+            /* The peer never reads; a small send buffer guarantees the
+             * full-size frame cannot be written in one go. */
+            MW_CHECK(setsockopt(mw_ipc_conn_fd(client), SOL_SOCKET, SO_SNDBUF,
+                                &sndbuf, sizeof sndbuf) == 0);
+            MW_CHECK(mw_ipc_conn_set_nonblocking(client) == MW_OK);
+            rc = mw_ipc_conn_send(client, big, sizeof big);
+            MW_CHECK(rc == MW_ERR_TIMEOUT);
+            MW_CHECK(mw_ipc_conn_has_pending_output(client));
+            MW_CHECK(mw_ipc_conn_send(client, "y", 1) == MW_ERR_BUSY);
+            MW_CHECK(mw_ipc_conn_has_pending_output(client));
+        }
+        mw_ipc_conn_close(client);
+        mw_ipc_conn_close(peer);
+        mw_ipc_server_close(server3);
+        (void)unlink(path3);
     }
 
     mw_ipc_server_close(server);

@@ -11,7 +11,8 @@ typedef enum mw_err {
     MW_ERR_RANGE,
     MW_ERR_NOTFOUND,
     MW_ERR_TIMEOUT,
-    MW_ERR_HTTP
+    MW_ERR_HTTP,
+    MW_ERR_BUSY
 } mw_err;
 
 /* Human-readable text for a code. Never NULL. */

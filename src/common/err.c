@@ -12,6 +12,7 @@ const char *mw_strerror(mw_err err)
     case MW_ERR_NOTFOUND: return "not found";
     case MW_ERR_TIMEOUT: return "timed out";
     case MW_ERR_HTTP:    return "the endpoint answered with HTTP, but not 200";
+    case MW_ERR_BUSY:    return "busy";
     }
     return "unknown error";
 }

@@ -317,6 +317,28 @@ int main(void)
             mw_ipc_conn_close(silent);
         }
     }
+    /* BUG-DRAFT-C7: idle/incomplete clients must be expired at their 2 s
+     * deadline even when poll() only times out. Filling all 32 slots proves
+     * the reaper runs without any other fd event waking the loop. */
+    {
+        mw_ipc_conn *idle[32];
+        uint8_t header[6] = { 0, 1, 0, 0, 0, 10 };
+        size_t k;
+
+        (void)signal(SIGPIPE, SIG_IGN);
+        for (k = 0; k < 32; k++) {
+            idle[k] = NULL;
+            MW_CHECK(mw_ipc_client_connect(socket_path, &idle[k]) == MW_OK);
+            if (idle[k])
+                MW_CHECK(write(mw_ipc_conn_fd(idle[k]), header,
+                               sizeof header) == (ssize_t)sizeof header);
+        }
+        wait_ms(2500);
+        MW_CHECK(status(socket_path, &reply) == 1);
+        for (k = 0; k < 32; k++)
+            if (idle[k])
+                mw_ipc_conn_close(idle[k]);
+    }
     MW_CHECK(read_events_reply(socket_path, &reply) == 1);
 
     /* Export paging (M5.10): walk events-export to EOF; the pages must
