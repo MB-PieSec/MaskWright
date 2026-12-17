@@ -1551,6 +1551,154 @@ int main(void)
         MW_CHECK(periods && strstr(periods, "|0|2\n") != NULL);
     }
 
+    /* IPC peer authorization (BUG-015): with an explicit --users file the
+     * daemon is strict — root plus listed uids only, rejected before any
+     * parsing. A list without our uid must yield no reply (and a logged
+     * rejection); a list with our uid must serve normally. A malformed
+     * list must keep the daemon from starting at all. Skipped as root,
+     * where uid 0 is always authorized. */
+    if (geteuid() != 0) {
+        char users_path[256], socket2[256], log2[256], config2[256];
+        char *paths[4] = { users_path, socket2, log2, config2 };
+        const char *names[4] = { "/users.conf", "/users.sock", "/users.log",
+                                 "/users-settings.conf" };
+        pid_t pid2;
+        int wstatus = 0;
+        int i2;
+
+        for (i2 = 0; i2 < 4; i2++) {
+            int nn = snprintf(paths[i2], 256, "%s%s", dir,
+                              names[i2]);
+            MW_CHECK(nn > 0 && (size_t)nn < 256);
+        }
+        {
+            FILE *uf = fopen(users_path, "w");
+
+            MW_CHECK(uf != NULL);
+            if (uf) {
+                MW_CHECK(fputs("65534\n", uf) >= 0);
+                MW_CHECK(fclose(uf) == 0);
+            }
+        }
+        pid2 = fork();
+        if (pid2 == 0) {
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket2,
+                  "--log", log2, "--profiles", profiles_path, "--rules",
+                  rules_path, "--apps", apps_path, "--history",
+                  history_path, "--config", config2, "--users", users_path,
+                  "--kill-switch", "--expect-ip", "198.51.100.7",
+                  "--auto-resume", "30", "--fw-backend", "mock",
+                  (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(pid2 > 0);
+        if (pid2 > 0) {
+            for (i2 = 0; i2 < 200 && access(socket2, F_OK) != 0; i2++)
+                wait_ms(10);
+            MW_CHECK(access(socket2, F_OK) == 0);
+            /* Not authorized: no reply at all, daemon still alive. */
+            MW_CHECK(status(socket2, &reply) == 0);
+            MW_CHECK(kill(pid2, 0) == 0);
+            {
+                char logbuf[8192];
+                size_t got = 0;
+                FILE *lf = fopen(log2, "r");
+
+                MW_CHECK(lf != NULL);
+                if (lf) {
+                    got = fread(logbuf, 1, sizeof logbuf - 1, lf);
+                    logbuf[got] = '\0';
+                    MW_CHECK(strstr(logbuf, "not authorized") != NULL);
+                    (void)fclose(lf);
+                }
+            }
+            (void)kill(pid2, SIGTERM);
+            MW_CHECK(waitpid(pid2, &wstatus, 0) == pid2);
+        }
+        /* Malformed allow-list: the daemon must refuse to start. */
+        {
+            FILE *uf = fopen(users_path, "w");
+
+            MW_CHECK(uf != NULL);
+            if (uf) {
+                MW_CHECK(fputs("not-a-uid\n", uf) >= 0);
+                MW_CHECK(fclose(uf) == 0);
+            }
+            (void)unlink(socket2);
+        }
+        pid2 = fork();
+        if (pid2 == 0) {
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket2,
+                  "--log", log2, "--profiles", profiles_path, "--rules",
+                  rules_path, "--apps", apps_path, "--history",
+                  history_path, "--config", config2, "--users", users_path,
+                  "--kill-switch", "--expect-ip", "198.51.100.7",
+                  "--auto-resume", "30", "--fw-backend", "mock",
+                  (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(pid2 > 0);
+        if (pid2 > 0) {
+            int exited = 0;
+
+            for (i2 = 0; i2 < 200 && !exited; i2++) {
+                pid_t r = waitpid(pid2, &wstatus, WNOHANG);
+
+                if (r == pid2)
+                    exited = 1;
+                else
+                    wait_ms(10);
+            }
+            MW_CHECK(exited);
+            if (exited)
+                MW_CHECK(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) != 0);
+            else
+                (void)kill(pid2, SIGKILL);
+            if (!exited)
+                (void)waitpid(pid2, &wstatus, 0);
+        }
+        /* Our own uid listed: served normally. */
+        {
+            FILE *uf = fopen(users_path, "w");
+            char line[32];
+            int nn;
+
+            MW_CHECK(uf != NULL);
+            nn = snprintf(line, sizeof line, "%lu\n",
+                          (unsigned long)geteuid());
+            MW_CHECK(nn > 0 && (size_t)nn < sizeof line);
+            if (uf) {
+                MW_CHECK(fputs(line, uf) >= 0);
+                MW_CHECK(fclose(uf) == 0);
+            }
+        }
+        (void)unlink(socket2);
+        pid2 = fork();
+        if (pid2 == 0) {
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket2,
+                  "--log", log2, "--profiles", profiles_path, "--rules",
+                  rules_path, "--apps", apps_path, "--history",
+                  history_path, "--config", config2, "--users", users_path,
+                  "--kill-switch", "--expect-ip", "198.51.100.7",
+                  "--auto-resume", "30", "--fw-backend", "mock",
+                  (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(pid2 > 0);
+        if (pid2 > 0) {
+            for (i2 = 0; i2 < 200 && access(socket2, F_OK) != 0; i2++)
+                wait_ms(10);
+            MW_CHECK(status(socket2, &reply) == 1);
+            (void)kill(pid2, SIGTERM);
+            MW_CHECK(waitpid(pid2, &wstatus, 0) == pid2);
+            MW_CHECK(WIFEXITED(wstatus) && WEXITSTATUS(wstatus) == 0);
+        }
+        (void)unlink(users_path);
+        (void)unlink(socket2);
+        (void)unlink(log2);
+        (void)unlink(config2);
+    }
+
     (void)kill(pid, SIGTERM);
     MW_CHECK(waitpid(pid, &status_code, 0) == pid);
     MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);

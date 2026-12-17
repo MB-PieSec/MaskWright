@@ -242,7 +242,8 @@ int main(void)
         MW_CHECK(start_host(&h, socket_path,
                             "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/") == 0);
 
-        MW_CHECK(send_msg(h.to_host, "{\"id\":41,\"cmd\":\"status\"}") == 0);
+        MW_CHECK(send_msg(h.to_host,
+                          "{\"id\":41,\"cmd\":\"browser-status\"}") == 0);
         len = recv_msg(h.from_host, buf, sizeof buf);
         MW_CHECK(len > 0 && reply_is(buf, len, 41, 1));
 
@@ -261,9 +262,24 @@ int main(void)
         len = recv_msg(h.from_host, buf, sizeof buf);
         MW_CHECK(len > 0 && reply_is(buf, len, 0, 0));
 
-        MW_CHECK(send_msg(h.to_host, "{\"id\":44,\"cmd\":\"status\"}") == 0);
+        MW_CHECK(send_msg(h.to_host,
+                          "{\"id\":44,\"cmd\":\"browser-status\"}") == 0);
         len = recv_msg(h.from_host, buf, sizeof buf);
         MW_CHECK(len > 0 && reply_is(buf, len, 44, 1));
+
+        /* Command allow-list (BUG-024): a daemon command the extension
+         * never sends is refused by the host itself ("invalid message")
+         * without reaching the daemon; an allow-listed browser command
+         * still goes through. */
+        MW_CHECK(send_msg(h.to_host, "{\"id\":46,\"cmd\":\"panic\"}") == 0);
+        len = recv_msg(h.from_host, buf, sizeof buf);
+        MW_CHECK(len > 0 && reply_is(buf, len, 46, 0));
+        MW_CHECK(strstr(buf, "invalid message") != NULL);
+
+        MW_CHECK(send_msg(h.to_host,
+                          "{\"id\":47,\"cmd\":\"browser-status\"}") == 0);
+        len = recv_msg(h.from_host, buf, sizeof buf);
+        MW_CHECK(len > 0 && reply_is(buf, len, 47, 1));
 
         MW_CHECK(stop_host(&h) == 0);
     }
@@ -292,7 +308,8 @@ int main(void)
 
         /* Dead daemon: a framed error reply, not a hang, then clean exit. */
         MW_CHECK(start_host(&h, "/tmp/no-such-dir-xyz/daemon.sock", NULL) == 0);
-        MW_CHECK(send_msg(h.to_host, "{\"id\":45,\"cmd\":\"status\"}") == 0);
+        MW_CHECK(send_msg(h.to_host,
+                          "{\"id\":45,\"cmd\":\"browser-status\"}") == 0);
         len = recv_msg(h.from_host, buf, sizeof buf);
         MW_CHECK(len > 0 && reply_is(buf, len, 45, 0));
         MW_CHECK(strstr(buf, "daemon unreachable") != NULL);
