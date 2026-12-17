@@ -5,59 +5,59 @@ One line per bug. This file is editable; `bugReports.md` is append-only and is t
 Severity: S0 security/lockout, S1 protection gap/crash/data loss, S2 functional, S3 minor, S4 cleanup.
 Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, wontfix, needs-info.
 
-| Bug | Sev | Status | Component | Title |
-| --- | --- | --- | --- | --- |
-| BUG-001 | S4 | confirmed | CMakeLists.txt | No TSan/coverage build type; Debug hardcodes ASan+UBSan (fixed in A2) |
-| BUG-002 | S4 | open | tests/CMakeLists.txt | "node not found" message names one skipped test, three are skipped |
-| BUG-003 | S4 | open | docs/screenshots/README.md | Screenshot README says 45 states / 180 images; actual 50 states / 200, omits states |
-| BUG-004 | S4 | open | help/usage strings | Help/usage handling and synopsis text inconsistent across binaries |
-| BUG-005 | S4 | triaged-fix | src/daemon/main.c | Persisted config keys `dns_enabled` and `ks_enabled` are written but never read |
-| BUG-006 | S4 | triaged-fix | IPC client request ids | Request ids differ across UI, tests and extension (apps, tz, browser-context) |
-| BUG-007 | S2 | triaged-fix | include/mw/json.h | JSON member/string limits too small for kill-switch settings, rules text and status replies |
-| BUG-008 | S1 | triaged-fix | src/common/config.c | Config values with newlines inject/corrupt settings.conf; edge whitespace lost |
-| BUG-009 | S3 | triaged-fix | src/common/config.c | mw_config_save leaks temp fd when fsync fails |
-| BUG-010 | S3 | triaged-fix | src/common/config.c | Saved config value (<=1024) rejected by loader line buffer |
-| BUG-011 | S3 | open | src/common/eventlog.c | mw_eventlog_tail returns unterminated final line as complete |
-| BUG-012 | S4 | triaged-fix | src/common/log.c | Log length handling inconsistent (silent truncate vs refuse 484..511) |
-| BUG-013 | S3 | triaged-fix | src/common/http.c | pin_host leaks slist on setopt failure; curl setopt results ignored |
-| BUG-014 | S4 | open | src/common/mem.c | Stale libsodium comment (task M7.1 already done) |
-| BUG-015 | S0 | confirmed | src/daemon/ipc_linux.c | No IPC peer authorization/allow-list; any socket client can send all daemon commands |
-| BUG-016 | S1 | triaged-fix | src/daemon/main.c | Failed runtime DNS takeover leaves new listener/state active, config old, old takeover not restored |
-| BUG-017 | S1 | triaged-fix | src/daemon/main.c | Runtime set-dns never updates dns_takeover flags; config, selftest and DNS-drop firewall rules go stale |
-| BUG-018 | S1 | triaged-fix | src/daemon/main.c | Slow IPC client blocks single-threaded daemon main loop indefinitely (per-recv timeout resets) |
-| BUG-019 | S2 | triaged-fix | src/daemon/main.c | dns-settings reply embeds raw strings; set-dns quote/backslash breaks JSON and injects fields |
-| BUG-020 | S2 | triaged-fix | src/daemon/main.c | sync_dns_exempt not called after endpoint/geo/DNS changes; resolver exempt list goes stale |
-| BUG-021 | S2 | confirmed | packaging/systemd/service.in | Installed daemon socket root:root 0660 with no group/chown; unprivileged UI/CLI cannot connect |
-| BUG-022 | S3 | triaged-fix | CMakeLists.txt | configure_file for background.js.in lacks @ONLY; JS template literals expanded to empty |
-| BUG-023 | S3 | confirmed | src/daemon/ipc_linux.c | mw_ipc_server_open binds before chmod, leaks socket path on failure, lstat/unlink/bind TOCTOU |
-| BUG-024 | S3 | confirmed | src/native_host/main.c | Native host forwards arbitrary cmd from extension without allow-list |
-| BUG-025 | S3 | triaged-fix | src/daemon/main.c | Several reply builders return silently on truncation instead of sending an error |
-| BUG-026 | S4 | triaged-fix | src/ui/daemon_client.c | history_call skips wiping hex-encoded passphrase on snprintf failure path |
-| BUG-027 | S4 | triaged-fix | src/ui/daemon_client.c | UI IPC readers ignore snprintf truncation and can keep partial state from failed replies |
-| BUG-028 | S1 | triaged-fix | src/daemon/main.c | Failed kill-switch disable ignored: replies ok, reports disabled and rejects controls while blocking rules stay installed |
-| BUG-029 | S2 | triaged-fix | src/daemon/main.c | Saving kill-switch settings while armed resets to init, installs blocking rules until next check; failed init half-resets controller |
-| BUG-030 | S2 | triaged-fix | src/daemon/main.c | Saved config overrides explicit kill-switch CLI flags despite "flag always wins" |
-| BUG-031 | S3 | triaged-fix | src/daemon/main.c | Invalid dns_mode goto done skips loading reconnect config |
-| BUG-032 | S3 | triaged-fix | src/daemon/main.c | Config numeric keys dns_mode and ks_* accept trailing junk |
-| BUG-033 | S2 | triaged-fix | src/daemon/main.c | No single-instance guard: second daemon unlinks live socket and applies rules/timezone before bind |
-| BUG-034 | S1 | triaged-fix | src/daemon/main.c | `reply_sites` writes one byte past stack chunk at page boundary; ASan/UBSan abort daemon |
-| BUG-035 | S2 | triaged-fix | src/daemon/main.c | Removing/replacing a referenced profile succeeds, leaving dangling rules/apps |
-| BUG-036 | S2 | triaged-fix | src/daemon/main.c | Empty `site-action` mode 0 without mismatch fills allow-once slots |
-| BUG-037 | S2 | triaged-fix | src/daemon/main.c, src/core/history.c | History mutations before save leave memory and disk inconsistent on save failure |
-| BUG-038 | S3 | triaged-fix | src/daemon/main.c | `site_visit_exempt` omits configured reputation source hosts unlike resolver |
-| BUG-039 | S4 | triaged-fix | src/daemon/main.c | `decode_passphrase` accepts DEL/high bytes and leaves partial passphrase on stack on error |
-| BUG-040 | S2 | triaged-fix | src/daemon/main.c, src/core/history.c | `reply_mismatch` leaves IP fields unescaped, producing invalid JSON |
-| BUG-041 | S1 | triaged-fix | src/net/resolvconf.c, src/net/nm.c | Failed resolv.conf/NM drop-in write unlinks backup and leaves truncated partial file (data loss) |
-| BUG-042 | S1 | triaged-fix | src/net/resolved.c | `mw_resolved_apply` writes `links[16]` over `count` at capacity; ASan/UBSan heap over-read/crash |
-| BUG-043 | S2 | triaged-fix | src/net/dns.c | DoH upstream reply skips size/QR/opcode/transaction-ID validation and is forwarded |
-| BUG-044 | S2 | triaged-fix | src/net/dns.c, src/net/dnsquery.c | DNS readiness timeouts reset per wait; slow upstream blocks daemon past ~2 s/unbounded |
-| BUG-045 | S3 | triaged-fix | src/net/netmon_linux.c | IPv6 scan ignores flags, treating tentative/DADFAILED/deprecated addresses as public |
-| BUG-046 | S2 | triaged-fix | src/fw/nft_rules.c | Exception accepts emitted after blanket drops; IPv6 pins, allow-LAN IPv6 and DNS-takeover pins are blocked |
-| BUG-047 | S2 | triaged-fix | src/core/killswitch.c | Re-pausing can shorten the existing pause deadline despite "pausing again extends it" |
-| BUG-048 | S3 | triaged-fix | src/core/rules.c | `mw_rules_save` leaks temp-file fd when write/fchmod/fsync fails |
-| BUG-049 | S2 | triaged-fix | src/core/ksctl.c | Failed user-rules apply loses installed-table state; clearing all rules leaves stale firewall table |
-| BUG-050 | S1 | triaged-fix | src/cli/main.c | `fw apply --dev-revert-after` ignores failed clear and reports "rules removed" with exit 0 |
-| BUG-051 | S3 | triaged-fix | src/fw/fw_nft.c | `nft_armed` quiet probe leaves nft stdout attached; `fw status` dumps the ruleset |
+| Bug     | Sev | Status      | Component                             | Title                                                                                                                                |
+| ------- | --- | ----------- | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| BUG-001 | S4  | confirmed   | CMakeLists.txt                        | No TSan/coverage build type; Debug hardcodes ASan+UBSan (fixed in A2)                                                                |
+| BUG-002 | S4  | open        | tests/CMakeLists.txt                  | "node not found" message names one skipped test, three are skipped                                                                   |
+| BUG-003 | S4  | open        | docs/screenshots/README.md            | Screenshot README says 45 states / 180 images; actual 50 states / 200, omits states                                                  |
+| BUG-004 | S4  | open        | help/usage strings                    | Help/usage handling and synopsis text inconsistent across binaries                                                                   |
+| BUG-005 | S4  | triaged-fix | src/daemon/main.c                     | Persisted config keys `dns_enabled` and `ks_enabled` are written but never read                                                      |
+| BUG-006 | S4  | triaged-fix | IPC client request ids                | Request ids differ across UI, tests and extension (apps, tz, browser-context)                                                        |
+| BUG-007 | S2  | triaged-fix | include/mw/json.h                     | JSON member/string limits too small for kill-switch settings, rules text and status replies                                          |
+| BUG-008 | S1  | triaged-fix | src/common/config.c                   | Config values with newlines inject/corrupt settings.conf; edge whitespace lost                                                       |
+| BUG-009 | S3  | triaged-fix | src/common/config.c                   | mw_config_save leaks temp fd when fsync fails                                                                                        |
+| BUG-010 | S3  | triaged-fix | src/common/config.c                   | Saved config value (<=1024) rejected by loader line buffer                                                                           |
+| BUG-011 | S3  | open        | src/common/eventlog.c                 | mw_eventlog_tail returns unterminated final line as complete                                                                         |
+| BUG-012 | S4  | triaged-fix | src/common/log.c                      | Log length handling inconsistent (silent truncate vs refuse 484..511)                                                                |
+| BUG-013 | S3  | triaged-fix | src/common/http.c                     | pin_host leaks slist on setopt failure; curl setopt results ignored                                                                  |
+| BUG-014 | S4  | open        | src/common/mem.c                      | Stale libsodium comment (task M7.1 already done)                                                                                     |
+| BUG-015 | S0  | confirmed   | src/daemon/ipc_linux.c                | No IPC peer authorization/allow-list; any socket client can send all daemon commands                                                 |
+| BUG-016 | S1  | triaged-fix | src/daemon/main.c                     | Failed runtime DNS takeover leaves new listener/state active, config old, old takeover not restored                                  |
+| BUG-017 | S1  | triaged-fix | src/daemon/main.c                     | Runtime set-dns never updates dns_takeover flags; config, selftest and DNS-drop firewall rules go stale                              |
+| BUG-018 | S1  | triaged-fix | src/daemon/main.c                     | Slow IPC client blocks single-threaded daemon main loop indefinitely (per-recv timeout resets)                                       |
+| BUG-019 | S2  | triaged-fix | src/daemon/main.c                     | dns-settings reply embeds raw strings; set-dns quote/backslash breaks JSON and injects fields                                        |
+| BUG-020 | S2  | triaged-fix | src/daemon/main.c                     | sync_dns_exempt not called after endpoint/geo/DNS changes; resolver exempt list goes stale                                           |
+| BUG-021 | S2  | confirmed   | packaging/systemd/service.in          | Installed daemon socket root:root 0660 with no group/chown; unprivileged UI/CLI cannot connect                                       |
+| BUG-022 | S3  | triaged-fix | CMakeLists.txt                        | configure_file for background.js.in lacks @ONLY; JS template literals expanded to empty                                              |
+| BUG-023 | S3  | confirmed   | src/daemon/ipc_linux.c                | mw_ipc_server_open binds before chmod, leaks socket path on failure, lstat/unlink/bind TOCTOU                                        |
+| BUG-024 | S3  | confirmed   | src/native_host/main.c                | Native host forwards arbitrary cmd from extension without allow-list                                                                 |
+| BUG-025 | S3  | triaged-fix | src/daemon/main.c                     | Several reply builders return silently on truncation instead of sending an error                                                     |
+| BUG-026 | S4  | triaged-fix | src/ui/daemon_client.c                | history_call skips wiping hex-encoded passphrase on snprintf failure path                                                            |
+| BUG-027 | S4  | triaged-fix | src/ui/daemon_client.c                | UI IPC readers ignore snprintf truncation and can keep partial state from failed replies                                             |
+| BUG-028 | S1  | triaged-fix | src/daemon/main.c                     | Failed kill-switch disable ignored: replies ok, reports disabled and rejects controls while blocking rules stay installed            |
+| BUG-029 | S2  | triaged-fix | src/daemon/main.c                     | Saving kill-switch settings while armed resets to init, installs blocking rules until next check; failed init half-resets controller |
+| BUG-030 | S2  | triaged-fix | src/daemon/main.c                     | Saved config overrides explicit kill-switch CLI flags despite "flag always wins"                                                     |
+| BUG-031 | S3  | triaged-fix | src/daemon/main.c                     | Invalid dns_mode goto done skips loading reconnect config                                                                            |
+| BUG-032 | S3  | triaged-fix | src/daemon/main.c                     | Config numeric keys dns_mode and ks_* accept trailing junk                                                                           |
+| BUG-033 | S2  | triaged-fix | src/daemon/main.c                     | No single-instance guard: second daemon unlinks live socket and applies rules/timezone before bind                                   |
+| BUG-034 | S1  | triaged-fix | src/daemon/main.c                     | `reply_sites` writes one byte past stack chunk at page boundary; ASan/UBSan abort daemon                                             |
+| BUG-035 | S2  | triaged-fix | src/daemon/main.c                     | Removing/replacing a referenced profile succeeds, leaving dangling rules/apps                                                        |
+| BUG-036 | S2  | triaged-fix | src/daemon/main.c                     | Empty `site-action` mode 0 without mismatch fills allow-once slots                                                                   |
+| BUG-037 | S2  | triaged-fix | src/daemon/main.c, src/core/history.c | History mutations before save leave memory and disk inconsistent on save failure                                                     |
+| BUG-038 | S3  | triaged-fix | src/daemon/main.c                     | `site_visit_exempt` omits configured reputation source hosts unlike resolver                                                         |
+| BUG-039 | S4  | triaged-fix | src/daemon/main.c                     | `decode_passphrase` accepts DEL/high bytes and leaves partial passphrase on stack on error                                           |
+| BUG-040 | S2  | triaged-fix | src/daemon/main.c, src/core/history.c | `reply_mismatch` leaves IP fields unescaped, producing invalid JSON                                                                  |
+| BUG-041 | S1  | triaged-fix | src/net/resolvconf.c, src/net/nm.c    | Failed resolv.conf/NM drop-in write unlinks backup and leaves truncated partial file (data loss)                                     |
+| BUG-042 | S1  | triaged-fix | src/net/resolved.c                    | `mw_resolved_apply` writes `links[16]` over `count` at capacity; ASan/UBSan heap over-read/crash                                     |
+| BUG-043 | S2  | triaged-fix | src/net/dns.c                         | DoH upstream reply skips size/QR/opcode/transaction-ID validation and is forwarded                                                   |
+| BUG-044 | S2  | triaged-fix | src/net/dns.c, src/net/dnsquery.c     | DNS readiness timeouts reset per wait; slow upstream blocks daemon past ~2 s/unbounded                                               |
+| BUG-045 | S3  | triaged-fix | src/net/netmon_linux.c                | IPv6 scan ignores flags, treating tentative/DADFAILED/deprecated addresses as public                                                 |
+| BUG-046 | S2  | triaged-fix | src/fw/nft_rules.c                    | Exception accepts emitted after blanket drops; IPv6 pins, allow-LAN IPv6 and DNS-takeover pins are blocked                           |
+| BUG-047 | S2  | triaged-fix | src/core/killswitch.c                 | Re-pausing can shorten the existing pause deadline despite "pausing again extends it"                                                |
+| BUG-048 | S3  | triaged-fix | src/core/rules.c                      | `mw_rules_save` leaks temp-file fd when write/fchmod/fsync fails                                                                     |
+| BUG-049 | S2  | triaged-fix | src/core/ksctl.c                      | Failed user-rules apply loses installed-table state; clearing all rules leaves stale firewall table                                  |
+| BUG-050 | S1  | triaged-fix | src/cli/main.c                        | `fw apply --dev-revert-after` ignores failed clear and reports "rules removed" with exit 0                                           |
+| BUG-051 | S3  | triaged-fix | src/fw/fw_nft.c                       | `nft_armed` quiet probe leaves nft stdout attached; `fw status` dumps the ruleset                                                    |
 
 | BUG-052 | S3 | triaged-fix | src/core/profile.c, src/core/apps.c, src/core/history.c | Atomic-save helpers for profiles/apps/history leak temp fd on write/fchmod/fsync failure |
 | BUG-053 | S2 | triaged-fix | src/core/tz.c, src/net/tz_linux.c | Timezone capture/restore and Linux set accept unvalidated ids; invalid original can fail to restore |
@@ -80,9 +80,9 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-070 | S3 | triaged-fix | extension/background.js.in | Concurrent Accept-Language installs race on rule-id allocation; losing host's rule missing until next visit |
 | BUG-071 | S4 | open | extension/interstitial.html, extension/*.js | Extension sources hardcode SteadiPie/steadipie literals instead of branding variables |
 | BUG-072 | S4 | open | extension/README.md | Permission table omits nativeMessaging; "no live-browser test yet" claim stale |
-| BUG-073 | S1 | triaged-fix | packaging/systemd/service.in | Generated unit loses `${MW_DAEMON_ARGS}`; packaged daemon crash-loops and can never start |
-| BUG-074 | S1 | triaged-fix | packaging/systemd/service.in | Unit sandbox blocks state and /etc DNS-takeover writes; nothing creates /var/lib/<slug> |
-| BUG-075 | S2 | triaged-fix | CMakeLists.txt (CPack) | .deb declares no Depends; binaries do not launch on a clean system |
+| BUG-073 | S1 | fixed-awaiting-confirmation | packaging/systemd/service.in | Generated unit loses `${MW_DAEMON_ARGS}`; packaged daemon crash-loops and can never start |
+| BUG-074 | S1 | fixed-awaiting-confirmation | packaging/systemd/service.in | Unit sandbox blocks state and /etc DNS-takeover writes; nothing creates /var/lib/<slug> |
+| BUG-075 | S2 | fixed-awaiting-confirmation | CMakeLists.txt (CPack) | .deb declares no Depends; binaries do not launch on a clean system |
 | BUG-076 | S2 | triaged-fix | packaging/native-messaging/chromium.json.in | Installed Chromium native manifest carries placeholder aaaa origin no extension can match |
 | BUG-077 | S3 | triaged-fix | packaging (install rules) | No .desktop entry or icon installed; GUI not launchable from any menu |
 | BUG-078 | S3 | triaged-fix | CMakeLists.txt (install rules) | Chromium native manifest installed only for Google Chrome; RECOVERY mislabels the path |
@@ -113,7 +113,7 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-103 | S3 | open | docs/DNS.md, FIREWALL.md | Milestone-future tense for shipped M4.x work; DoH validation claim contradicted by BUG-043 |
 | BUG-104 | S2 | open | src/daemon/main.c (load_users) | users.conf accepted without ownership/mode check; must be root-owned and not group/world-writable or be refused |
 | BUG-105 | S3 | open | src/daemon/main.c (handle_conn) | IPC rejection log lines are not rate-limited |
-| BUG-106 | S3 | open | packaging/systemd (Batch B postinst) | Allow-list read once at startup; Batch B postinst must restart service after adding a user |
+| BUG-106 | S3 | fixed-awaiting-confirmation | packaging/systemd (Batch B postinst) | Allow-list read once at startup; Batch B postinst must restart service after adding a user |
 | BUG-107 | S3 | open | src/daemon/main.c (file creation) | Files created under Group=<slug>: verify settings/history/logs/DNS backups are not accidentally group-readable |
 | BUG-108 | S2 | open | src/daemon/ipc_win32.c, src/win/svc_main.c | Windows peer-check half of BUG-015 (pipe token/SID authorization) |
 | BUG-109 | S2 | open | packaging/systemd/service.in | Follow-up after Batch C (BUG-018): remove socket group gate, open socket with uid checks only |

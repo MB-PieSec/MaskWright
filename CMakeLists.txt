@@ -289,6 +289,7 @@ include(GNUInstallDirs)
 configure_file(
     packaging/systemd/service.in
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.service
+    @ONLY
 )
 
 # Native messaging host manifests (M10.1), also generated for reference only:
@@ -312,6 +313,12 @@ configure_file(
 configure_file(
     packaging/systemd/users.conf.example.in
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-users.conf.example)
+configure_file(
+    packaging/debian/postinst.in
+    ${CMAKE_BINARY_DIR}/postinst
+    @ONLY)
+# Maintainer scripts must be executable in the control archive.
+execute_process(COMMAND chmod 0755 ${CMAKE_BINARY_DIR}/postinst)
 
 # Browser extension (Tier 3, M10+): manifests are generated from templates
 # (product name/ids come from the variables above, never literals in the
@@ -461,5 +468,10 @@ set(CPACK_COMPONENTS_ALL Runtime)
 set(CPACK_DEB_COMPONENT_INSTALL ON)
 set(CPACK_DEBIAN_RUNTIME_PACKAGE_NAME ${MW_PRODUCT_SLUG})
 set(CPACK_DEBIAN_RUNTIME_PACKAGE_MAINTAINER "${MW_PRODUCT_NAME} contributors")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS
+    "libc6, libcurl4, libssl3, libsodium23, libmaxminddb0, libx11-6")
+set(CPACK_DEBIAN_PACKAGE_SECTION "net")
+set(CPACK_DEBIAN_PACKAGE_CONTROL_EXTRA "${CMAKE_BINARY_DIR}/postinst")
+set(CPACK_DEBIAN_FILE_NAME "DEB-DEFAULT")
 set(CPACK_GENERATOR "DEB")
 include(CPack)

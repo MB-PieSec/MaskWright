@@ -20,22 +20,26 @@ NotifyAccess=main
 # Without it the daemon exits (it refuses to run a kill switch with no expected
 # IP) and systemd keeps retrying.
 EnvironmentFile=-/etc/@MW_PRODUCT_SLUG@/daemon.conf
-ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/@MW_PRODUCT_SLUG@-daemon --kill-switch ${MW_DAEMON_ARGS}
+ExecStart=@CMAKE_INSTALL_FULL_BINDIR@/@MW_PRODUCT_SLUG@-daemon --kill-switch $MW_DAEMON_ARGS
 Restart=always
 RestartSec=1
 
-# Directories match the daemon defaults: /run/<slug>/daemon.sock and
-# /var/log/<slug>/events.log. ProtectSystem blocks writes elsewhere; nft only
-# needs netlink and the private /tmp for its atomic ruleset file.
+# Directories match the daemon defaults: /run/<slug>/daemon.sock,
+# /var/lib/<slug> state (StateDirectory creates it) and /var/log/<slug>.
+# ProtectSystem=full keeps /usr read-only while leaving /etc writable:
+# DNS takeover must edit /etc/resolv.conf and the NetworkManager drop-in
+# (BUG-074). nft only needs netlink and the private /tmp for its atomic
+# ruleset file.
 RuntimeDirectory=@MW_PRODUCT_SLUG@
 RuntimeDirectoryMode=0770
 LogsDirectory=@MW_PRODUCT_SLUG@
+StateDirectory=@MW_PRODUCT_SLUG@
 # Socket group (BUG-021): the daemon keeps euid root for nft but runs with
 # this egid (created by the sysusers.d fragment), so the 0660 socket is
 # reachable by group members. Per-uid authorization is --users/TD2.
 Group=@MW_PRODUCT_SLUG@
 PrivateTmp=yes
-ProtectSystem=strict
+ProtectSystem=full
 ProtectHome=yes
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
