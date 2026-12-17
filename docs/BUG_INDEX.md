@@ -70,5 +70,15 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-060 | S3 | open | src/ui/page_eventlog.c | Event log page keeps first 24 lines of daemon tail, silently dropping newest events |
 | BUG-061 | S4 | open | src/ui/main.c | `MW_UI_WINDOW_SIZE` remains active in release builds despite baseline saying it is NDEBUG-compiled-out |
 | BUG-062 | S4 | open | src/ui/demo.c | `fill_profiles` writes second profile without `count < 2` guard unlike `fill_rules`/`fill_apps` |
+| BUG-063 | S2 | open | extension/overrides.js | `Date()` call form throws TypeError after timezone override (`FakeDate` is a class) |
+| BUG-064 | S2 | open | extension/overrides.js | `toLocale*String` overrides explicit `timeZone`; `toLocaleString` drops the time component |
+| BUG-065 | S1 | open | extension/manifest.firefox.json.in | Firefox manifest lacks nativeMessaging/declarativeNetRequest/host permissions; native path and Accept-Language rule never engage on Firefox |
+| BUG-066 | S2 | open | extension/background.js.in | Browser mode off (and hardened-only) still installs the Accept-Language rule; rule persists after switching off |
+| BUG-067 | S3 | open | extension/background.js.in | WebRTC policy mode cached at load; toggling browser mode while running does not re-apply until restart |
+| BUG-068 | S3 | open | extension/content.js, extension/interstitial.js | Callback-style `sendMessage` fallback delivers visit/context/site-action twice |
+| BUG-069 | S3 | open | extension/background.js.in | `fetchNative` has no timeout; silent native host leaves request pending indefinitely |
+| BUG-070 | S3 | open | extension/background.js.in | Concurrent Accept-Language installs race on rule-id allocation; losing host's rule missing until next visit |
+| BUG-071 | S4 | open | extension/interstitial.html, extension/*.js | Extension sources hardcode SteadiPie/steadipie literals instead of branding variables |
+| BUG-072 | S4 | open | extension/README.md | Permission table omits nativeMessaging; "no live-browser test yet" claim stale |
 
-Open S0: 1. Open S1: 9. Open S2: 18. Open S3: 21. Open S4: 12.
+Open S0: 1. Open S1: 10. Open S2: 21. Open S3: 25. Open S4: 14.
