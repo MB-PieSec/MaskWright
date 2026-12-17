@@ -74,6 +74,9 @@ def main():
     check("systemctl enable" not in postinst
           and "systemctl start" not in postinst,
           "postinst must not enable/start the service on install")
+    if postinst_path.exists():
+        mode = postinst_path.stat().st_mode
+        check(mode & 0o111, "generated postinst must be executable")
 
     if failures:
         print(f"packaging: {failures} check(s) failed")
