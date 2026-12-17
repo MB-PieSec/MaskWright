@@ -32,6 +32,25 @@ static void wait_ms(long ms)
         ;
 }
 
+/* Waits until a client can actually connect (bind alone is not enough:
+ * the path exists before listen() — Batch A re-review F1). One probe
+ * connection is consumed; harmless for authorized and rejected alike. */
+static int wait_listen(const char *socket_path)
+{
+    int i;
+
+    for (i = 0; i < 200; i++) {
+        mw_ipc_conn *probe = NULL;
+
+        if (mw_ipc_client_connect(socket_path, &probe) == MW_OK) {
+            mw_ipc_conn_close(probe);
+            return 1;
+        }
+        wait_ms(10);
+    }
+    return 0;
+}
+
 static pid_t start_daemon_with_config(const char *socket_path,
                                       const char *log_path,
                                       const char *profiles_path,
@@ -1687,9 +1706,7 @@ int main(void)
         }
         MW_CHECK(pid2 > 0);
         if (pid2 > 0) {
-            for (i2 = 0; i2 < 200 && access(socket2, F_OK) != 0; i2++)
-                wait_ms(10);
-            MW_CHECK(access(socket2, F_OK) == 0);
+            MW_CHECK(wait_listen(socket2));
             MW_CHECK(status(socket2, &reply) == 0);
             {
                 mw_ipc_conn *raw = NULL;
@@ -1754,9 +1771,14 @@ int main(void)
                           (unsigned long)geteuid(),
                           (unsigned long)geteuid());
             MW_CHECK(nn > 0 && (size_t)nn < sizeof dup);
-            memset(big, '9', 200);
-            big[200] = '\n';
-            big[201] = '\0';
+            /* >127-char line whose first chunk parses as uid 1: the old
+             * fgets loop accepted it as two uids (1 and 2); the overlong
+             * check must reject it (re-review F2). */
+            big[0] = '1';
+            memset(big + 1, ' ', 126);
+            big[127] = '2';
+            big[128] = '\n';
+            big[129] = '\0';
             for (bi = 0; bi < 4; bi++) {
                 const char *content = bi < 2 ? bad[bi]
                                              : (bi == 2 ? dup : big);
@@ -1845,6 +1867,9 @@ int main(void)
                         wait_ms(10);
                 }
                 MW_CHECK(exited);
+                if (exited)
+                    MW_CHECK(WIFEXITED(wstatus) &&
+                             WEXITSTATUS(wstatus) != 0);
                 if (!exited) {
                     (void)kill(pid2, SIGKILL);
                     (void)waitpid(pid2, &wstatus, 0);
@@ -1875,8 +1900,7 @@ int main(void)
         }
         MW_CHECK(pid2 > 0);
         if (pid2 > 0) {
-            for (i2 = 0; i2 < 200 && access(socket2, F_OK) != 0; i2++)
-                wait_ms(10);
+            MW_CHECK(wait_listen(socket2));
             MW_CHECK(status(socket2, &reply) == 0);
             (void)kill(pid2, SIGTERM);
             MW_CHECK(waitpid(pid2, &wstatus, 0) == pid2);
@@ -1910,8 +1934,7 @@ int main(void)
         }
         MW_CHECK(pid2 > 0);
         if (pid2 > 0) {
-            for (i2 = 0; i2 < 200 && access(socket2, F_OK) != 0; i2++)
-                wait_ms(10);
+            MW_CHECK(wait_listen(socket2));
             MW_CHECK(status(socket2, &reply) == 1);
             (void)kill(pid2, SIGTERM);
             MW_CHECK(waitpid(pid2, &wstatus, 0) == pid2);

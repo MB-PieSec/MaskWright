@@ -9,6 +9,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <sys/types.h>
@@ -18,6 +19,20 @@
 #ifndef MW_TEST_TMP_DIR
 #error "MW_TEST_TMP_DIR must be defined by CMake"
 #endif
+
+/* fchmod fault injection for the post-bind failure cleanup (BUG-023):
+ * this binary links -Wl,--wrap=fchmod (see tests/CMakeLists.txt). */
+int __real_fchmod(int fd, mode_t mode);
+static int mw_test_fchmod_fail;
+
+int __wrap_fchmod(int fd, mode_t mode)
+{
+    if (mw_test_fchmod_fail) {
+        errno = EIO;
+        return -1;
+    }
+    return __real_fchmod(fd, mode);
+}
 
 int main(void)
 {
@@ -51,6 +66,19 @@ int main(void)
         MW_CHECK(refused == NULL);
         MW_CHECK(stat(path, &st) == 0 && S_ISREG(st.st_mode));
         unlink(path);
+    }
+
+    /* Post-bind failure cleanup (BUG-023): with fchmod failing, open must
+     * fail and leave no socket path behind. */
+    {
+        mw_ipc_server *refused = NULL;
+        struct stat st;
+
+        mw_test_fchmod_fail = 1;
+        MW_CHECK(mw_ipc_server_open(path, &refused) == MW_ERR_IO);
+        MW_CHECK(refused == NULL);
+        mw_test_fchmod_fail = 0;
+        MW_CHECK(stat(path, &st) != 0 && errno == ENOENT);
     }
 
     MW_CHECK(mw_ipc_server_open(path, &server) == MW_OK);
