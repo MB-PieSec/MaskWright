@@ -80,5 +80,13 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-070 | S3 | open | extension/background.js.in | Concurrent Accept-Language installs race on rule-id allocation; losing host's rule missing until next visit |
 | BUG-071 | S4 | open | extension/interstitial.html, extension/*.js | Extension sources hardcode SteadiPie/steadipie literals instead of branding variables |
 | BUG-072 | S4 | open | extension/README.md | Permission table omits nativeMessaging; "no live-browser test yet" claim stale |
+| BUG-073 | S1 | open | packaging/systemd/service.in | Generated unit loses `${MW_DAEMON_ARGS}`; packaged daemon crash-loops and can never start |
+| BUG-074 | S1 | open | packaging/systemd/service.in | Unit sandbox blocks state and /etc DNS-takeover writes; nothing creates /var/lib/<slug> |
+| BUG-075 | S2 | open | CMakeLists.txt (CPack) | .deb declares no Depends; binaries do not launch on a clean system |
+| BUG-076 | S2 | open | packaging/native-messaging/chromium.json.in | Installed Chromium native manifest carries placeholder aaaa origin no extension can match |
+| BUG-077 | S3 | open | packaging (install rules) | No .desktop entry or icon installed; GUI not launchable from any menu |
+| BUG-078 | S3 | open | CMakeLists.txt (install rules) | Chromium native manifest installed only for Google Chrome; RECOVERY mislabels the path |
+| BUG-079 | S4 | open | scripts/ui_shots.sh | Hardcodes the steadipie slug instead of the branding variable |
+| BUG-080 | S4 | open | packaging (install rules) | No logrotate for the append-only daemon event log |
 
-Open S0: 1. Open S1: 10. Open S2: 21. Open S3: 25. Open S4: 14.
+Open S0: 1. Open S1: 12. Open S2: 23. Open S3: 27. Open S4: 16.
