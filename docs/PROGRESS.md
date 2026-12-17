@@ -128,7 +128,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | B10  | Audit: build, packaging, service files                                  | confirmed   |
 | B11  | Audit: Windows code (static only)                                       | confirmed   |
 | B12  | Audit: the tests themselves                                             | confirmed   |
-| B13  | Audit: docs vs reality                                                  | pending     |
+| B13  | Audit: docs vs reality                                                  | confirmed   |
 | C1   | Sanitizer and valgrind runs                                             | pending     |
 | C2   | Fuzzing beyond IPC/JSON                                                 | pending     |
 | C3   | IPC abuse tests                                                         | pending     |

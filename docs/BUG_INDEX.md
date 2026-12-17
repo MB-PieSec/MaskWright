@@ -108,5 +108,8 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-098 | S3 | open | tests/fuzz_ipc_recv.c | Fuzz harness silently no-ops on setup failure; single-frame only |
 | BUG-099 | S4 | open | tests/test_*.c (assorted) | Weak/tautological assertion sweep (echo checks, magic constants) |
 | BUG-100 | S4 | open | tests/lab/, tests/integration/ | Lab helper robustness (stale pids, swallowing servers, truncation races) |
+| BUG-101 | S3 | open | docs/FIREWALL.md, LEAKCHECK.md, NATIVE_HOST.md, HOTKEY.md, README.md | Docs still describe pre-M13.2 world (not installed yet, no extension yet, quickstart w/o --kill-switch) |
+| BUG-102 | S3 | open | docs/THREAT_MODEL.md | Threat model overstates guarantees (peer checked, tz validation, stub framing, Date residual) |
+| BUG-103 | S3 | open | docs/DNS.md, FIREWALL.md | Milestone-future tense for shipped M4.x work; DoH validation claim contradicted by BUG-043 |
 
-Open S0: 1. Open S1: 14. Open S2: 32. Open S3: 34. Open S4: 18.
+Open S0: 1. Open S1: 14. Open S2: 32. Open S3: 37. Open S4: 18.
