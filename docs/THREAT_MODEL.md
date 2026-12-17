@@ -77,9 +77,11 @@ public IP. It does not change the IP; it aligns everything around it.
   receive and send. Accepted daemon clients are nonblocking and serviced by
   bounded per-connection state in the poll loop, so a slow or non-reading
   client cannot delay other clients, netlink, public-IP polling, DNS, timers,
-  kill-switch transitions, or subscribers. Timeouts terminate the connection
-  and log the failure; partially processed requests are not retained. Every
-  valid request receives either a success or structured error reply, including
+  kill-switch transitions, or subscribers. Subscriber connections remain in
+  the same bounded poll slots; queued event output is POLLOUT-flushed and
+  expires after the output deadline. Timeouts terminate the connection and log
+  the failure; partially processed requests are not retained. Every valid
+  request receives either a success or structured error reply, including
   serialization failures; pin-format failures report the actual pin error.
 
 - The site history file (M7.1) is one XChaCha20-Poly1305 secretstream

@@ -5239,5 +5239,7 @@ int main(int argc, char **argv)
     (void)mw_history_lock(&d.history); /* wipe the key before the process ends */
     log_line(&d, MW_LOG_INFO, "stopped");
     mw_eventlog_close(d.events);
+    if (lock_fd >= 0)
+        (void)close(lock_fd);
     return exit_code;
 }
