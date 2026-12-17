@@ -53,6 +53,11 @@ mw_err mw_ipc_client_connect(const char *path, mw_ipc_conn **out);
  * stall the daemon. fd is -1 on Windows. */
 int mw_ipc_conn_fd(const mw_ipc_conn *conn);
 const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn);
+/* On a nonblocking connection: MW_OK = the whole frame was written;
+ * MW_ERR_TIMEOUT = the frame was queued but the flush is still pending (call
+ * mw_ipc_conn_flush when the fd is writable); MW_ERR_BUSY = a frame was
+ * already queued, so this one was NOT queued and the caller must drop or log
+ * it. Blocking connections only return MW_OK or a real error. */
 mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len);
 mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len);
 /* Incrementally receive one frame from a nonblocking connection. Returns

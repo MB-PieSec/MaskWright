@@ -215,7 +215,10 @@ N bytes  JSON object body
   the connection open and pushes `ip-changed` events:
   `{"event":"ip-changed","ip":"...","family":<int>,"tunnel":<int>,"since":<uint>,"country":"...","city":"...","timezone":"..."[,"loc":"lat,lon"]}`
   (geo fields only when geo has data; `loc` only when coordinates exist).
-  Max 8 subscribers (`MW_MAX_SUBS`); dead subscribers are dropped on send.
+  Subscribers share the daemon's 32 bounded IPC slots (`MW_IPC_PENDING`)
+  with ordinary requests. Idle/incomplete requests expire after 2 s; queued
+  subscriber events must flush within 2 s or the subscriber is dropped. A
+  second queued event is dropped (logged), not buffered.
 - Max flat JSON string value length `MW_JSON_STR_MAX = 4096`; numbers are
   unsigned ints in the parser.
 
@@ -303,7 +306,7 @@ Notation: fields are exact JSON keys. "req" = request; "rep" = reply beyond
 
 | Command | Request | Reply | Notes |
 | --- | --- | --- | --- |
-| `subscribe` | none | `subscribed:1`, then `ip-changed` events on same connection | `too many subscribers` (max 8) |
+| `subscribe` | none | `subscribed:1`, then `ip-changed` events on same connection | `too many subscribers` (shared 32-slot IPC pool) |
 | `pause` | `seconds` 1..86400 (`MW_KS_PAUSE_MAX`) | none | requires KS enabled: `kill switch is not enabled`; `pause seconds must be 1..86400`; failure `kill switch action failed` |
 | `resume` | none | none | requires KS enabled; failure `kill switch action failed` |
 | `panic` | none | none | requires KS enabled; forces blocked and reverts timezone; failure `kill switch action failed` |

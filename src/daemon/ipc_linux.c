@@ -504,30 +504,31 @@ mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
         if (flags < 0)
             return MW_ERR_IO;
         if (flags & O_NONBLOCK) {
-        if (mw_ipc_conn_has_pending_output(conn))
-            return MW_ERR_TIMEOUT;
-        if (len > SIZE_MAX - MW_IPC_HEADER)
-            return MW_ERR_RANGE;
-        queued = mw_calloc(MW_IPC_HEADER + len, 1);
-        if (!queued)
-            return MW_ERR_NOMEM;
-        memcpy(queued, header, MW_IPC_HEADER);
-        if (len > 0)
-            memcpy(queued + MW_IPC_HEADER, body, len);
-        conn->out = queued;
-        conn->out_len = MW_IPC_HEADER + len;
-        conn->out_off = 0;
-        rc = mw_ipc_conn_flush(conn);
-        return rc == MW_OK ? MW_OK : rc;
-    }
-    {
-        int64_t deadline = mono_ms() + (int64_t)MW_IPC_TIMEOUT_SEC * 1000;
+            /* The queue holds at most one frame: if it is still pending, this
+             * frame is dropped and must be reported as such, not as "queued". */
+            if (mw_ipc_conn_has_pending_output(conn))
+                return MW_ERR_BUSY;
+            if (len > SIZE_MAX - MW_IPC_HEADER)
+                return MW_ERR_RANGE;
+            queued = mw_calloc(MW_IPC_HEADER + len, 1);
+            if (!queued)
+                return MW_ERR_NOMEM;
+            memcpy(queued, header, MW_IPC_HEADER);
+            if (len > 0)
+                memcpy(queued + MW_IPC_HEADER, body, len);
+            conn->out = queued;
+            conn->out_len = MW_IPC_HEADER + len;
+            conn->out_off = 0;
+            return mw_ipc_conn_flush(conn);
+        }
+        {
+            int64_t deadline = mono_ms() + (int64_t)MW_IPC_TIMEOUT_SEC * 1000;
 
-        rc = send_all(conn->fd, header, sizeof header, deadline);
-        if (rc != MW_OK || len == 0)
-            return rc;
-        return send_all(conn->fd, body, len, deadline);
-    }
+            rc = send_all(conn->fd, header, sizeof header, deadline);
+            if (rc != MW_OK || len == 0)
+                return rc;
+            return send_all(conn->fd, body, len, deadline);
+        }
     }
 }
 

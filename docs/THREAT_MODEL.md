@@ -67,22 +67,35 @@ public IP. It does not change the IP; it aligns everything around it.
 - The daemon resolves the IPC socket path and takes an exclusive lock on
   `<socket>.lock` before opening DNS, initializing firewall state, capturing
   or changing timezone state, applying rules, or binding the IPC socket. The
-  lock is held for the daemon lifetime; a duplicate exits without changing
-  firewall, DNS, timezone, or socket state. Lock failure closes resources on
-  every path. The lock file may remain after clean exit: the kernel lock, not
-  file existence, represents ownership. It lives in the protected runtime
-  directory under the same restrictive policy as the socket directory.
+  lock is scoped to the socket path, not the product: a second daemon given a
+  different `--socket` is treated as a separate instance by design (custom
+  installs and tests); operators must not run two daemons with different
+  sockets on the same host. The lock file is opened with `O_NOFOLLOW` and must
+  be a regular file. The lock is held for the daemon lifetime; a duplicate
+  exits without changing firewall, DNS, timezone, or socket state. Every
+  post-lock startup failure releases DNS, firewall, geodb, event log, signal
+  fd and lock, and reverts any system DNS/timezone state already applied.
+  The lock file may remain after clean exit: the kernel lock, not file
+  existence, represents ownership. It lives in the protected runtime directory
+  under the same restrictive policy as the socket directory.
 
 - IPC uses one absolute monotonic deadline for each framed message, for both
   receive and send. Accepted daemon clients are nonblocking and serviced by
-  bounded per-connection state in the poll loop, so a slow or non-reading
-  client cannot delay other clients, netlink, public-IP polling, DNS, timers,
-  kill-switch transitions, or subscribers. Subscriber connections remain in
-  the same bounded poll slots; queued event output is POLLOUT-flushed and
-  expires after the output deadline. Timeouts terminate the connection and log
-  the failure; partially processed requests are not retained. Every valid
-  request receives either a success or structured error reply, including
-  serialization failures; pin-format failures report the actual pin error.
+  bounded per-connection state in the poll loop (32 slots shared by requests
+  and subscribers), so a slow or non-reading client cannot delay other
+  clients, netlink, public-IP polling, DNS, timers, kill-switch transitions,
+  or subscribers. Deadlines are enforced on every loop pass, including poll
+  timeouts, and expire idle/incomplete requests and unreading subscribers
+  (2 s); each expiry is logged. Subscriber connections remain in the same
+  bounded poll slots; queued event output is POLLOUT-flushed and expires 2 s
+  after it is queued if it cannot be delivered. A connection
+  queues at most one frame: a second send while one is queued is refused
+  (`MW_ERR_BUSY`) and logged as a dropped reply/event rather than buffered
+  without bound; a subscriber whose ack cannot be queued is not marked
+  subscribed. Every request that reaches a handler (valid or invalid) receives
+  a success or structured error reply on its connection, or is explicitly
+  logged as dropped if delivery fails; partially processed requests are not
+  retained.
 
 - The site history file (M7.1) is one XChaCha20-Poly1305 secretstream
   message. Its key comes from the user's passphrase with Argon2id; the salt and

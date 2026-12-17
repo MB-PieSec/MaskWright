@@ -81,7 +81,8 @@ static void send_reply(struct daemon *d, mw_ipc_conn *conn,
 {
     mw_err rc = mw_ipc_conn_send(conn, body, len);
 
-    if (rc != MW_OK)
+    /* MW_ERR_TIMEOUT is the normal "queued, flush still pending" result. */
+    if (rc != MW_OK && rc != MW_ERR_TIMEOUT)
         log_line(d, MW_LOG_WARN, "ipc: reply delivery failed: %s",
                  mw_strerror(rc));
 }
@@ -929,8 +930,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
             n = snprintf(buf + used, sizeof buf - used,
                          ",\"reputation_detail\":\"%s\"", detail);
             if (n < 0 || (size_t)n >= sizeof buf - used) {
-                log_line(d, MW_LOG_ERROR,
-                         "ipc: status reply buffer too small");
+                reply_error(d, conn, id, "status reply too large");
                 return;
             }
             used += (size_t)n;
@@ -2685,7 +2685,8 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(d, conn, id);
 }
 
-/* Returns 1 when the connection must stay open (a subscriber). */
+/* Handles one parsed request. Subscribers are tracked in d->pending[], so this
+ * always returns 0 (the return type is kept for the early exits). */
 static void reply_dns_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id);
 static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
                                 const mw_json_obj *req, uint64_t id);
@@ -3112,8 +3113,14 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn,
         {
             mw_err send_rc = mw_ipc_conn_send(conn, buf, (size_t)n);
 
-            if (send_rc != MW_OK && send_rc != MW_ERR_TIMEOUT)
+            /* MW_ERR_BUSY means the ack was not queued: never mark the
+             * client subscribed without it. */
+            if (send_rc != MW_OK && send_rc != MW_ERR_TIMEOUT) {
+                log_line(d, MW_LOG_WARN,
+                         "ipc: subscribe ack not queued: %s",
+                         mw_strerror(send_rc));
                 return 0;
+            }
         }
         {
             size_t p;
@@ -3161,6 +3168,12 @@ static void broadcast(struct daemon *d)
         if (!d->pending[i].conn || !d->pending[i].subscribed)
             continue;
         rc = mw_ipc_conn_send(d->pending[i].conn, body, strlen(body));
+        if (rc == MW_ERR_BUSY || rc == MW_ERR_NOMEM) {
+            /* Event dropped, not the subscriber: it stays for the next one. */
+            log_line(d, MW_LOG_WARN, "ipc: subscriber event dropped: %s",
+                     mw_strerror(rc));
+            continue;
+        }
         if (rc != MW_OK && rc != MW_ERR_TIMEOUT) {
             log_line(d, MW_LOG_WARN, "ipc: dropping subscriber: %s",
                      mw_strerror(rc));
@@ -4323,6 +4336,65 @@ static void apply_resolved(struct daemon *d, const char *when)
                  changed, when);
 }
 
+/* Closes every pending IPC connection whose request or queued-output deadline
+ * has passed. Called on every loop pass, including poll timeouts: a silent
+ * client must not hold one of the bounded slots forever. */
+static void reap_pending(struct daemon *d)
+{
+    int64_t now = mono_ms();
+    size_t i;
+
+    for (i = 0; i < MW_IPC_PENDING; i++) {
+        struct pending_ipc *p = &d->pending[i];
+        int expired;
+
+        if (!p->conn)
+            continue;
+        expired = p->subscribed
+                      ? (p->output_deadline != 0 && now >= p->output_deadline)
+                      : (now >= p->deadline);
+        if (!expired)
+            continue;
+        log_line(d, MW_LOG_WARN, "ipc: dropping %s (deadline)", p->subscribed
+                 ? "unreading subscriber" : "idle or trickling client");
+        mw_ipc_conn_close(p->conn);
+        p->conn = NULL;
+        p->subscribed = 0;
+        p->output_deadline = 0;
+    }
+}
+
+/* Releases everything acquired after the instance lock and reverts any
+ * system DNS/timezone state already applied (system_changed). */
+static void startup_cleanup(struct daemon *d, int lock_fd, int signal_fd,
+                            int system_changed)
+{
+    if (system_changed) {
+        stop_takeover(d);
+        (void)tz_restore_logged(d, "startup failure");
+    }
+    if (signal_fd >= 0)
+        (void)close(signal_fd);
+    if (d->server) {
+        mw_ipc_server_close(d->server);
+        d->server = NULL;
+    }
+    mw_dns_close(d->dns);
+    d->dns = NULL;
+    if (d->fw) {
+        mw_fw_close(d->fw);
+        d->fw = NULL;
+    }
+    mw_geodb_close(d->geodb);
+    d->geodb = NULL;
+    if (d->events) {
+        mw_eventlog_close(d->events);
+        d->events = NULL;
+    }
+    if (lock_fd >= 0)
+        (void)close(lock_fd);
+}
+
 int main(int argc, char **argv)
 {
     struct daemon d;
@@ -4627,12 +4699,25 @@ int main(int argc, char **argv)
             mw_geodb_close(d.geodb);
             return EXIT_FAILURE;
         }
-        lock_fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, 0660);
+        lock_fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW,
+                       0660);
         if (lock_fd < 0) {
             fprintf(stderr, "%s-daemon: cannot open lock file %s: %s\n",
                     MW_PRODUCT_SLUG, lock_path, strerror(errno));
             mw_geodb_close(d.geodb);
             return EXIT_FAILURE;
+        }
+        {
+            struct stat st;
+
+            if (fstat(lock_fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+                fprintf(stderr,
+                        "%s-daemon: lock path %s is not a regular file\n",
+                        MW_PRODUCT_SLUG, lock_path);
+                (void)close(lock_fd);
+                mw_geodb_close(d.geodb);
+                return EXIT_FAILURE;
+            }
         }
         if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
             fprintf(stderr,
@@ -4675,9 +4760,7 @@ int main(int argc, char **argv)
             fprintf(stderr,
                     "%s-daemon: cannot listen on %s or open the DNS"
                     " upstream\n", MW_PRODUCT_SLUG, d.dns_listen);
-            mw_geodb_close(d.geodb);
-            if (lock_fd >= 0)
-                (void)close(lock_fd);
+            startup_cleanup(&d, lock_fd, signal_fd, 0);
             return EXIT_FAILURE;
         }
     }
@@ -4688,21 +4771,14 @@ int main(int argc, char **argv)
         if (fw_rc != MW_OK) {
             fprintf(stderr, "%s-daemon: unknown firewall backend '%s'\n",
                     MW_PRODUCT_SLUG, d.fw_backend);
-            mw_dns_close(d.dns);
-            mw_geodb_close(d.geodb);
-            if (lock_fd >= 0)
-                (void)close(lock_fd);
+            startup_cleanup(&d, lock_fd, signal_fd, 0);
             return EXIT_FAILURE;
         }
         if (strcmp(d.fw_backend, "nft") == 0 && geteuid() != 0) {
             fprintf(stderr,
                     "%s-daemon: the nft kill switch needs root (use"
                     " --fw-backend mock for a dry run)\n", MW_PRODUCT_SLUG);
-            mw_fw_close(d.fw);
-            mw_dns_close(d.dns);
-            mw_geodb_close(d.geodb);
-            if (lock_fd >= 0)
-                (void)close(lock_fd);
+            startup_cleanup(&d, lock_fd, signal_fd, 0);
             return EXIT_FAILURE;
         }
         fw_rc = mw_ksctl_init(&d.ksctl, d.fw, &d.nft_cfg, &expected,
@@ -4710,11 +4786,7 @@ int main(int argc, char **argv)
         if (fw_rc != MW_OK) {
             fprintf(stderr, "%s-daemon: cannot set up the kill switch: %s\n",
                     MW_PRODUCT_SLUG, mw_strerror(fw_rc));
-            mw_fw_close(d.fw);
-            mw_dns_close(d.dns);
-            mw_geodb_close(d.geodb);
-            if (lock_fd >= 0)
-                (void)close(lock_fd);
+            startup_cleanup(&d, lock_fd, signal_fd, 0);
             return EXIT_FAILURE;
         }
     }
@@ -4723,11 +4795,7 @@ int main(int argc, char **argv)
         if (snprintf(default_log, sizeof default_log, "/var/log/%s/events.log",
                      MW_PRODUCT_SLUG) < 0) {
             fprintf(stderr, "%s-daemon: log path too long\n", MW_PRODUCT_SLUG);
-            mw_dns_close(d.dns);
-            mw_fw_close(d.fw);
-            mw_geodb_close(d.geodb);
-            if (lock_fd >= 0)
-                (void)close(lock_fd);
+            startup_cleanup(&d, lock_fd, signal_fd, 0);
             return EXIT_FAILURE;
         }
         log_path = default_log;
@@ -4735,9 +4803,7 @@ int main(int argc, char **argv)
     if (mw_eventlog_open(log_path, &d.events) != MW_OK) {
         fprintf(stderr, "%s-daemon: cannot open log %s\n", MW_PRODUCT_SLUG,
                 log_path);
-        mw_dns_close(d.dns);
-        mw_fw_close(d.fw);
-        mw_geodb_close(d.geodb);
+        startup_cleanup(&d, lock_fd, signal_fd, 0);
         return EXIT_FAILURE;
     }
 
@@ -4746,13 +4812,7 @@ int main(int argc, char **argv)
                      "/var/lib/%s/profiles.conf", MW_PRODUCT_SLUG) < 0) {
             fprintf(stderr, "%s-daemon: profile path too long\n",
                     MW_PRODUCT_SLUG);
-            mw_eventlog_close(d.events);
-            mw_dns_close(d.dns);
-            if (d.fw)
-                mw_fw_close(d.fw);
-            mw_geodb_close(d.geodb);
-            if (lock_fd >= 0)
-                (void)close(lock_fd);
+            startup_cleanup(&d, lock_fd, signal_fd, 0);
             return EXIT_FAILURE;
         }
         profiles_path = default_profiles;
@@ -4773,13 +4833,7 @@ int main(int argc, char **argv)
                      "/var/lib/%s/apps.conf", MW_PRODUCT_SLUG) < 0) {
             fprintf(stderr, "%s-daemon: app path too long\n",
                     MW_PRODUCT_SLUG);
-            mw_eventlog_close(d.events);
-            mw_dns_close(d.dns);
-            if (d.fw)
-                mw_fw_close(d.fw);
-            mw_geodb_close(d.geodb);
-            if (lock_fd >= 0)
-                (void)close(lock_fd);
+            startup_cleanup(&d, lock_fd, signal_fd, 0);
             return EXIT_FAILURE;
         }
         apps_path = default_apps;
@@ -4800,13 +4854,7 @@ int main(int argc, char **argv)
                      "/var/lib/%s/rules.conf", MW_PRODUCT_SLUG) < 0) {
             fprintf(stderr, "%s-daemon: rule path too long\n",
                     MW_PRODUCT_SLUG);
-            mw_eventlog_close(d.events);
-            mw_dns_close(d.dns);
-            if (d.fw)
-                mw_fw_close(d.fw);
-            mw_geodb_close(d.geodb);
-            if (lock_fd >= 0)
-                (void)close(lock_fd);
+            startup_cleanup(&d, lock_fd, signal_fd, 0);
             return EXIT_FAILURE;
         }
         rules_path = default_rules;
@@ -4826,13 +4874,7 @@ int main(int argc, char **argv)
                      "/var/lib/%s/history.bin", MW_PRODUCT_SLUG) < 0) {
             fprintf(stderr, "%s-daemon: history path too long\n",
                     MW_PRODUCT_SLUG);
-            mw_eventlog_close(d.events);
-            mw_dns_close(d.dns);
-            if (d.fw)
-                mw_fw_close(d.fw);
-            mw_geodb_close(d.geodb);
-            if (lock_fd >= 0)
-                (void)close(lock_fd);
+            startup_cleanup(&d, lock_fd, signal_fd, 0);
             return EXIT_FAILURE;
         }
         history_path = default_history;
@@ -4901,20 +4943,19 @@ int main(int argc, char **argv)
     sigaddset(&stop_set, SIGTERM);
     if (sigprocmask(SIG_BLOCK, &stop_set, NULL) != 0) {
         log_line(&d, MW_LOG_ERROR, "failed to block stop signals");
-        mw_eventlog_close(d.events);
+        startup_cleanup(&d, lock_fd, signal_fd, 1);
         return EXIT_FAILURE;
     }
     signal_fd = signalfd(-1, &stop_set, SFD_CLOEXEC);
     if (signal_fd < 0) {
         log_line(&d, MW_LOG_ERROR, "failed to create signal fd");
-        mw_eventlog_close(d.events);
+        startup_cleanup(&d, lock_fd, signal_fd, 1);
         return EXIT_FAILURE;
     }
 
     if (mw_ipc_server_open(socket_path, &d.server) != MW_OK) {
         log_line(&d, MW_LOG_ERROR, "cannot open socket %s", socket_path);
-        close(signal_fd);
-        mw_eventlog_close(d.events);
+        startup_cleanup(&d, lock_fd, signal_fd, 1);
         return EXIT_FAILURE;
     }
     if (mw_netmon_open(&d.netmon) != MW_OK) {
@@ -4990,6 +5031,9 @@ int main(int argc, char **argv)
          * recorded at the time it happened, not when the next event wakes
          * the loop. Also records the startup state on the first pass. */
         track_unsafe(&d);
+        /* Deadlines are wall-clock, not event-driven: expire them on every
+         * pass, including poll timeouts. */
+        reap_pending(&d);
 
         fds[nfds].fd = signal_fd;
         fds[nfds].events = POLLIN;
@@ -5097,7 +5141,11 @@ int main(int argc, char **argv)
             if (mw_ipc_server_accept(d.server, &conn) == MW_OK) {
                 size_t slot;
 
-                (void)mw_ipc_conn_set_nonblocking(conn);
+                if (mw_ipc_conn_set_nonblocking(conn) != MW_OK) {
+                    mw_ipc_conn_close(conn);
+                    log_line(&d, MW_LOG_WARN, "ipc: accept setup failed");
+                    continue;
+                }
                 for (slot = 0; slot < MW_IPC_PENDING; slot++)
                     if (!d.pending[slot].conn)
                         break;
@@ -5121,10 +5169,19 @@ int main(int argc, char **argv)
             size_t len = 0;
             mw_err er;
 
+            if (!conn) /* reaped or closed earlier in this pass */
+                continue;
             if (fds[pending_fdi[pi]].revents & POLLOUT) {
                 er = mw_ipc_conn_flush(conn);
-                if (er == MW_OK && !mw_ipc_conn_has_pending_output(conn))
+                if (er == MW_OK && !mw_ipc_conn_has_pending_output(conn)) {
                     d.pending[slot].output_deadline = 0;
+                    /* One request per connection: reply delivered, done. */
+                    if (!d.pending[slot].subscribed) {
+                        mw_ipc_conn_close(conn);
+                        d.pending[slot].conn = NULL;
+                        continue;
+                    }
+                }
                 if (er != MW_OK && er != MW_ERR_TIMEOUT) {
                     mw_ipc_conn_close(conn);
                     d.pending[slot].conn = NULL;
@@ -5133,37 +5190,23 @@ int main(int argc, char **argv)
                     continue;
                 }
             }
-            if (d.pending[slot].subscribed &&
-                d.pending[slot].output_deadline != 0 &&
-                mono_ms() >= d.pending[slot].output_deadline) {
-                mw_ipc_conn_close(conn);
-                d.pending[slot].conn = NULL;
-                d.pending[slot].subscribed = 0;
-                d.pending[slot].output_deadline = 0;
-                continue;
-            }
-            if ((!d.pending[slot].subscribed &&
-                 mono_ms() >= d.pending[slot].deadline) ||
-                (fds[pending_fdi[pi]].revents &
-                 (POLLIN | POLLERR | POLLHUP | POLLNVAL))) {
+            if (fds[pending_fdi[pi]].revents &
+                (POLLIN | POLLERR | POLLHUP | POLLNVAL)) {
                 er = mw_ipc_conn_recv_nonblocking(conn, &body, &len);
                 if (er == MW_OK) {
-                    if (!handle_conn(&d, conn, body, len)) {
-                        if (!d.pending[slot].subscribed &&
-                            !mw_ipc_conn_has_pending_output(conn)) {
-                            mw_ipc_conn_close(conn);
-                            d.pending[slot].conn = NULL;
-                            d.pending[slot].subscribed = 0;
-                        }
-                    } else {
+                    handle_conn(&d, conn, body, len);
+                    if (!d.pending[slot].subscribed &&
+                        !mw_ipc_conn_has_pending_output(conn)) {
+                        mw_ipc_conn_close(conn);
                         d.pending[slot].conn = NULL;
                         d.pending[slot].subscribed = 0;
+                        d.pending[slot].output_deadline = 0;
                     }
-                } else if (er != MW_ERR_TIMEOUT ||
-                           mono_ms() >= d.pending[slot].deadline) {
+                } else if (er != MW_ERR_TIMEOUT) {
                     mw_ipc_conn_close(conn);
                     d.pending[slot].conn = NULL;
                     d.pending[slot].subscribed = 0;
+                    d.pending[slot].output_deadline = 0;
                 }
             }
         }
