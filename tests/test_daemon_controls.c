@@ -1,17 +1,28 @@
+#define _GNU_SOURCE
 #define _DEFAULT_SOURCE
 
 #include "mw_test.h"
+#include "test_sandbox.h"
+#include <mw/branding.h>
 #include <mw/history.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <mw/tz.h>
+#include <arpa/inet.h>
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -179,7 +190,40 @@ static long read_file(const char *path, char *buf, size_t cap)
     return (long)len;
 }
 
-int main(void)
+static size_t put_frame(unsigned char *out, size_t cap, const char *body)
+{
+    size_t len = strlen(body);
+
+    if (len > MW_IPC_MAX_BODY || cap < 6 + len)
+        return 0;
+    out[0] = 0;
+    out[1] = MW_IPC_VERSION;
+    out[2] = (unsigned char)(len >> 24);
+    out[3] = (unsigned char)(len >> 16);
+    out[4] = (unsigned char)(len >> 8);
+    out[5] = (unsigned char)len;
+    memcpy(out + 6, body, len);
+    return 6 + len;
+}
+
+static int write_all_fd(int fd, const void *data, size_t len)
+{
+    const unsigned char *p = data;
+
+    while (len > 0) {
+        ssize_t n = write(fd, p, len);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            return 0;
+        p += (size_t)n;
+        len -= (size_t)n;
+    }
+    return 1;
+}
+
+int main(int argc, char **argv)
 {
     char dir[] = MW_TEST_TMP_DIR "/daemon-controls-XXXXXX";
     char socket_path[256], log_path[256], profiles_path[256];
@@ -193,6 +237,8 @@ int main(void)
     pid_t pid;
     int status_code = 0;
     int i, n;
+
+    mw_test_sandbox_enter(argc, argv);
 
     if (!mkdtemp(dir))
         return 1;
@@ -1761,6 +1807,11 @@ int main(void)
         MW_CHECK(stat(socket_path, &st) == 0);
         MW_CHECK((st.st_mode & 0777) == 0660);
     }
+    /* The daemon lock is product-wide, so stop the main instance before
+     * starting the alternate-socket peer-authorization fixtures. */
+    (void)kill(pid, SIGTERM);
+    MW_CHECK(waitpid(pid, &status_code, 0) == pid);
+    MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
     if (geteuid() != 0) {
         char users_path[256], socket2[256], log2[256], config2[256];
         char *paths[4] = { users_path, socket2, log2, config2 };
@@ -2050,8 +2101,6 @@ int main(void)
         size_t got = 0;
         uint64_t value2 = 0;
 
-        (void)kill(pid, SIGTERM);
-        MW_CHECK(waitpid(pid, &status_code, 0) == pid);
         cf = fopen(config_path, "w");
         MW_CHECK(cf != NULL);
         if (cf) {
@@ -2097,10 +2146,11 @@ int main(void)
         }
     }
 
-    /* Single-instance guard (BUG-033): a second daemon on the same
-     * socket must refuse to start and leave the first instance serving. */
+    /* Single-instance guard (BUG-033): a second daemon must refuse to start
+     * on the same socket or an alternate --socket path; the product-wide
+     * lock leaves the first instance serving and creates no alternate socket. */
     {
-        char log3[256];
+        char log3[256], socket_alt[256], log_alt[256];
         pid_t pid2;
         int exited = 0;
         int wst = 0;
@@ -2138,11 +2188,145 @@ int main(void)
         }
         MW_CHECK(status(socket_path, &reply) == 1);
         (void)unlink(log3);
+
+        MW_CHECK(snprintf(socket_alt, sizeof socket_alt, "%s/alt.sock",
+                          dir) > 0);
+        MW_CHECK(snprintf(log_alt, sizeof log_alt, "%s/alt.log", dir) > 0);
+        exited = 0;
+        wst = 0;
+        pid2 = fork();
+        if (pid2 == 0) {
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_alt,
+                  "--log", log_alt, "--profiles", profiles_path, "--rules",
+                  rules_path, "--apps", apps_path, "--history",
+                  history_path, "--config", config_path, "--kill-switch",
+                  "--expect-ip", "198.51.100.7", "--auto-resume", "30",
+                  "--fw-backend", "mock", (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(pid2 > 0);
+        if (pid2 > 0) {
+            for (wi = 0; wi < 200 && !exited; wi++) {
+                pid_t r = waitpid(pid2, &wst, WNOHANG);
+
+                if (r == pid2)
+                    exited = 1;
+                else
+                    wait_ms(10);
+            }
+            MW_CHECK(exited);
+            if (exited)
+                MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) != 0);
+            else {
+                (void)kill(pid2, SIGTERM);
+                (void)waitpid(pid2, &wst, 0);
+            }
+        }
+        MW_CHECK(access(socket_alt, F_OK) != 0);
+        MW_CHECK(status(socket_path, &reply) == 1);
+        (void)unlink(socket_alt);
+        (void)unlink(log_alt);
     }
 
     (void)kill(pid, SIGTERM);
     MW_CHECK(waitpid(pid, &status_code, 0) == pid);
     MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+
+    /* Pipelined requests with pending output (BUG-018): a non-subscriber gets
+     * one reply. Seed 64 long app rules so the rules reply exceeds the bounded
+     * accepted-socket send buffer and remains queued while the second frame
+     * is already readable. The daemon must not process that second request;
+     * once the first reply flushes it closes the connection. */
+    {
+        FILE *rf;
+        unsigned char pipe_buf[512];
+        size_t used = 0, used2 = 0;
+        mw_ipc_conn *pipe = NULL;
+        const void *pbody = NULL, *pbody2 = NULL;
+        size_t plen = 0, plen2 = 0;
+        uint64_t interval_before = 0, interval_after = 0;
+        char req2[160], pipe_log[256], pipe_log_text[16384];
+        long pipe_log_len;
+        int k;
+
+        MW_CHECK(snprintf(pipe_log, sizeof pipe_log, "%s/pipeline.log",
+                          dir) > 0);
+        rf = fopen(rules_path, "w");
+        MW_CHECK(rf != NULL);
+        if (rf) {
+            for (k = 0; k < 64; k++) {
+                int j;
+
+                MW_CHECK(fputs("app|", rf) >= 0);
+                for (j = 0; j < 120; j++)
+                    MW_CHECK(fputc('a', rf) != EOF);
+                MW_CHECK(fputs("|direct|\n", rf) >= 0);
+            }
+            MW_CHECK(fclose(rf) == 0);
+        }
+
+        pid = start_daemon_with_config(socket_path, pipe_log, profiles_path,
+                                       rules_path, apps_path, history_path,
+                                       config_path);
+        MW_CHECK(pid > 0);
+        if (pid <= 0)
+            return 1;
+        MW_CHECK(wait_listen(socket_path));
+        MW_CHECK(settings(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "interval", &interval_before));
+        MW_CHECK(snprintf(req2, sizeof req2,
+                          "{\"id\":78,\"cmd\":\"set-settings\","
+                          "\"interval\":%llu,\"endpoint_count\":0}",
+                          (unsigned long long)(interval_before == 9 ? 37 : 9)) >
+                 0);
+        used = put_frame(pipe_buf, sizeof pipe_buf,
+                         "{\"id\":77,\"cmd\":\"rules\"}");
+        used2 = used ? put_frame(pipe_buf + used, sizeof pipe_buf - used,
+                                 req2)
+                     : 0;
+        MW_CHECK(used > 0 && used2 > 0);
+        MW_CHECK(mw_ipc_client_connect(socket_path, &pipe) == MW_OK);
+        if (pipe && used > 0 && used2 > 0) {
+            MW_CHECK(write_all_fd(mw_ipc_conn_fd(pipe), pipe_buf,
+                                  used + used2));
+            wait_ms(300);
+            MW_CHECK(mw_ipc_conn_recv(pipe, &pbody, &plen) == MW_OK);
+            MW_CHECK(pbody != NULL && plen > 8000 && plen < 10000);
+            if (pbody && plen > 0 && plen < 10000) {
+                char raw[10000];
+
+                memcpy(raw, pbody, plen);
+                raw[plen] = '\0';
+                MW_CHECK(strstr(raw, "\"id\":77,") != NULL);
+                MW_CHECK(strstr(raw, "\"ok\":1,") != NULL);
+                MW_CHECK(strstr(raw, "\"count\":64,") != NULL);
+                MW_CHECK(strstr(raw, "\"rules\":\"") != NULL);
+            }
+            /* The second pipelined request receives no reply; the daemon
+             * closes after flushing the first frame. */
+            MW_CHECK(mw_ipc_conn_recv(pipe, &pbody2, &plen2) != MW_OK);
+        }
+        if (pipe)
+            mw_ipc_conn_close(pipe);
+        MW_CHECK(settings(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "interval", &interval_after) &&
+                 interval_after == interval_before);
+        MW_CHECK(status(socket_path, &reply) == 1);
+        /* The old poll loop kept re-entering the first handler while its
+         * reply was queued, logging reply-delivery busy failures. */
+        pipe_log_len = read_file(pipe_log, pipe_log_text,
+                                 sizeof pipe_log_text);
+        MW_CHECK(pipe_log_len >= 0);
+        if (pipe_log_len >= 0)
+            MW_CHECK(strstr(pipe_log_text, "reply delivery failed: busy") ==
+                     NULL);
+
+        (void)kill(pid, SIGTERM);
+        MW_CHECK(waitpid(pid, &status_code, 0) == pid);
+        MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+        (void)unlink(pipe_log);
+    }
+
     (void)unlink(socket_path);
     (void)unlink(log_path);
     (void)rmdir(dir);

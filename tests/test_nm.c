@@ -89,6 +89,11 @@ static void setup(void)
         "#!/bin/sh\n"
         "printf '%s\\n' \"$*\" >> \"$MW_NM_LOG\"\n"
         "[ -n \"$MW_NM_FAIL\" ] && exit 1\n"
+        "if [ -n \"$MW_NM_FAIL_ONCE\" ] && [ ! -e \"$MW_NM_FAIL_ONCE\" ]; then\n"
+        "    : > \"$MW_NM_FAIL_ONCE\"\n"
+        "    if [ -n \"$MW_NM_CHMOD\" ]; then chmod \"$MW_NM_CHMOD\" \"$MW_NM_CONF\"; fi\n"
+        "    exit 1\n"
+        "fi\n"
         "exit 0\n";
     char exe[300];
 
@@ -97,9 +102,18 @@ static void setup(void)
     (void)snprintf(log_path, sizeof log_path, "%s/calls", dir);
     path_of(exe, sizeof exe, "nmcli");
     MW_CHECK(write_text(exe, script, 0755) == MW_OK);
-    MW_CHECK(setenv("PATH", dir, 1) == 0);
+    {
+        char path_env[512];
+
+        MW_CHECK(snprintf(path_env, sizeof path_env, "%s:/usr/bin:/bin",
+                          dir) > 0);
+        MW_CHECK(setenv("PATH", path_env, 1) == 0);
+    }
     MW_CHECK(setenv("MW_NM_LOG", log_path, 1) == 0);
     MW_CHECK(unsetenv("MW_NM_FAIL") == 0);
+    MW_CHECK(unsetenv("MW_NM_FAIL_ONCE") == 0);
+    MW_CHECK(unsetenv("MW_NM_CHMOD") == 0);
+    MW_CHECK(unsetenv("MW_NM_CONF") == 0);
 }
 
 static void reset(mw_nm *nm)
@@ -206,6 +220,35 @@ static void test_no_networkmanager(void)
     MW_CHECK(unsetenv("MW_NM_FAIL") == 0);
 }
 
+/* A restore that could not reload nmcli keeps active set, so a later call can
+ * finish the job instead of believing the drop-in is already gone. */
+static void test_restore_retry(void)
+{
+    static const char original[] = "[main]\n# the user's own file\n";
+    char conf[300];
+    mw_nm nm;
+
+    path_of(conf, sizeof conf, "retry.conf");
+    (void)unlink(conf);
+    MW_CHECK(write_text(conf, original, 0640) == MW_OK);
+
+    memset(&nm, 0, sizeof nm);
+    (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
+    MW_CHECK(mw_nm_apply(&nm) == MW_OK);
+    MW_CHECK(nm.active == 1);
+
+    MW_CHECK(setenv("MW_NM_FAIL", "1", 1) == 0);
+    MW_CHECK(mw_nm_restore(&nm) != MW_OK);
+    MW_CHECK(nm.active == 1);
+
+    MW_CHECK(unsetenv("MW_NM_FAIL") == 0);
+    MW_CHECK(mw_nm_restore(&nm) == MW_OK);
+    MW_CHECK(nm.active == 0);
+    MW_CHECK(contains(conf, "the user's own file"));
+    MW_CHECK(!contains(conf, "dns=none"));
+    reset(&nm);
+}
+
 static void test_invalid(void)
 {
     mw_nm nm;
@@ -219,6 +262,92 @@ static void test_invalid(void)
     reset(&nm);
 }
 
+/* Reload refused, but the drop-in was put back cleanly: NOTFOUND and no
+ * retry state, and a later apply can still succeed. */
+static void test_apply_reload_fail_rollback(void)
+{
+    static const char original[] = "[main]\n# the user's own file\n";
+    char conf[300], backup[400], marker[400];
+    mw_nm nm;
+
+    path_of(conf, sizeof conf, "reloadfail.conf");
+    path_of(marker, sizeof marker, "reloadfail.once");
+    (void)snprintf(backup, sizeof backup, "%s.%s-backup", conf, MW_PRODUCT_SLUG);
+    (void)unlink(conf);
+    (void)unlink(backup);
+    (void)unlink(marker);
+    MW_CHECK(write_text(conf, original, 0644) == MW_OK);
+    (void)unlink(log_path);
+
+    memset(&nm, 0, sizeof nm);
+    (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
+    MW_CHECK(setenv("MW_NM_FAIL_ONCE", marker, 1) == 0);
+    MW_CHECK(mw_nm_apply(&nm) == MW_ERR_NOTFOUND);
+    MW_CHECK(nm.active == 0);
+    MW_CHECK(contains(conf, "the user's own file"));
+    MW_CHECK(!contains(conf, "dns=none"));
+    MW_CHECK(access(backup, F_OK) != 0);
+    MW_CHECK(count_lines(log_path) == 1);
+    MW_CHECK(mw_nm_restore(&nm) == MW_OK);
+    MW_CHECK(count_lines(log_path) == 1);
+
+    MW_CHECK(unsetenv("MW_NM_FAIL_ONCE") == 0);
+    MW_CHECK(mw_nm_apply(&nm) == MW_OK);
+    MW_CHECK(nm.active == 1);
+    MW_CHECK(contains(conf, "dns=none"));
+    MW_CHECK(mw_nm_restore(&nm) == MW_OK);
+    MW_CHECK(contains(conf, "the user's own file"));
+    reset(&nm);
+}
+
+/* Reload failed and the rollback could not write the original back: the
+ * captured state and backup stay in the handle so a later restore retries. */
+static void test_apply_unresolved_retry(void)
+{
+    static const char original[] = "[main]\n# the user's own file\n";
+    char conf[300], backup[400], marker[400];
+    mw_nm nm;
+
+    if (geteuid() == 0)
+        return; /* root ignores the read-only mode used to force rollback failure */
+
+    path_of(conf, sizeof conf, "unresolved.conf");
+    path_of(marker, sizeof marker, "unresolved.once");
+    (void)snprintf(backup, sizeof backup, "%s.%s-backup", conf, MW_PRODUCT_SLUG);
+    (void)unlink(conf);
+    (void)unlink(backup);
+    (void)unlink(marker);
+    MW_CHECK(write_text(conf, original, 0644) == MW_OK);
+    (void)unlink(log_path);
+
+    memset(&nm, 0, sizeof nm);
+    (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
+    MW_CHECK(setenv("MW_NM_FAIL_ONCE", marker, 1) == 0);
+    MW_CHECK(setenv("MW_NM_CHMOD", "0444", 1) == 0);
+    MW_CHECK(setenv("MW_NM_CONF", conf, 1) == 0);
+
+    MW_CHECK(mw_nm_apply(&nm) == MW_ERR_IO);
+    MW_CHECK(nm.active == 1);
+    MW_CHECK(contains(conf, "dns=none"));
+    MW_CHECK(access(backup, F_OK) == 0);
+    MW_CHECK(count_lines(log_path) == 1);
+
+    MW_CHECK(unsetenv("MW_NM_FAIL_ONCE") == 0);
+    MW_CHECK(unsetenv("MW_NM_CHMOD") == 0);
+    MW_CHECK(unsetenv("MW_NM_CONF") == 0);
+    MW_CHECK(chmod(conf, 0644) == 0);
+    MW_CHECK(mw_nm_restore(&nm) == MW_OK);
+    MW_CHECK(nm.active == 0);
+    MW_CHECK(access(backup, F_OK) != 0);
+    MW_CHECK(contains(conf, "the user's own file"));
+    MW_CHECK(!contains(conf, "dns=none"));
+    MW_CHECK(count_lines(log_path) == 2);
+    /* Fully restored, so another restore is a no-op. */
+    MW_CHECK(mw_nm_restore(&nm) == MW_OK);
+    MW_CHECK(count_lines(log_path) == 2);
+    reset(&nm);
+}
+
 int main(void)
 {
     setup();
@@ -226,6 +355,9 @@ int main(void)
     test_absent_dropin();
     test_existing_dropin_restored();
     test_no_networkmanager();
+    test_restore_retry();
+    test_apply_reload_fail_rollback();
+    test_apply_unresolved_retry();
     test_invalid();
     printf("nm: %d failure(s)\n", mw_test_failures);
     return mw_test_failures == 0 ? 0 : 1;

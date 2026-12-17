@@ -7,6 +7,7 @@
 #undef main
 
 #include "mw_test.h"
+#include "test_sandbox.h"
 #include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -93,8 +94,10 @@ static int netns_available(void)
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
+    mw_test_sandbox_enter(argc, argv);
+
     /* Argument parsing. */
     {
         const char *socket_path, *cgroup_root, *profile;

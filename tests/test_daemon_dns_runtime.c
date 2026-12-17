@@ -1,0 +1,448 @@
+/* Runtime DNS takeover transaction and persistence regressions (Batch C
+ * rework 5, BUG-016/BUG-017/BUG-041). Every path is under the test scratch
+ * directory; fake nmcli/resolvectl live on PATH and no host DNS, firewall,
+ * timezone, or service state is touched. The test sandbox supplies a private
+ * /run and network namespace so binding 127.0.0.1:53 is safe. */
+
+#define _GNU_SOURCE
+#define _DEFAULT_SOURCE
+
+#include "mw_test.h"
+#include "test_sandbox.h"
+#include <mw/branding.h>
+#include <mw/ipc.h>
+#include <mw/json.h>
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef MW_DAEMON_PATH
+#error MW_DAEMON_PATH must name the daemon executable
+#endif
+#ifndef MW_TEST_TMP_DIR
+#error MW_TEST_TMP_DIR must name a writable test directory
+#endif
+
+static void wait_ms(long ms)
+{
+    struct timespec delay;
+
+    delay.tv_sec = ms / 1000;
+    delay.tv_nsec = (ms % 1000) * 1000000L;
+    while (nanosleep(&delay, &delay) != 0 && errno == EINTR)
+        ;
+}
+
+static int wait_listen(const char *socket_path)
+{
+    int i;
+
+    for (i = 0; i < 200; i++) {
+        mw_ipc_conn *probe = NULL;
+
+        if (mw_ipc_client_connect(socket_path, &probe) == MW_OK) {
+            mw_ipc_conn_close(probe);
+            return 1;
+        }
+        wait_ms(10);
+    }
+    return 0;
+}
+
+static int send_json(const char *socket_path, const char *request,
+                     uint64_t expected_id, mw_json_obj *reply)
+{
+    mw_ipc_conn *conn = NULL;
+    const void *body = NULL;
+    size_t len = 0;
+    uint64_t id, ok;
+    mw_err rc;
+
+    rc = mw_ipc_client_connect(socket_path, &conn);
+    if (rc != MW_OK)
+        return 0;
+    rc = mw_ipc_conn_send(conn, request, strlen(request));
+    if (rc == MW_OK)
+        rc = mw_ipc_conn_recv(conn, &body, &len);
+    if (rc == MW_OK)
+        rc = mw_json_parse(body, len, reply);
+    mw_ipc_conn_close(conn);
+    if (rc != MW_OK || !mw_json_uint(reply, "id", &id) || id != expected_id ||
+        !mw_json_uint(reply, "ok", &ok))
+        return 0;
+    return ok == 1 ? 1 : -1;
+}
+
+static long read_file(const char *path, char *buf, size_t cap)
+{
+    FILE *fp = fopen(path, "r");
+    size_t len;
+
+    if (!fp)
+        return -1;
+    len = fread(buf, 1, cap - 1, fp);
+    (void)fclose(fp);
+    buf[len] = '\0';
+    return (long)len;
+}
+
+static int write_text_file(const char *path, const char *text, mode_t mode)
+{
+    FILE *fp = fopen(path, "w");
+
+    if (!fp)
+        return 0;
+    if (fputs(text, fp) < 0) {
+        (void)fclose(fp);
+        return 0;
+    }
+    if (fclose(fp) != 0)
+        return 0;
+    return chmod(path, mode) == 0;
+}
+
+static int file_contains(const char *path, const char *needle)
+{
+    char buf[4096];
+    long len = read_file(path, buf, sizeof buf);
+
+    return len >= 0 && strstr(buf, needle) != NULL;
+}
+
+static int path_at(char *out, size_t cap, const char *dir, const char *name)
+{
+    int n = snprintf(out, cap, "%s/%s", dir, name);
+
+    return n > 0 && (size_t)n < cap;
+}
+
+static int dns_settings(const char *socket_path, mw_json_obj *reply)
+{
+    return send_json(socket_path, "{\"id\":7,\"cmd\":\"dns-settings\"}", 7,
+                     reply);
+}
+
+static int set_dns(const char *socket_path, int enabled, int takeover,
+                   const char *listen, const char *upstream)
+{
+    char req[1024];
+    mw_json_obj reply;
+    int n = snprintf(req, sizeof req,
+                     "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":%d,"
+                     "\"mode\":0,\"takeover\":%d,\"listen\":\"%s\","
+                     "\"upstream\":\"%s\",\"doh\":\"\",\"dot\":\"\"}",
+                     enabled, takeover, listen, upstream);
+
+    if (n <= 0 || (size_t)n >= sizeof req)
+        return 0;
+    return send_json(socket_path, req, 7, &reply);
+}
+
+static pid_t start_dns_daemon(const char *socket_path, const char *log_path,
+                              const char *profiles_path, const char *rules_path,
+                              const char *apps_path, const char *history_path,
+                              const char *config_path,
+                              const char *resolv_path, const char *nm_path,
+                              int with_dns_flags)
+{
+    pid_t pid = fork();
+
+    if (pid != 0)
+        return pid;
+    if (with_dns_flags)
+        execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
+              log_path, "--profiles", profiles_path, "--rules", rules_path,
+              "--apps", apps_path, "--history", history_path, "--config",
+              config_path, "--kill-switch", "--expect-ip", "198.51.100.7",
+              "--auto-resume", "30", "--fw-backend", "mock", "--dns-listen",
+              "127.0.0.1:53", "--dns-upstream", "127.0.0.1:9",
+              "--dns-takeover", "--resolvconf", resolv_path, "--nm-conf",
+              nm_path, (char *)NULL);
+    else
+        execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
+              log_path, "--profiles", profiles_path, "--rules", rules_path,
+              "--apps", apps_path, "--history", history_path, "--config",
+              config_path, "--kill-switch", "--expect-ip", "198.51.100.7",
+              "--auto-resume", "30", "--fw-backend", "mock", "--resolvconf",
+              resolv_path, "--nm-conf", nm_path, (char *)NULL);
+    _exit(127);
+}
+
+static int stop_daemon(pid_t pid)
+{
+    int status = 0;
+    pid_t r;
+
+    if (pid <= 0)
+        return 0;
+    (void)kill(pid, SIGTERM);
+    do {
+        r = waitpid(pid, &status, 0);
+    } while (r < 0 && errno == EINTR);
+    return r == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static int write_fake_cli(const char *path, const char *log_path)
+{
+    char script[1024];
+    int n = snprintf(script, sizeof script,
+                     "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\nexit 0\n",
+                     log_path);
+
+    if (n <= 0 || (size_t)n >= sizeof script)
+        return 0;
+    return write_text_file(path, script, 0755);
+}
+
+int main(int argc, char **argv)
+{
+    char dir[] = MW_TEST_TMP_DIR "/daemon-dns-XXXXXX";
+    char socket_path[256], log_path[256], profiles_path[256];
+    char rules_path[256], apps_path[256], history_path[256];
+    char config_path[256], resolv_path[256], nm_path[256];
+    char resolv_backup[300], nm_backup[300];
+    char bin_dir[256], nmcli_path[300], nmcli_log[300], resolvectl_log[300];
+    char original_resolv[512], path_env[512];
+    mw_json_obj reply;
+    uint64_t value;
+    pid_t pid;
+    int status = 0;
+    int i;
+
+    mw_test_sandbox_enter(argc, argv);
+
+    if (!mkdtemp(dir))
+        return 1;
+    if (!path_at(socket_path, sizeof socket_path, dir, "daemon.sock") ||
+        !path_at(log_path, sizeof log_path, dir, "events.log") ||
+        !path_at(profiles_path, sizeof profiles_path, dir, "profiles.conf") ||
+        !path_at(rules_path, sizeof rules_path, dir, "rules.conf") ||
+        !path_at(apps_path, sizeof apps_path, dir, "apps.conf") ||
+        !path_at(history_path, sizeof history_path, dir, "history.bin") ||
+        !path_at(config_path, sizeof config_path, dir, "settings.conf") ||
+        !path_at(resolv_path, sizeof resolv_path, dir, "resolv.conf") ||
+        !path_at(nm_path, sizeof nm_path, dir, "nm-dns.conf") ||
+        !path_at(bin_dir, sizeof bin_dir, dir, "bin"))
+        return 1;
+    if (mkdir(bin_dir, 0755) != 0)
+        return 1;
+
+    /* Fake CLIs are first on PATH for the daemon; the sandbox network has no
+     * default route, so resolved normally has no links to touch. */
+    if (!path_at(nmcli_path, sizeof nmcli_path, bin_dir, "nmcli") ||
+        !path_at(nmcli_log, sizeof nmcli_log, dir, "nmcli.log") ||
+        !path_at(resolvectl_log, sizeof resolvectl_log, dir,
+                 "resolvectl.log"))
+        return 1;
+    {
+        char resolvectl_path[300];
+
+        if (!path_at(resolvectl_path, sizeof resolvectl_path, bin_dir,
+                     "resolvectl") ||
+            !write_fake_cli(nmcli_path, nmcli_log) ||
+            !write_fake_cli(resolvectl_path, resolvectl_log))
+            return 1;
+    }
+    i = snprintf(path_env, sizeof path_env, "%s:/usr/bin:/bin", bin_dir);
+    if (i < 0 || (size_t)i >= sizeof path_env ||
+        setenv("PATH", path_env, 1) != 0)
+        return 1;
+
+    (void)snprintf(original_resolv, sizeof original_resolv,
+                   "nameserver 192.0.2.53\n# original resolver\n");
+    if (!write_text_file(resolv_path, original_resolv, 0644) ||
+        !write_text_file(nm_path, "[main]\n# original nm\n", 0644))
+        return 1;
+    (void)snprintf(resolv_backup, sizeof resolv_backup, "%s.%s-backup",
+                   resolv_path, MW_PRODUCT_SLUG);
+    (void)snprintf(nm_backup, sizeof nm_backup, "%s.%s-backup", nm_path,
+                   MW_PRODUCT_SLUG);
+
+    pid = start_dns_daemon(socket_path, log_path, profiles_path, rules_path,
+                           apps_path, history_path, config_path, resolv_path,
+                           nm_path, 1);
+    MW_CHECK(pid > 0);
+    if (pid <= 0)
+        return 1;
+    MW_CHECK(wait_listen(socket_path));
+
+    /* Startup takeover: the temporary resolv.conf and NM drop-in are active
+     * and the backup exists. */
+    MW_CHECK(dns_settings(socket_path, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:9");
+    MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
+    MW_CHECK(!file_contains(resolv_path, "192.0.2.53"));
+    MW_CHECK(access(resolv_backup, F_OK) == 0);
+    MW_CHECK(file_contains(nm_path, "dns=none"));
+    MW_CHECK(access(nm_backup, F_OK) == 0);
+    MW_CHECK(file_contains(nmcli_log, "general reload"));
+
+    /* Runtime success commits both dns_takeover flags before saving. */
+    MW_CHECK(set_dns(socket_path, 1, 1, "127.0.0.1:53",
+                     "127.0.0.1:10") == 1);
+    MW_CHECK(dns_settings(socket_path, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:10");
+    MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
+    MW_CHECK(file_contains(nm_path, "dns=none"));
+    MW_CHECK(file_contains(config_path, "dns_takeover = 1"));
+    MW_CHECK(file_contains(config_path, "dns_listen = 127.0.0.1:53"));
+    MW_CHECK(file_contains(config_path, "dns_upstream = 127.0.0.1:10"));
+
+    MW_CHECK(stop_daemon(pid));
+    MW_CHECK(file_contains(resolv_path, "192.0.2.53"));
+    MW_CHECK(!file_contains(resolv_path, "DNS takeover"));
+    MW_CHECK(access(resolv_backup, F_OK) != 0);
+    MW_CHECK(file_contains(nm_path, "original nm"));
+    MW_CHECK(!file_contains(nm_path, "dns=none"));
+    MW_CHECK(access(nm_backup, F_OK) != 0);
+
+    /* Restart from the saved config (no --dns-listen/upstream/takeover flags)
+     * and verify the takeover choice, listener and upstream survived. */
+    pid = start_dns_daemon(socket_path, log_path, profiles_path, rules_path,
+                           apps_path, history_path, config_path, resolv_path,
+                           nm_path, 0);
+    MW_CHECK(pid > 0);
+    if (pid <= 0)
+        return 1;
+    MW_CHECK(wait_listen(socket_path));
+    MW_CHECK(dns_settings(socket_path, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:10");
+    MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
+    MW_CHECK(file_contains(nm_path, "dns=none"));
+    MW_CHECK(file_contains(nmcli_log, "general reload"));
+
+    /* Disable persists takeover=0 and only clears DNS fields after restore. */
+    MW_CHECK(set_dns(socket_path, 0, 0, "", "") == 1);
+    MW_CHECK(dns_settings(socket_path, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 0);
+    MW_CHECK(file_contains(resolv_path, "192.0.2.53"));
+    MW_CHECK(!file_contains(resolv_path, "DNS takeover"));
+    MW_CHECK(file_contains(nm_path, "original nm"));
+    MW_CHECK(file_contains(config_path, "dns_takeover = 0"));
+
+    /* A listener without takeover: then make the resolv.conf path a directory
+     * so the new takeover's capture fails after the new listener is open. The
+     * daemon must undo the NM step, close the new listener, reopen the old
+     * listener, and leave the old settings and saved config unchanged. */
+    MW_CHECK(set_dns(socket_path, 1, 0, "127.0.0.1:53",
+                     "127.0.0.1:11") == 1);
+    MW_CHECK(dns_settings(socket_path, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 0);
+    MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:11");
+    MW_CHECK(unlink(resolv_path) == 0);
+    MW_CHECK(mkdir(resolv_path, 0700) == 0);
+    MW_CHECK(set_dns(socket_path, 1, 1, "127.0.0.1:53",
+                     "127.0.0.1:12") == -1);
+    MW_CHECK(dns_settings(socket_path, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 0);
+    MW_CHECK_STR(mw_json_str(&reply, "listen"), "127.0.0.1:53");
+    MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:11");
+    MW_CHECK(file_contains(config_path, "dns_takeover = 0"));
+    MW_CHECK(file_contains(config_path, "dns_upstream = 127.0.0.1:11"));
+    MW_CHECK(!file_contains(config_path, "dns_upstream = 127.0.0.1:12"));
+    MW_CHECK(file_contains(nm_path, "original nm"));
+    MW_CHECK(rmdir(resolv_path) == 0);
+    MW_CHECK(write_text_file(resolv_path, original_resolv, 0644));
+
+    /* Enable with takeover again, then make resolv.conf restoration fail
+     * during disable (replace the path with a directory). The listener,
+     * requested config and takeover_active must remain retryable; retrying
+     * after the path is usable restores the file and clears the saved flag. */
+    MW_CHECK(set_dns(socket_path, 1, 1, "127.0.0.1:53",
+                     "127.0.0.1:13") == 1);
+    MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
+    MW_CHECK(file_contains(nm_path, "dns=none"));
+    MW_CHECK(unlink(resolv_path) == 0);
+    MW_CHECK(mkdir(resolv_path, 0700) == 0);
+    MW_CHECK(set_dns(socket_path, 0, 0, "", "") == -1);
+    MW_CHECK(dns_settings(socket_path, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:13");
+    MW_CHECK(file_contains(config_path, "dns_takeover = 1"));
+    MW_CHECK(file_contains(config_path, "dns_upstream = 127.0.0.1:13"));
+    MW_CHECK(access(resolv_backup, F_OK) == 0);
+    MW_CHECK(rmdir(resolv_path) == 0);
+    MW_CHECK(set_dns(socket_path, 0, 0, "", "") == 1);
+    MW_CHECK(dns_settings(socket_path, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 0);
+    MW_CHECK(file_contains(resolv_path, "192.0.2.53"));
+    MW_CHECK(file_contains(nm_path, "original nm"));
+    MW_CHECK(access(resolv_backup, F_OK) != 0);
+    MW_CHECK(file_contains(config_path, "dns_takeover = 0"));
+
+    /* Failed new-listener open restores the previous listener and takeover:
+     * make the new listen port unusable by binding it in the test. */
+    {
+        struct sockaddr_in sa;
+        int hold;
+
+        MW_CHECK(set_dns(socket_path, 1, 1, "127.0.0.1:53",
+                         "127.0.0.1:14") == 1);
+        MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
+        hold = socket(AF_INET, SOCK_DGRAM, 0);
+        MW_CHECK(hold >= 0);
+        memset(&sa, 0, sizeof sa);
+        sa.sin_family = AF_INET;
+        sa.sin_port = htons(5353);
+        sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        MW_CHECK(bind(hold, (struct sockaddr *)&sa, sizeof sa) == 0);
+        MW_CHECK(set_dns(socket_path, 1, 1, "127.0.0.1:5353",
+                         "127.0.0.1:15") == -1);
+        MW_CHECK(dns_settings(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "listen"), "127.0.0.1:53");
+        MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:14");
+        MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
+        MW_CHECK(file_contains(nm_path, "dns=none"));
+        MW_CHECK(file_contains(config_path, "dns_upstream = 127.0.0.1:14"));
+        MW_CHECK(!file_contains(config_path, "dns_upstream = 127.0.0.1:15"));
+        (void)close(hold);
+    }
+
+    (void)kill(pid, SIGTERM);
+    for (i = 0; i < 200; i++) {
+        pid_t r = waitpid(pid, &status, WNOHANG);
+
+        if (r == pid)
+            break;
+        if (r < 0 && errno != EINTR)
+            break;
+        wait_ms(10);
+    }
+    if (i == 200) {
+        MW_CHECK(0);
+        (void)kill(pid, SIGKILL);
+        (void)waitpid(pid, &status, 0);
+    } else {
+        MW_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    return mw_test_failures ? 1 : 0;
+}

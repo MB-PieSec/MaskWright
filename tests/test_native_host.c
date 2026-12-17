@@ -2,10 +2,12 @@
  * relayed to a real daemon over IPC, framed reply out on stdout. Covers the
  * happy path, daemon refusals, host-side validation, a dead daemon, an
  * oversized frame, and Chromium's origin argv. */
+#define _GNU_SOURCE
 #define _DEFAULT_SOURCE
 #define _POSIX_C_SOURCE 200809L
 
 #include "mw_test.h"
+#include "test_sandbox.h"
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <errno.h>
@@ -188,7 +190,7 @@ static int stop_host(struct host *h)
     return -1;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     char dir[] = MW_TEST_TMP_DIR "/native-host-XXXXXX";
     char socket_path[256], log_path[256], profiles_path[256];
@@ -200,6 +202,7 @@ int main(void)
     int status_code = 0;
     int i, n;
 
+    mw_test_sandbox_enter(argc, argv);
     MW_CHECK(mkdtemp(dir) != NULL);
     n = snprintf(socket_path, sizeof socket_path, "%s/daemon.sock", dir);
     MW_CHECK(n > 0 && (size_t)n < sizeof socket_path);

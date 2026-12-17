@@ -8,8 +8,10 @@
 #include <mw/resolvconf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -279,6 +281,132 @@ static void test_refusals(void)
     mw_rc_free(&rc);
 }
 
+/* A restore that cannot write leaves the backup alone, so the next start (or a
+ * retry) can still put the original back. */
+static void test_restore_failure_retry(void)
+{
+    static const char original[] = "nameserver 192.0.2.53\n";
+    char path[300], backup[400];
+    mw_resolvconf rc;
+
+    path_of(path, sizeof path, "retry.conf");
+    backup_name(backup, sizeof backup, path);
+    (void)unlink(path);
+    (void)unlink(backup);
+    MW_CHECK(write_text(path, original, 0644) == MW_OK);
+
+    memset(&rc, 0, sizeof rc);
+    MW_CHECK(mw_rc_capture(&rc, path) == MW_OK);
+    MW_CHECK(mw_rc_point(&rc, "127.0.0.1") == MW_OK);
+    MW_CHECK(access(backup, F_OK) == 0);
+
+    if (geteuid() == 0) {
+        /* root ignores the mode, so the write cannot be made to fail */
+        MW_CHECK(mw_rc_restore(&rc) == MW_OK);
+        mw_rc_free(&rc);
+        return;
+    }
+
+    MW_CHECK(chmod(path, 0444) == 0);
+    MW_CHECK(mw_rc_restore(&rc) != MW_OK);
+    MW_CHECK(access(backup, F_OK) == 0);
+    MW_CHECK(contains(path, "DNS takeover"));
+
+    MW_CHECK(chmod(path, 0644) == 0);
+    MW_CHECK(mw_rc_restore(&rc) == MW_OK);
+    {
+        char *got = read_text(path);
+
+        MW_CHECK_STR(got, original);
+        free(got);
+    }
+    MW_CHECK(access(backup, F_OK) != 0);
+    mw_rc_free(&rc);
+}
+
+/* A marker write that fails must put the captured original back and only then
+ * drop the backup; if even that restore fails, the backup stays. */
+static void test_point_failure(void)
+{
+    static const char original[] = "nameserver 192.0.2.53\n";
+    char path[300], backup[400];
+    mw_resolvconf rc;
+
+    path_of(path, sizeof path, "pointfail.conf");
+    backup_name(backup, sizeof backup, path);
+    (void)unlink(path);
+    (void)unlink(backup);
+    MW_CHECK(write_text(path, original, 0644) == MW_OK);
+
+    memset(&rc, 0, sizeof rc);
+    MW_CHECK(mw_rc_capture(&rc, path) == MW_OK);
+    if (geteuid() == 0) {
+        mw_rc_free(&rc);
+        return; /* root ignores the mode */
+    }
+
+    MW_CHECK(chmod(path, 0444) == 0);
+    MW_CHECK(mw_rc_point(&rc, "127.0.0.1") != MW_OK);
+    /* Restore could not run either, so the backup is kept for recovery. */
+    MW_CHECK(access(backup, F_OK) == 0);
+    MW_CHECK(contains(path, "192.0.2.53"));
+
+    MW_CHECK(chmod(path, 0644) == 0);
+    MW_CHECK(mw_rc_restore(&rc) == MW_OK);
+    MW_CHECK(access(backup, F_OK) != 0);
+    {
+        char *got = read_text(path);
+
+        MW_CHECK_STR(got, original);
+        free(got);
+    }
+    mw_rc_free(&rc);
+}
+
+/* A marker write that fails after the backup is saved, while putting the
+ * original back still succeeds, must restore the original and drop the
+ * backup. An empty original needs no bytes back, and RLIMIT_FSIZE lets the
+ * 24-byte backup through while failing the longer marker write. */
+static void test_point_failure_restored(void)
+{
+    char path[300], backup[400];
+    struct rlimit old, lim;
+    void (*old_handler)(int);
+    mw_resolvconf rc;
+    mw_err err;
+
+    path_of(path, sizeof path, "partial.conf");
+    backup_name(backup, sizeof backup, path);
+    (void)unlink(path);
+    (void)unlink(backup);
+    MW_CHECK(write_text(path, "", 0644) == MW_OK);
+
+    memset(&rc, 0, sizeof rc);
+    MW_CHECK(mw_rc_capture(&rc, path) == MW_OK);
+    MW_CHECK(rc.kind == MW_RC_FILE);
+    MW_CHECK(rc.len == 0);
+
+    MW_CHECK(getrlimit(RLIMIT_FSIZE, &old) == 0);
+    lim = old;
+    lim.rlim_cur = 32;
+    if (lim.rlim_max != RLIM_INFINITY && lim.rlim_cur > lim.rlim_max)
+        lim.rlim_cur = lim.rlim_max;
+    if (lim.rlim_cur < 32) {
+        mw_rc_free(&rc);
+        return; /* cannot make the limit small enough on this host */
+    }
+    old_handler = signal(SIGXFSZ, SIG_IGN);
+    MW_CHECK(setrlimit(RLIMIT_FSIZE, &lim) == 0);
+    err = mw_rc_point(&rc, "127.0.0.1");
+    MW_CHECK(setrlimit(RLIMIT_FSIZE, &old) == 0);
+    (void)signal(SIGXFSZ, old_handler);
+
+    MW_CHECK(err != MW_OK);
+    MW_CHECK(access(backup, F_OK) != 0);
+    MW_CHECK(file_size(path) == 0);
+    mw_rc_free(&rc);
+}
+
 int main(void)
 {
     char tmpl[] = "/tmp/mw-rc-XXXXXX";
@@ -292,6 +420,9 @@ int main(void)
     test_symlink();
     test_missing();
     test_crash_recovery();
+    test_restore_failure_retry();
+    test_point_failure();
+    test_point_failure_restored();
     test_refusals();
     if (mw_test_failures != 0) {
         fprintf(stderr, "left %s for inspection\n", dir);
@@ -300,6 +431,9 @@ int main(void)
         remove_path("link.conf");
         remove_path("absent.conf");
         remove_path("crash.conf");
+        remove_path("retry.conf");
+        remove_path("pointfail.conf");
+        remove_path("partial.conf");
         remove_path("refuse.conf");
         remove_path("adir");
         (void)rmdir(dir);

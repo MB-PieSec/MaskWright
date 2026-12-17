@@ -239,6 +239,109 @@ static void test_apply_at_cap(void)
     (void)rmdir(tmpl);
 }
 
+/* Counts the log lines that start with prefix. */
+static int count_calls(const char *path, const char *prefix)
+{
+    char line[256];
+    int found = 0;
+    FILE *f = fopen(path, "r");
+
+    if (!f)
+        return 0;
+    while (fgets(line, sizeof line, f) != NULL) {
+        if (strncmp(line, prefix, strlen(prefix)) == 0)
+            found++;
+    }
+    fclose(f);
+    return found;
+}
+
+/* A failed "resolvectl revert" must not be forgotten: the link stays in the
+ * handle and the next revert retries it. */
+static void test_revert_retry(void)
+{
+    static const char table[] =
+        "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\tMTU"
+        "\tWindow\tIRTT\n"
+        "eth0\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n"
+        "eth1\t00000000\t0101A8C0\t0003\t0\t0\t100\t00000000\t0\t0\t0\n";
+    char tmpl[PATH_MAX];
+    char script[512];
+    char calls[512];
+    char newpath[1024];
+    const char *old_path = getenv("PATH");
+    char *saved_path = NULL;
+    mw_resolved *r = NULL;
+    unsigned changed = 99;
+    FILE *f;
+    int n;
+
+    if (old_path) {
+        size_t len = strlen(old_path) + 1;
+
+        saved_path = malloc(len);
+        MW_CHECK(saved_path != NULL);
+        if (saved_path)
+            memcpy(saved_path, old_path, len);
+    }
+    n = snprintf(tmpl, sizeof tmpl, "%s/resolved-retry-XXXXXX",
+                 MW_TEST_TMP_DIR);
+    MW_CHECK(n > 0 && (size_t)n < sizeof tmpl);
+    MW_CHECK(mkdtemp(tmpl) != NULL);
+    n = snprintf(script, sizeof script, "%s/resolvectl", tmpl);
+    MW_CHECK(n > 0 && (size_t)n < sizeof script);
+    n = snprintf(calls, sizeof calls, "%s/calls.log", tmpl);
+    MW_CHECK(n > 0 && (size_t)n < sizeof calls);
+    f = fopen(script, "w");
+    MW_CHECK(f != NULL);
+    if (f) {
+        /* Only the revert of eth1 fails, and only while the env var is set. */
+        MW_CHECK(fprintf(f,
+                         "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\n"
+                         "[ \"$1\" = revert ] && [ \"$2\" = eth1 ] && "
+                         "[ -n \"$MW_RESOLVECTL_FAIL\" ] && exit 1\nexit 0\n",
+                         calls) > 0);
+        MW_CHECK(fclose(f) == 0);
+    }
+    MW_CHECK(chmod(script, 0755) == 0);
+    n = snprintf(newpath, sizeof newpath, "%s:%s", tmpl,
+                 saved_path ? saved_path : "/usr/bin:/bin");
+    MW_CHECK(n > 0 && (size_t)n < sizeof newpath);
+    MW_CHECK(setenv("PATH", newpath, 1) == 0);
+    MW_CHECK(unsetenv("MW_RESOLVECTL_FAIL") == 0);
+
+    MW_CHECK(mw_resolved_open("127.0.0.1", &r) == MW_OK);
+    MW_CHECK(r != NULL);
+    if (r) {
+        MW_CHECK(mw_resolved_apply_tables(r, table, NULL, &changed) == MW_OK);
+        MW_CHECK(changed == 2);
+
+        MW_CHECK(setenv("MW_RESOLVECTL_FAIL", "1", 1) == 0);
+        MW_CHECK(mw_resolved_revert(r) == MW_ERR_IO);
+        MW_CHECK(count_calls(calls, "revert eth0") == 1);
+        MW_CHECK(count_calls(calls, "revert eth1") == 1);
+
+        /* Failure removed: the retry covers the link that was kept. */
+        MW_CHECK(unsetenv("MW_RESOLVECTL_FAIL") == 0);
+        MW_CHECK(mw_resolved_revert(r) == MW_OK);
+        MW_CHECK(count_calls(calls, "revert eth0") == 1);
+        MW_CHECK(count_calls(calls, "revert eth1") == 2);
+
+        /* Nothing is left to revert, so a third call runs nothing. */
+        MW_CHECK(mw_resolved_revert(r) == MW_OK);
+        MW_CHECK(count_calls(calls, "revert eth0") == 1);
+        MW_CHECK(count_calls(calls, "revert eth1") == 2);
+        mw_resolved_close(r);
+    }
+    if (saved_path) {
+        MW_CHECK(setenv("PATH", saved_path, 1) == 0);
+        free(saved_path);
+    }
+    (void)unlink(script);
+    (void)unlink(calls);
+    (void)rmdir(tmpl);
+}
+
 int main(void)
 {
     test_both_families();
@@ -248,6 +351,7 @@ int main(void)
     test_open_checks();
     test_live_tables();
     test_apply_at_cap();
+    test_revert_retry();
     printf("resolved: %d failure(s)\n", mw_test_failures);
     return mw_test_failures == 0 ? 0 : 1;
 }
