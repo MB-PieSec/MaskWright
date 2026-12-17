@@ -122,6 +122,14 @@ target_compile_definitions(test_daemon_dns_runtime PRIVATE
 add_dependencies(test_daemon_dns_runtime ${MW_PRODUCT_SLUG}-daemon)
 add_test(NAME daemon_dns_runtime COMMAND test_daemon_dns_runtime)
 
+add_executable(test_daemon_broadcast test_daemon_broadcast.c)
+target_link_libraries(test_daemon_broadcast PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_daemon_broadcast PRIVATE
+    MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(test_daemon_broadcast ${MW_PRODUCT_SLUG}-daemon)
+add_test(NAME daemon_broadcast COMMAND test_daemon_broadcast)
+
 add_executable(test_launcher test_launcher.c)
 target_link_libraries(test_launcher PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_launcher PRIVATE

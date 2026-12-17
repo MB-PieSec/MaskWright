@@ -238,6 +238,38 @@ int main(void)
         (void)unlink(path3);
     }
 
+    /* Framed receive state resets after each frame (BUG-018): two frames in
+     * one stream must yield "one" then "two", not the first frame twice. */
+    {
+        const char *path4 = MW_TEST_TMP_DIR "/test_ipc_frames.sock";
+        mw_ipc_server *server4 = NULL;
+        mw_ipc_conn *client4 = NULL;
+        mw_ipc_conn *peer4 = NULL;
+        const void *b1 = NULL;
+        const void *b2 = NULL;
+        size_t l1 = 0;
+        size_t l2 = 0;
+
+        MW_CHECK(mw_ipc_server_open(path4, &server4) == MW_OK);
+        MW_CHECK(mw_ipc_client_connect(path4, &client4) == MW_OK);
+        MW_CHECK(mw_ipc_server_accept(server4, &peer4) == MW_OK);
+        if (client4 && peer4) {
+            MW_CHECK(mw_ipc_conn_set_nonblocking(peer4) == MW_OK);
+            MW_CHECK(mw_ipc_conn_send(client4, "one", 3) == MW_OK);
+            MW_CHECK(mw_ipc_conn_send(client4, "two", 3) == MW_OK);
+            MW_CHECK(mw_ipc_conn_recv_nonblocking(peer4, &b1, &l1) == MW_OK);
+            MW_CHECK(l1 == 3 && b1 && memcmp(b1, "one", 3) == 0);
+            MW_CHECK(mw_ipc_conn_recv_nonblocking(peer4, &b2, &l2) == MW_OK);
+            MW_CHECK(l2 == 3 && b2 && memcmp(b2, "two", 3) == 0);
+            MW_CHECK(mw_ipc_conn_recv_nonblocking(peer4, &b1, &l1) ==
+                     MW_ERR_TIMEOUT);
+        }
+        mw_ipc_conn_close(client4);
+        mw_ipc_conn_close(peer4);
+        mw_ipc_server_close(server4);
+        (void)unlink(path4);
+    }
+
     mw_ipc_server_close(server);
     return mw_test_failures ? 1 : 0;
 }

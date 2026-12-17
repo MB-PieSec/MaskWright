@@ -279,6 +279,18 @@ int main(int argc, char **argv)
         }
     }
 
+    /* Direct/manual startup must create and validate /run/<slug> itself
+     * instead of requiring systemd's RuntimeDirectory. Start from no dir. */
+    {
+        char run_dir[64], lock_file[96];
+
+        (void)snprintf(run_dir, sizeof run_dir, "/run/%s", MW_PRODUCT_SLUG);
+        (void)snprintf(lock_file, sizeof lock_file, "/run/%s/daemon.lock",
+                       MW_PRODUCT_SLUG);
+        (void)unlink(lock_file);
+        MW_CHECK(rmdir(run_dir) == 0);
+    }
+
     /* The settings file starts absent, so the daemon keeps its defaults. */
     pid = start_daemon_with_config(socket_path, log_path, profiles_path,
                                    rules_path, apps_path, history_path,
@@ -290,10 +302,22 @@ int main(int argc, char **argv)
         wait_ms(10);
 
     MW_CHECK(status(socket_path, &reply) == 1);
+    if (mw_test_failures)
+        return 1;
     MW_CHECK_STR(ks_state(&reply), "init");
+    {
+        char run_dir[64];
+        struct stat st;
+
+        (void)snprintf(run_dir, sizeof run_dir, "/run/%s", MW_PRODUCT_SLUG);
+        MW_CHECK(stat(run_dir, &st) == 0 && S_ISDIR(st.st_mode));
+        MW_CHECK((st.st_mode & 0777) == 0750);
+    }
 
     /* A subscribed connection remains owned by the poll loop after its ack;
-     * another client must still be served while the subscriber is open. */
+     * another client must still be served while the subscriber is open.
+     * Subscribers are push-only after subscribe: an extra frame is rejected
+     * by closing the connection rather than ignored or parsed. */
     {
         mw_ipc_conn *subscriber = NULL;
         const void *body = NULL;
@@ -303,6 +327,9 @@ int main(int argc, char **argv)
 
         MW_CHECK(mw_ipc_client_connect(socket_path, &subscriber) == MW_OK);
         if (subscriber) {
+            struct pollfd pfd;
+            mw_err extra_rc;
+
             MW_CHECK(mw_ipc_conn_send(
                          subscriber, "{\"id\":44,\"cmd\":\"subscribe\"}",
                          strlen("{\"id\":44,\"cmd\":\"subscribe\"}")) == MW_OK);
@@ -314,6 +341,16 @@ int main(int argc, char **argv)
             } else {
                 MW_CHECK(0);
             }
+            MW_CHECK(mw_ipc_conn_send(
+                         subscriber, "{\"id\":45,\"cmd\":\"status\"}",
+                         strlen("{\"id\":45,\"cmd\":\"status\"}")) == MW_OK);
+            pfd.fd = mw_ipc_conn_fd(subscriber);
+            pfd.events = POLLIN;
+            pfd.revents = 0;
+            MW_CHECK(poll(&pfd, 1, 1000) > 0);
+            MW_CHECK((pfd.revents & (POLLIN | POLLERR | POLLHUP)) != 0);
+            extra_rc = mw_ipc_conn_recv(subscriber, &body, &body_len);
+            MW_CHECK(extra_rc != MW_OK && extra_rc != MW_ERR_TIMEOUT);
             MW_CHECK(status(socket_path, &reply) == 1);
             mw_ipc_conn_close(subscriber);
         }

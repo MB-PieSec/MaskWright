@@ -120,6 +120,19 @@ static int file_contains(const char *path, const char *needle)
     return len >= 0 && strstr(buf, needle) != NULL;
 }
 
+static int bytes_contain(const char *hay, size_t hlen, const char *needle)
+{
+    size_t n = strlen(needle);
+    size_t i;
+
+    if (n > hlen)
+        return 0;
+    for (i = 0; i + n <= hlen; i++)
+        if (memcmp(hay + i, needle, n) == 0)
+            return 1;
+    return 0;
+}
+
 static int path_at(char *out, size_t cap, const char *dir, const char *name)
 {
     int n = snprintf(out, cap, "%s/%s", dir, name);
@@ -193,13 +206,21 @@ static int stop_daemon(pid_t pid)
     return r == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 }
 
-static int write_fake_cli(const char *path, const char *log_path)
+static int write_fake_cli(const char *path, const char *log_path,
+                          const char *fail_path)
 {
     char script[1024];
-    int n = snprintf(script, sizeof script,
+    int n;
+
+    if (fail_path)
+        n = snprintf(script, sizeof script,
+                     "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\n"
+                     "[ -f '%s' ] && exit 1\nexit 0\n",
+                     log_path, fail_path);
+    else
+        n = snprintf(script, sizeof script,
                      "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\nexit 0\n",
                      log_path);
-
     if (n <= 0 || (size_t)n >= sizeof script)
         return 0;
     return write_text_file(path, script, 0755);
@@ -211,7 +232,7 @@ int main(int argc, char **argv)
     char socket_path[256], log_path[256], profiles_path[256];
     char rules_path[256], apps_path[256], history_path[256];
     char config_path[256], resolv_path[256], nm_path[256];
-    char resolv_backup[300], nm_backup[300];
+    char resolv_backup[300], nm_backup[300], nmcli_fail[300];
     char bin_dir[256], nmcli_path[300], nmcli_log[300], resolvectl_log[300];
     char original_resolv[512], path_env[512];
     mw_json_obj reply;
@@ -242,6 +263,7 @@ int main(int argc, char **argv)
      * default route, so resolved normally has no links to touch. */
     if (!path_at(nmcli_path, sizeof nmcli_path, bin_dir, "nmcli") ||
         !path_at(nmcli_log, sizeof nmcli_log, dir, "nmcli.log") ||
+        !path_at(nmcli_fail, sizeof nmcli_fail, dir, "nmcli.fail") ||
         !path_at(resolvectl_log, sizeof resolvectl_log, dir,
                  "resolvectl.log"))
         return 1;
@@ -250,8 +272,8 @@ int main(int argc, char **argv)
 
         if (!path_at(resolvectl_path, sizeof resolvectl_path, bin_dir,
                      "resolvectl") ||
-            !write_fake_cli(nmcli_path, nmcli_log) ||
-            !write_fake_cli(resolvectl_path, resolvectl_log))
+            !write_fake_cli(nmcli_path, nmcli_log, nmcli_fail) ||
+            !write_fake_cli(resolvectl_path, resolvectl_log, NULL))
             return 1;
     }
     i = snprintf(path_env, sizeof path_env, "%s:/usr/bin:/bin", bin_dir);
@@ -425,6 +447,64 @@ int main(int argc, char **argv)
         MW_CHECK(file_contains(config_path, "dns_upstream = 127.0.0.1:14"));
         MW_CHECK(!file_contains(config_path, "dns_upstream = 127.0.0.1:15"));
         (void)close(hold);
+    }
+
+    /* NM reload failure during disable: the forwarder/listener/config stay
+     * active and retryable until the failure is removed; a retry finishes the
+     * restore and clears the saved takeover flag. */
+    if (!write_text_file(nmcli_fail, "x\n", 0644))
+        return 1;
+    MW_CHECK(set_dns(socket_path, 0, 0, "", "") == -1);
+    MW_CHECK(dns_settings(socket_path, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:14");
+    MW_CHECK(file_contains(config_path, "dns_takeover = 1"));
+    MW_CHECK(file_contains(config_path, "dns_upstream = 127.0.0.1:14"));
+    MW_CHECK(file_contains(nm_path, "original nm"));
+    if (unlink(nmcli_fail) != 0)
+        return 1;
+    MW_CHECK(set_dns(socket_path, 0, 0, "", "") == 1);
+    MW_CHECK(dns_settings(socket_path, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 0);
+    MW_CHECK(file_contains(config_path, "dns_takeover = 0"));
+    MW_CHECK(file_contains(resolv_path, "192.0.2.53"));
+    MW_CHECK(file_contains(nm_path, "original nm"));
+
+    /* Shutdown with a failed resolv.conf restore leaves the backup on disk;
+     * the next start recovers the original before taking over again. */
+    MW_CHECK(set_dns(socket_path, 1, 1, "127.0.0.1:53",
+                     "127.0.0.1:15") == 1);
+    MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
+    MW_CHECK(file_contains(config_path, "dns_upstream = 127.0.0.1:15"));
+    MW_CHECK(unlink(resolv_path) == 0);
+    MW_CHECK(mkdir(resolv_path, 0700) == 0);
+    MW_CHECK(stop_daemon(pid));
+    MW_CHECK(access(resolv_backup, F_OK) == 0);
+    MW_CHECK(rmdir(resolv_path) == 0);
+    pid = start_dns_daemon(socket_path, log_path, profiles_path, rules_path,
+                           apps_path, history_path, config_path, resolv_path,
+                           nm_path, 0);
+    MW_CHECK(pid > 0);
+    if (pid <= 0)
+        return 1;
+    MW_CHECK(wait_listen(socket_path));
+    MW_CHECK(dns_settings(socket_path, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:15");
+    MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
+    /* The new backup holds the recovered original, not the old marker. */
+    {
+        char bbuf[4096];
+        long blen = read_file(resolv_backup, bbuf, sizeof bbuf);
+
+        MW_CHECK(blen > 0);
+        if (blen > 0) {
+            MW_CHECK(bytes_contain(bbuf, (size_t)blen, "192.0.2.53"));
+            MW_CHECK(!bytes_contain(bbuf, (size_t)blen, "DNS takeover"));
+        }
     }
 
     (void)kill(pid, SIGTERM);
