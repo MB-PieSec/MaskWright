@@ -216,7 +216,7 @@ mw_err mw_resolved_apply_tables(mw_resolved *r, const char *v4_text,
                 err = MW_ERR_IO;
             continue;
         }
-        if (!known) {
+        if (!known && r->count < MW_RESOLVED_MAX_LINKS) {
             (void)snprintf(r->links[r->count], MW_IFNAME_MAX, "%s", names[i]);
             r->count++;
             n++;

@@ -4,6 +4,8 @@
 #include "mw_test.h"
 #include <mw/err.h>
 #include <mw/ipc.h>
+#include <errno.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -146,13 +148,20 @@ int main(void)
             if (slow) {
                 int fd = mw_ipc_conn_fd(slow);
 
+                /* The server hanging up at its deadline must not kill
+                 * this process with SIGPIPE; EPIPE below is the expected
+                 * hangup once the deadline fires. */
+                (void)signal(SIGPIPE, SIG_IGN);
                 if (write(fd, hdr, sizeof hdr) != (ssize_t)sizeof hdr)
                     sent_ok = 0;
                 for (i = 0; i < 10 && sent_ok; i++) {
                     struct timespec ts = { 0, 250000000L };
                     uint8_t byte = (uint8_t)('a' + i);
+                    ssize_t w = write(fd, &byte, 1);
 
-                    if (write(fd, &byte, 1) != 1)
+                    if (w < 0 && errno == EPIPE)
+                        break;
+                    if (w != 1)
                         sent_ok = 0;
                     (void)nanosleep(&ts, NULL);
                 }

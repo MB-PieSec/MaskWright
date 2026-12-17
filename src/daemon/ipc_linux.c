@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <poll.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -60,12 +61,42 @@ static uint32_t get_u32(const uint8_t *p)
            ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
 
-static mw_err send_all(int fd, const void *buf, size_t len)
+static int64_t mono_ms(void)
+{
+    struct timespec ts;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+/* Arms the socket timeouts to what remains of the whole-message deadline,
+ * so a peer trickling bytes cannot reset the clock per chunk (BUG-018).
+ * Returns 0 when the deadline has already passed. */
+static int arm_deadline(int fd, int64_t deadline_ms)
+{
+    int64_t remain = deadline_ms - mono_ms();
+    struct timeval tv;
+
+    if (remain <= 0)
+        return 0;
+    tv.tv_sec = (time_t)(remain / 1000);
+    tv.tv_usec = (suseconds_t)((remain % 1000) * 1000);
+    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    return 1;
+}
+
+static mw_err send_all(int fd, const void *buf, size_t len, int64_t deadline_ms)
 {
     const uint8_t *p = (const uint8_t *)buf;
 
     while (len > 0) {
-        ssize_t n = send(fd, p, len, MSG_NOSIGNAL);
+        ssize_t n;
+
+        if (!arm_deadline(fd, deadline_ms))
+            return MW_ERR_TIMEOUT;
+        n = send(fd, p, len, MSG_NOSIGNAL);
         if (n < 0) {
             if (errno == EINTR)
                 continue;
@@ -81,12 +112,16 @@ static mw_err send_all(int fd, const void *buf, size_t len)
     return MW_OK;
 }
 
-static mw_err recv_all(int fd, void *buf, size_t len)
+static mw_err recv_all(int fd, void *buf, size_t len, int64_t deadline_ms)
 {
     uint8_t *p = (uint8_t *)buf;
 
     while (len > 0) {
-        ssize_t n = recv(fd, p, len, 0);
+        ssize_t n;
+
+        if (!arm_deadline(fd, deadline_ms))
+            return MW_ERR_TIMEOUT;
+        n = recv(fd, p, len, 0);
         if (n < 0) {
             if (errno == EINTR)
                 continue;
@@ -117,16 +152,6 @@ static void read_peer(int fd, mw_ipc_peer *peer)
     }
 }
 
-static void set_timeouts(int fd)
-{
-    struct timeval tv;
-
-    tv.tv_sec = MW_IPC_TIMEOUT_SEC;
-    tv.tv_usec = 0;
-    (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-    (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
-}
-
 static mw_err conn_new(int fd, mw_ipc_conn **out)
 {
     mw_ipc_conn *conn = mw_calloc(1, sizeof *conn);
@@ -134,7 +159,6 @@ static mw_err conn_new(int fd, mw_ipc_conn **out)
     if (!conn)
         return MW_ERR_NOMEM;
     conn->fd = fd;
-    set_timeouts(fd);
     read_peer(fd, &conn->peer);
     *out = conn;
     return MW_OK;
@@ -369,11 +393,14 @@ mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
 
     put_u16(header, MW_IPC_VERSION);
     put_u32(header + 2, (uint32_t)len);
+    {
+        int64_t deadline = mono_ms() + (int64_t)MW_IPC_TIMEOUT_SEC * 1000;
 
-    rc = send_all(conn->fd, header, sizeof header);
-    if (rc != MW_OK || len == 0)
-        return rc;
-    return send_all(conn->fd, body, len);
+        rc = send_all(conn->fd, header, sizeof header, deadline);
+        if (rc != MW_OK || len == 0)
+            return rc;
+        return send_all(conn->fd, body, len, deadline);
+    }
 }
 
 mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
@@ -387,29 +414,33 @@ mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
     *body = NULL;
     *len = 0;
 
-    rc = recv_all(conn->fd, header, sizeof header);
-    if (rc != MW_OK)
-        return rc;
-    if (get_u16(header) != MW_IPC_VERSION)
-        return MW_ERR_PARSE;
+    {
+        int64_t deadline = mono_ms() + (int64_t)MW_IPC_TIMEOUT_SEC * 1000;
 
-    size = get_u32(header + 2);
-    if (size > MW_IPC_MAX_BODY)
-        return MW_ERR_RANGE;
-
-    if ((size_t)size > conn->cap) {
-        size_t want = size ? (size_t)size : 1;
-        uint8_t *grown = mw_realloc_array(conn->buf, want, 1);
-        if (!grown)
-            return MW_ERR_NOMEM;
-        conn->buf = grown;
-        conn->cap = want;
-    }
-
-    if (size > 0) {
-        rc = recv_all(conn->fd, conn->buf, size);
+        rc = recv_all(conn->fd, header, sizeof header, deadline);
         if (rc != MW_OK)
             return rc;
+        if (get_u16(header) != MW_IPC_VERSION)
+            return MW_ERR_PARSE;
+
+        size = get_u32(header + 2);
+        if (size > MW_IPC_MAX_BODY)
+            return MW_ERR_RANGE;
+
+        if ((size_t)size > conn->cap) {
+            size_t want = size ? (size_t)size : 1;
+            uint8_t *grown = mw_realloc_array(conn->buf, want, 1);
+            if (!grown)
+                return MW_ERR_NOMEM;
+            conn->buf = grown;
+            conn->cap = want;
+        }
+
+        if (size > 0) {
+            rc = recv_all(conn->fd, conn->buf, size, deadline);
+            if (rc != MW_OK)
+                return rc;
+        }
     }
 
     *body = conn->buf;

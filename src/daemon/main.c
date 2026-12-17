@@ -44,6 +44,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -631,8 +632,10 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
                  "{\"id\":%llu,\"ok\":1,\"enabled\":%d,"
                  "\"auto_resume\":%u",
                  (unsigned long long)id, d->ks_enabled, d->auto_resume);
-    if (n < 0 || (size_t)n >= sizeof buf)
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "settings reply too large");
         return;
+    }
     used = (size_t)n;
     if (d->ks_enabled) {
         n = snprintf(buf + used, sizeof buf - used,
@@ -641,43 +644,57 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
                      mw_ksctl_expected(&d->ksctl)->address,
                      d->nft_cfg.allow_lan, d->nft_cfg.ipv6_allow_tunnel,
                      d->nft_cfg.pin_count);
-        if (n < 0 || (size_t)n >= sizeof buf - used)
+        if (n < 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "settings reply too large");
             return;
+        }
         used += (size_t)n;
     } else {
         n = snprintf(buf + used, sizeof buf - used,
                      ",\"expected\":\"\",\"allow_lan\":%d,"
                      "\"allow_ipv6_tunnel\":%d,\"pin_count\":0",
                      d->nft_cfg.allow_lan, d->nft_cfg.ipv6_allow_tunnel);
-        if (n < 0 || (size_t)n >= sizeof buf - used)
+        if (n < 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "settings reply too large");
             return;
+        }
         used += (size_t)n;
     }
     for (i = 0; d->ks_enabled && i < (int)d->nft_cfg.pin_count; i++) {
         const mw_nft_pin *pin = &d->nft_cfg.pins[i];
 
-        if (mw_nft_pin_format(pin, pin_text, sizeof pin_text) != MW_OK)
+        if (mw_nft_pin_format(pin, pin_text, sizeof pin_text) != MW_OK) {
+            reply_error(d, conn, id, "settings reply too large");
             return;
+        }
         n = snprintf(buf + used, sizeof buf - used,
                      ",\"pin%u\":\"%s\"", (unsigned)i, pin_text);
-        if (n < 0 || (size_t)n >= sizeof buf - used)
+        if (n < 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "settings reply too large");
             return;
+        }
         used += (size_t)n;
     }
     n = snprintf(buf + used, sizeof buf - used, ",\"exempt_count\":%zu",
                  d->nft_cfg.exempt_count);
-    if (n < 0 || (size_t)n >= sizeof buf - used)
+    if (n < 0 || (size_t)n >= sizeof buf - used) {
+        reply_error(d, conn, id, "settings reply too large");
         return;
+    }
     used += (size_t)n;
     for (i = 0; i < (int)d->nft_cfg.exempt_count; i++) {
         n = snprintf(buf + used, sizeof buf - used, ",\"exempt%u\":\"%s\"",
                      (unsigned)i, d->nft_cfg.exempt[i]);
-        if (n < 0 || (size_t)n >= sizeof buf - used)
+        if (n < 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "settings reply too large");
             return;
+        }
         used += (size_t)n;
     }
-    if (used + 2 > sizeof buf)
+    if (used + 2 > sizeof buf) {
+        reply_error(d, conn, id, "settings reply too large");
         return;
+    }
     buf[used++] = '}';
     buf[used] = '\0';
     (void)mw_ipc_conn_send(conn, buf, used);
@@ -713,20 +730,26 @@ static void reply_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
                  (unsigned long long)id, d->reconnect.enabled,
                  d->reconnect.argc, d->reconnect.attempts,
                  d->reconnect.last_ok, age);
-    if (n < 0 || (size_t)n >= sizeof buf)
+    if (n < 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "reconnect settings reply too large");
         return;
+    }
     used = (size_t)n;
     for (i = 0; i < d->reconnect.argc; i++) {
         json_escape(arg, sizeof arg, d->reconnect.args[i],
                     strlen(d->reconnect.args[i]));
         n = snprintf(buf + used, sizeof buf - used, ",\"arg%zu\":\"%s\"", i,
                      arg);
-        if (n < 0 || (size_t)n >= sizeof buf - used)
+        if (n < 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "reconnect settings reply too large");
             return;
+        }
         used += (size_t)n;
     }
-    if (used + 2 > sizeof buf)
+    if (used + 2 > sizeof buf) {
+        reply_error(d, conn, id, "reconnect settings reply too large");
         return;
+    }
     buf[used++] = '}';
     buf[used] = '\0';
     (void)mw_ipc_conn_send(conn, buf, used);
@@ -2389,7 +2412,7 @@ static void reply_sites(struct daemon *d, mw_ipc_conn *conn,
                            d->history.sites[i].host,
                            d->history.sites[i].ip);
 
-        if (len < 0 || used + (size_t)len > sizeof chunk)
+        if (len < 0 || used + (size_t)len + 1 > sizeof chunk)
             break;
         memcpy(chunk + used, line, (size_t)len);
         used += (size_t)len;
@@ -4035,16 +4058,20 @@ static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
                  "{\"id\":%llu,\"ok\":1,\"enabled\":%d,\"count\":%zu",
                  (unsigned long long)id, d->reputation_enabled,
                  d->reputation_count);
-    if (n <= 0 || (size_t)n >= sizeof buf)
+    if (n <= 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, "reputation settings reply too large");
         return;
+    }
     used = (size_t)n;
     for (i = 0; i < d->reputation_count; i++) {
         json_escape(escaped, sizeof escaped, d->reputation_urls[i],
                     strlen(d->reputation_urls[i]));
         n = snprintf(buf + used, sizeof buf - used, ",\"url%zu\":\"%s\"", i,
                      escaped);
-        if (n < 0 || (size_t)n >= sizeof buf - used)
+        if (n < 0 || (size_t)n >= sizeof buf - used) {
+            reply_error(d, conn, id, "reputation settings reply too large");
             return;
+        }
         used += (size_t)n;
     }
     json_escape(detail, sizeof detail, d->reputation.detail,
@@ -4054,8 +4081,10 @@ static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
                  "\"checked\":%d,\"age\":%llu,\"at\":%llu}",
                  state, detail, d->reputation.ip,
                  d->reputation.at != 0, age, d->reputation.at);
-    if (n <= 0 || (size_t)n >= sizeof buf - used)
+    if (n <= 0 || (size_t)n >= sizeof buf - used) {
+        reply_error(d, conn, id, "reputation settings reply too large");
         return;
+    }
     (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
 }
 
@@ -4216,6 +4245,7 @@ int main(int argc, char **argv)
     int flags_interval = 0;
     sigset_t stop_set;
     int signal_fd;
+    int lock_fd = -1;
     int exit_code = EXIT_SUCCESS;
     int netmon_index = -1;
     int i;
@@ -4546,6 +4576,35 @@ int main(int argc, char **argv)
             return EXIT_FAILURE;
         }
         socket_path = default_socket;
+    }
+    /* Single-instance guard (BUG-033): hold an flock on <socket>.lock for
+     * the process lifetime, taken before any rules/timezone state is
+     * touched, so a second daemon refuses to start instead of unlinking
+     * the live socket out from under the first instance. */
+    {
+        char lock_path[PATH_MAX];
+        int lock_n = snprintf(lock_path, sizeof lock_path, "%s.lock",
+                              socket_path);
+
+        if (lock_n < 0 || (size_t)lock_n >= sizeof lock_path) {
+            fprintf(stderr, "%s-daemon: lock path too long\n",
+                    MW_PRODUCT_SLUG);
+            return EXIT_FAILURE;
+        }
+        lock_fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, 0660);
+        if (lock_fd < 0) {
+            fprintf(stderr, "%s-daemon: cannot open lock file %s: %s\n",
+                    MW_PRODUCT_SLUG, lock_path, strerror(errno));
+            return EXIT_FAILURE;
+        }
+        if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+            fprintf(stderr,
+                    "%s-daemon: another instance is already running "
+                    "(lock %s)\n",
+                    MW_PRODUCT_SLUG, lock_path);
+            (void)close(lock_fd);
+            return EXIT_FAILURE;
+        }
     }
     if (!log_path) {
         if (snprintf(default_log, sizeof default_log, "/var/log/%s/events.log",
