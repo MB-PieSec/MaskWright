@@ -162,6 +162,16 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | F2   | Changelog and version                                                   | pending     |
 | F3   | Final regression                                                        | pending     |
 
+## Fix-phase review queue
+
+Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
+`unreviewed` and `reworked-awaiting-rereview` are set by the owner/reviewer.
+
+| Batch | Status |
+| --- | --- |
+| Batch A | confirmed |
+| Batch B | unreviewed |
+
 ## Open decisions
 
 These are owner decisions; the agent must not guess them (AGENTS.md §15).
