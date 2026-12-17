@@ -1532,6 +1532,68 @@ int main(void)
         MW_CHECK(mw_json_uint(&reply, "total", &value) && value == 0);
     }
 
+    /* Page-boundary chunk fill (BUG-034): history lines summing to
+     * exactly the reply chunk capacity must not overrun it. 15 records
+     * of 133 bytes plus a final record sized to fill the chunk exactly;
+     * the reply must page at 15 and the daemon stay alive. */
+    {
+        char host[128];
+        const char *stored = NULL;
+        uint64_t value = 0;
+        size_t chunk_cap = (MW_JSON_STR_MAX - 2) / 2;
+        size_t last_len = chunk_cap - 15 * (120 + 13) - 13;
+        int hi;
+        mw_history store2;
+
+        (void)kill(pid, SIGTERM);
+        MW_CHECK(waitpid(pid, &status_code, 0) == pid);
+        MW_CHECK(mw_history_open(&store2, history_path) == MW_OK);
+        MW_CHECK(mw_history_unlock(&store2, "test passphrase") == MW_OK);
+        for (hi = 0; hi < 15; hi++) {
+            int pos = snprintf(host, sizeof host, "h%02d", hi);
+
+            MW_CHECK(pos == 3);
+            memset(host + pos, 'a', 120 - 8 - (size_t)pos);
+            memcpy(host + 112, ".example", 8);
+            host[120] = '\0';
+            MW_CHECK(strlen(host) == 120);
+            MW_CHECK(mw_history_put(&store2, host, "203.0.113.7") == MW_OK);
+        }
+        {
+            int pos = snprintf(host, sizeof host, "h99");
+
+            MW_CHECK(pos == 3);
+            MW_CHECK(last_len >= 12 && last_len < sizeof host);
+            memset(host + pos, 'a', last_len - 8 - (size_t)pos);
+            memcpy(host + (last_len - 8), ".example", 8);
+            host[last_len] = '\0';
+            MW_CHECK(strlen(host) == last_len);
+            MW_CHECK(mw_history_put(&store2, host, "203.0.113.7") == MW_OK);
+        }
+        MW_CHECK(mw_history_save(&store2) == MW_OK);
+        MW_CHECK(mw_history_lock(&store2) == MW_OK);
+        pid = start_daemon_with_config(socket_path, log_path, profiles_path,
+                                       rules_path, apps_path, history_path,
+                                       config_path);
+        MW_CHECK(pid > 0);
+        if (pid <= 0)
+            return 1;
+        for (i = 0; i < 200 && access(socket_path, F_OK) != 0; i++)
+            wait_ms(10);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":14,\"cmd\":\"unlock-history\","
+                           "\"passphrase_hex\":\"746573742070617373706872617365\"}",
+                           14, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":18,\"cmd\":\"history-sites\","
+                           "\"offset\":0}", 18, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "total", &value) && value == 16);
+        MW_CHECK(mw_json_uint(&reply, "next", &value) && value == 15);
+        stored = mw_json_str(&reply, "chunk");
+        MW_CHECK(stored && strlen(stored) == 15 * 133);
+        MW_CHECK(status(socket_path, &reply) == 1);
+    }
+
     {
         const char *periods;
 
@@ -1821,6 +1883,49 @@ int main(void)
         (void)unlink(socket2);
         (void)unlink(log2);
         (void)unlink(config2);
+    }
+
+    /* Single-instance guard (BUG-033): a second daemon on the same
+     * socket must refuse to start and leave the first instance serving. */
+    {
+        char log3[256];
+        pid_t pid2;
+        int exited = 0;
+        int wst = 0;
+        int wi;
+        int nn2 = snprintf(log3, sizeof log3, "%s/second.log", dir);
+
+        MW_CHECK(nn2 > 0 && (size_t)nn2 < sizeof log3);
+        pid2 = fork();
+        if (pid2 == 0) {
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path,
+                  "--log", log3, "--profiles", profiles_path, "--rules",
+                  rules_path, "--apps", apps_path, "--history",
+                  history_path, "--config", config_path, "--kill-switch",
+                  "--expect-ip", "198.51.100.7", "--auto-resume", "30",
+                  "--fw-backend", "mock", (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(pid2 > 0);
+        if (pid2 > 0) {
+            for (wi = 0; wi < 200 && !exited; wi++) {
+                pid_t r = waitpid(pid2, &wst, WNOHANG);
+
+                if (r == pid2)
+                    exited = 1;
+                else
+                    wait_ms(10);
+            }
+            MW_CHECK(exited);
+            if (exited)
+                MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) != 0);
+            else {
+                (void)kill(pid2, SIGKILL);
+                (void)waitpid(pid2, &wst, 0);
+            }
+        }
+        MW_CHECK(status(socket_path, &reply) == 1);
+        (void)unlink(log3);
     }
 
     (void)kill(pid, SIGTERM);

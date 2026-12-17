@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -104,6 +105,66 @@ int main(void)
 
     MW_CHECK(waitpid(child, &status, 0) == child);
     MW_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+
+    /* Slow-trickle client (BUG-018): a frame dribbled in over >2 s must
+     * fail at the whole-message deadline, not succeed once every byte
+     * finally arrives (the old per-recv timeout reset on each byte). */
+    {
+        const char *path2 = MW_TEST_TMP_DIR "/test_ipc_slow.sock";
+        mw_ipc_server *server2 = NULL;
+
+        MW_CHECK(mw_ipc_server_open(path2, &server2) == MW_OK);
+        child = fork();
+        if (child == 0) {
+            mw_ipc_conn *peer = NULL;
+            struct timespec t0, t1;
+            mw_err rc;
+            long elapsed_ms;
+
+            if (mw_ipc_server_accept(server2, &peer) != MW_OK)
+                _exit(2);
+            (void)clock_gettime(CLOCK_MONOTONIC, &t0);
+            rc = mw_ipc_conn_recv(peer, &body, &len);
+            (void)clock_gettime(CLOCK_MONOTONIC, &t1);
+            elapsed_ms = (long)(t1.tv_sec - t0.tv_sec) * 1000 +
+                         (t1.tv_nsec - t0.tv_nsec) / 1000000;
+            mw_ipc_conn_close(peer);
+            mw_ipc_server_close(server2);
+            _exit(rc == MW_ERR_TIMEOUT && elapsed_ms >= 1500 &&
+                          elapsed_ms < 3500
+                      ? 0
+                      : 3);
+        }
+        MW_CHECK(child > 0);
+        if (child > 0) {
+            mw_ipc_conn *slow = NULL;
+            uint8_t hdr[6] = { 0, 1, 0, 0, 0, 10 };
+            int sent_ok = 1;
+            int i;
+
+            MW_CHECK(mw_ipc_client_connect(path2, &slow) == MW_OK);
+            if (slow) {
+                int fd = mw_ipc_conn_fd(slow);
+
+                if (write(fd, hdr, sizeof hdr) != (ssize_t)sizeof hdr)
+                    sent_ok = 0;
+                for (i = 0; i < 10 && sent_ok; i++) {
+                    struct timespec ts = { 0, 250000000L };
+                    uint8_t byte = (uint8_t)('a' + i);
+
+                    if (write(fd, &byte, 1) != 1)
+                        sent_ok = 0;
+                    (void)nanosleep(&ts, NULL);
+                }
+                mw_ipc_conn_close(slow);
+            }
+            MW_CHECK(sent_ok);
+            MW_CHECK(waitpid(child, &status, 0) == child);
+            MW_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        }
+        mw_ipc_server_close(server2);
+        (void)unlink(path2);
+    }
 
     mw_ipc_server_close(server);
     return mw_test_failures ? 1 : 0;

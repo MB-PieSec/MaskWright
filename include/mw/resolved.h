@@ -31,6 +31,12 @@ mw_err mw_resolved_open(const char *nameserver, mw_resolved **out);
  * returned while the successes stay recorded for revert(). */
 mw_err mw_resolved_apply(mw_resolved *r, unsigned *changed);
 
+/* mw_resolved_apply over caller-supplied table texts instead of /proc:
+ * the same code path, so the apply loop (including its link cap) is
+ * testable with crafted tables and a fake resolvectl. */
+mw_err mw_resolved_apply_tables(mw_resolved *r, const char *v4_text,
+                                const char *v6_text, unsigned *changed);
+
 /* Puts the transient DNS of every interface apply() changed back. */
 mw_err mw_resolved_revert(mw_resolved *r);
 

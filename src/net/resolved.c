@@ -180,11 +180,10 @@ mw_err mw_resolved_open(const char *nameserver, mw_resolved **out)
     return MW_OK;
 }
 
-mw_err mw_resolved_apply(mw_resolved *r, unsigned *changed)
+mw_err mw_resolved_apply_tables(mw_resolved *r, const char *v4_text,
+                                const char *v6_text, unsigned *changed)
 {
     char names[MW_RESOLVED_MAX_LINKS][MW_IFNAME_MAX];
-    char *v4 = NULL;
-    char *v6 = NULL;
     size_t found;
     size_t i;
     size_t j;
@@ -195,12 +194,7 @@ mw_err mw_resolved_apply(mw_resolved *r, unsigned *changed)
         *changed = 0;
     if (!r)
         return MW_ERR_INVALID;
-    if (read_proc("/proc/net/route", &v4) != MW_OK)
-        return MW_ERR_IO;
-    (void)read_proc("/proc/net/ipv6_route", &v6); /* absent without IPv6 */
-    found = mw_resolved_scan(v4, v6, names, MW_RESOLVED_MAX_LINKS);
-    free(v4);
-    free(v6);
+    found = mw_resolved_scan(v4_text, v6_text, names, MW_RESOLVED_MAX_LINKS);
 
     for (i = 0; i < found; i++) {
         const char *argv[5];
@@ -230,6 +224,23 @@ mw_err mw_resolved_apply(mw_resolved *r, unsigned *changed)
     }
     if (changed)
         *changed = n;
+    return err;
+}
+
+mw_err mw_resolved_apply(mw_resolved *r, unsigned *changed)
+{
+    char *v4 = NULL;
+    char *v6 = NULL;
+    mw_err err;
+
+    if (!r)
+        return MW_ERR_INVALID;
+    if (read_proc("/proc/net/route", &v4) != MW_OK)
+        return MW_ERR_IO;
+    (void)read_proc("/proc/net/ipv6_route", &v6); /* absent without IPv6 */
+    err = mw_resolved_apply_tables(r, v4, v6, changed);
+    free(v4);
+    free(v6);
     return err;
 }
 

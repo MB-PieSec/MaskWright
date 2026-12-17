@@ -2,10 +2,16 @@
  * dedupe between v4 and v6, the UP-flag filter and the cap. No root, no
  * network, no resolvectl. */
 
+#define _POSIX_C_SOURCE 200809L
+
 #include "mw_test.h"
 #include <mw/resolved.h>
 #include <net/if.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 /* /proc/net/route as the kernel prints it: hex, destination 0 + mask 0 is the
  * default route. The header, a subnet route and a down default must be ignored. */
@@ -121,6 +127,87 @@ static void test_live_tables(void)
         MW_CHECK(if_nametoindex(names[i]) != 0);
 }
 
+/* Apply at the link cap (BUG-042): a full handle presented with a disjoint
+ * set of default-route links must not write past links[MW_RESOLVED_MAX].
+ * Uses a fake resolvectl (exit 0) and crafted tables. */
+static void build_table(char *buf, size_t cap, const char *prefix)
+{
+    size_t used = 0;
+    int i, n;
+
+    n = snprintf(buf, cap, "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse"
+                           "\tMetric\tMask\tMTU\tWindow\tIRTT\n");
+    if (n < 0)
+        return;
+    used = (size_t)n;
+    for (i = 0; i < MW_RESOLVED_MAX_LINKS; i++) {
+        n = snprintf(buf + used, cap - used,
+                     "%s%02d\t00000000\t0101A8C0\t0003\t0\t0\t100\t"
+                     "00000000\t0\t0\t0\n",
+                     prefix, i);
+        if (n < 0 || (size_t)n >= cap - used)
+            return;
+        used += (size_t)n;
+    }
+}
+
+static void test_apply_at_cap(void)
+{
+    char tmpl[] = "/tmp/resolved-test-XXXXXX";
+    char script[512];
+    char newpath[1024];
+    char v4a[8192], v4b[8192];
+    const char *old_path = getenv("PATH");
+    char *saved_path = NULL;
+    mw_resolved *r = NULL;
+    unsigned changed = 99;
+    FILE *f;
+    int n;
+
+    if (old_path) {
+        size_t len = strlen(old_path) + 1;
+
+        saved_path = malloc(len);
+        MW_CHECK(saved_path != NULL);
+        if (saved_path)
+            memcpy(saved_path, old_path, len);
+    }
+    MW_CHECK(mkdtemp(tmpl) != NULL);
+    n = snprintf(script, sizeof script, "%s/resolvectl", tmpl);
+    MW_CHECK(n > 0 && (size_t)n < sizeof script);
+    f = fopen(script, "w");
+    MW_CHECK(f != NULL);
+    if (f) {
+        MW_CHECK(fputs("#!/bin/sh\nexit 0\n", f) >= 0);
+        MW_CHECK(fclose(f) == 0);
+    }
+    MW_CHECK(chmod(script, 0755) == 0);
+    n = snprintf(newpath, sizeof newpath, "%s:%s", tmpl,
+                 saved_path ? saved_path : "/usr/bin:/bin");
+    MW_CHECK(n > 0 && (size_t)n < sizeof newpath);
+    MW_CHECK(setenv("PATH", newpath, 1) == 0);
+
+    build_table(v4a, sizeof v4a, "eth");
+    build_table(v4b, sizeof v4b, "wlan");
+    MW_CHECK(mw_resolved_open("127.0.0.1", &r) == MW_OK);
+    MW_CHECK(r != NULL);
+    if (r) {
+        MW_CHECK(mw_resolved_apply_tables(r, v4a, NULL, &changed) == MW_OK);
+        MW_CHECK(changed == MW_RESOLVED_MAX_LINKS);
+        changed = 99;
+        MW_CHECK(mw_resolved_apply_tables(r, v4b, NULL, &changed) == MW_OK);
+        MW_CHECK(changed == 0);
+        MW_CHECK(mw_resolved_revert(r) == MW_OK);
+        mw_resolved_close(r);
+    }
+    if (saved_path) {
+        MW_CHECK(setenv("PATH", saved_path, 1) == 0);
+        free(saved_path);
+    }
+    (void)unlink(script);
+    (void)rmdir(tmpl);
+}
+
 int main(void)
 {
     test_both_families();
@@ -129,6 +216,7 @@ int main(void)
     test_cap();
     test_open_checks();
     test_live_tables();
+    test_apply_at_cap();
     printf("resolved: %d failure(s)\n", mw_test_failures);
     return mw_test_failures == 0 ? 0 : 1;
 }
