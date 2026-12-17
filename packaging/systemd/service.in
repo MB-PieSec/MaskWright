@@ -28,7 +28,12 @@ RestartSec=1
 # /var/log/<slug>/events.log. ProtectSystem blocks writes elsewhere; nft only
 # needs netlink and the private /tmp for its atomic ruleset file.
 RuntimeDirectory=@MW_PRODUCT_SLUG@
+RuntimeDirectoryMode=0770
 LogsDirectory=@MW_PRODUCT_SLUG@
+# Socket group (BUG-021): the daemon keeps euid root for nft but runs with
+# this egid (created by the sysusers.d fragment), so the 0660 socket is
+# reachable by group members. Per-uid authorization is --users/TD2.
+Group=@MW_PRODUCT_SLUG@
 PrivateTmp=yes
 ProtectSystem=strict
 ProtectHome=yes

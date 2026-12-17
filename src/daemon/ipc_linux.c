@@ -169,6 +169,8 @@ mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out)
     struct stat st;
     size_t path_len;
     int fd;
+    int bound = 0;
+    mode_t old_umask;
 
     if (!path || !out)
         return MW_ERR_INVALID;
@@ -197,8 +199,18 @@ mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out)
     } else if (errno != ENOENT) {
         goto fail;
     }
-    if (bind(fd, (struct sockaddr *)&addr, addr_len) != 0)
+    /* Bind under a restrictive umask so the socket is never visible with
+     * wider permissions than 0660 (the chmod below is then just a belt);
+     * any failure after bind removes the path again. The lstat/unlink
+     * above still races a hostile replacement in a shared directory,
+     * bounded by the runtime directory being daemon-owned in installs. */
+    old_umask = umask(0117);
+    if (bind(fd, (struct sockaddr *)&addr, addr_len) != 0) {
+        (void)umask(old_umask);
         goto fail;
+    }
+    (void)umask(old_umask);
+    bound = 1;
     if (chmod(path, 0660) != 0)
         goto fail;
     if (listen(fd, MW_IPC_BACKLOG) != 0)
@@ -210,6 +222,8 @@ mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out)
     return MW_OK;
 
 fail:
+    if (bound)
+        (void)unlink(path);
     if (fd >= 0)
         close(fd);
     free(server);

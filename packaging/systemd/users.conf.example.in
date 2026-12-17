@@ -1,0 +1,7 @@
+# @MW_PRODUCT_NAME@ daemon IPC allow-list: one uid per line.
+# Copy to /etc/@MW_PRODUCT_SLUG@/users.conf and add the uid of every user
+# allowed to talk to the daemon (UI, CLI, native host). Root is always
+# allowed. Lines starting with # are comments. The daemon reads this file
+# once at startup; restart it after editing.
+# Example (replace 1000 with your uid from `id -u`):
+# 1000

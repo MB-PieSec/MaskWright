@@ -306,6 +306,12 @@ configure_file(
     packaging/native-messaging/firefox.json.in
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.firefox.json
 )
+configure_file(
+    packaging/systemd/sysusers.in
+    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.sysusers)
+configure_file(
+    packaging/systemd/users.conf.example.in
+    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-users.conf.example)
 
 # Browser extension (Tier 3, M10+): manifests are generated from templates
 # (product name/ids come from the variables above, never literals in the
@@ -424,6 +430,12 @@ install(TARGETS ${MW_PRODUCT_SLUG}-native-host
         RUNTIME DESTINATION ${CMAKE_INSTALL_LIBEXECDIR})
 install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.service
         DESTINATION lib/systemd/system)
+install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.sysusers
+        DESTINATION lib/sysusers.d
+        RENAME ${MW_PRODUCT_SLUG}.conf)
+install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-users.conf.example
+        DESTINATION /etc/${MW_PRODUCT_SLUG}
+        RENAME users.conf.example)
 install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.firefox.json
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/mozilla/native-messaging-hosts
         RENAME ${MW_PRODUCT_SLUG}_native_host.json)

@@ -7,10 +7,12 @@
  *
  * The host is a validating relay, not a translator: a message must be one
  * flat JSON object (the daemon's own parser shape) carrying a string "cmd"
- * and a numeric "id"; it is then forwarded to the daemon byte for byte over
- * the usual IPC, and the daemon's reply (id checked) is sent back. The
- * daemon re-validates everything, so a hostile extension page cannot get
- * more than the daemon would accept from any other client. One daemon
+ * and a numeric "id", the cmd must be one of the four browser commands
+ * the extension sends, and it is then forwarded to the daemon byte for
+ * byte over the usual IPC, and the daemon's reply (id checked) is sent
+ * back. The daemon re-validates everything and authenticates the peer
+ * uid (TD2), so a hostile extension page gets only those four commands,
+ * only from an authorized uid. One daemon
  * connection per message, like the launcher's.
  *
  * Chromium launches the host with the extension origin as argv[1]; Firefox
@@ -192,6 +194,27 @@ int main(int argc, char **argv)
             if (reply_error(id, "invalid message") != 0)
                 return 1;
             continue;
+        }
+        /* Least privilege (BUG-024): the extension only ever sends these
+         * four commands; anything else is refused here, before the daemon
+         * connection is opened. */
+        {
+            static const char *const allowed[] = {
+                "browser-context", "site-visit", "site-action",
+                "browser-status",
+            };
+            size_t ai;
+            int allowed_cmd = 0;
+
+            for (ai = 0; ai < sizeof allowed / sizeof allowed[0]; ai++) {
+                if (strcmp(cmd, allowed[ai]) == 0)
+                    allowed_cmd = 1;
+            }
+            if (!allowed_cmd) {
+                if (reply_error(id, "invalid message") != 0)
+                    return 1;
+                continue;
+            }
         }
         if (handle_message(socket_path, body, len, id) != 0)
             return 1;

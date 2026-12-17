@@ -129,6 +129,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | B11  | Audit: Windows code (static only)                                       | confirmed   |
 | B12  | Audit: the tests themselves                                             | confirmed   |
 | B13  | Audit: docs vs reality                                                  | confirmed   |
+| Fix-A | Fix batch A: IPC peer authorization (BUG-015/021/023/024)              | confirmed   |
 | C1   | Sanitizer and valgrind runs                                             | pending     |
 | C2   | Fuzzing beyond IPC/JSON                                                 | pending     |
 | C3   | IPC abuse tests                                                         | pending     |

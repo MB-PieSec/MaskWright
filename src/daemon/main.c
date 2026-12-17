@@ -52,6 +52,7 @@
 #include <unistd.h>
 
 #define MW_MAX_SUBS          8
+#define MW_USERS_MAX         256 /* IPC allow-list uids (TD2) */
 #define MW_CHECK_INTERVAL_MS 5000
 #define MW_EVENT_DELAY_MS    1000
 /* Ring of finished unsafe periods (M5.11). 32 lines keep the IPC reply far
@@ -208,6 +209,15 @@ struct daemon {
     int64_t check_interval_ms; /* fallback poll when no netlink event */
     /* Settings persistence (M5.9): empty disables loading/saving. */
     char config_path[PATH_MAX];
+    /* IPC peer authorization (TD2, BUG-015): uids allowed on the daemon
+     * socket besides root, loaded once at startup from --users (default
+     * /etc/<slug>/users.conf when present). users_strict means a file
+     * governs: no same-euid fallback (the dev/test convenience when no
+     * file exists). */
+    uid_t allow_uids[MW_USERS_MAX];
+    size_t users_count;
+    int users_strict;
+    uid_t daemon_euid;
     /* UI appearance (R7b1). The daemon only stores it; the UI applies it. */
     int ui_theme;  /* 0 light, 1 dark, 2 follow the system */
     int ui_accent; /* index into the UI's accent list */
@@ -275,6 +285,10 @@ static void usage(void)
             MW_ENDPOINT_MAX, MW_POLL_MIN_S, MW_POLL_MAX_S,
             MW_CHECK_INTERVAL_MS / 1000, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
+            MW_PRODUCT_SLUG);
+    fprintf(stderr,
+            "  --users is the IPC allow-list file (one uid per line; "
+            "default /etc/%s/users.conf when present).\n",
             MW_PRODUCT_SLUG);
 }
 
@@ -2618,6 +2632,83 @@ static void reply_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
 static void handle_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
                                        const mw_json_obj *req, uint64_t id);
 
+/* Loads the IPC allow-list (one decimal uid per line, '#' comments and
+ * blank lines ignored). An explicit file that cannot be read or parsed
+ * is fatal; the default file is fatal only when present-but-broken —
+ * absent means the non-strict fallback (root + daemon euid). */
+static int load_users(struct daemon *d, const char *path, int explicit)
+{
+    FILE *fp;
+    char line[128];
+
+    fp = fopen(path, "r");
+    if (!fp) {
+        if (!explicit && errno == ENOENT)
+            return 0;
+        fprintf(stderr, "%s-daemon: cannot open users file %s: %s\n",
+                MW_PRODUCT_SLUG, path, strerror(errno));
+        return -1;
+    }
+    d->users_strict = 1;
+    d->users_count = 0;
+    while (fgets(line, sizeof line, fp)) {
+        char *p = line;
+        char *end;
+        unsigned long v;
+
+        while (*p == ' ' || *p == '\t')
+            p++;
+        if (*p == '\0' || *p == '\n' || *p == '\r' || *p == '#')
+            continue;
+        errno = 0;
+        v = strtoul(p, &end, 10);
+        if (errno != 0 || end == p || v > 4294967294UL) {
+            fprintf(stderr, "%s-daemon: bad uid in %s\n",
+                    MW_PRODUCT_SLUG, path);
+            (void)fclose(fp);
+            return -1;
+        }
+        while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
+            end++;
+        if (*end != '\0' && *end != '#') {
+            fprintf(stderr, "%s-daemon: bad uid in %s\n",
+                    MW_PRODUCT_SLUG, path);
+            (void)fclose(fp);
+            return -1;
+        }
+        if (d->users_count >= MW_USERS_MAX) {
+            fprintf(stderr, "%s-daemon: too many uids in %s (max %d)\n",
+                    MW_PRODUCT_SLUG, path, MW_USERS_MAX);
+            (void)fclose(fp);
+            return -1;
+        }
+        d->allow_uids[d->users_count++] = (uid_t)v;
+    }
+    if (ferror(fp)) {
+        fprintf(stderr, "%s-daemon: cannot read users file %s\n",
+                MW_PRODUCT_SLUG, path);
+        (void)fclose(fp);
+        return -1;
+    }
+    (void)fclose(fp);
+    return 0;
+}
+
+static int peer_authorized(const struct daemon *d, uid_t uid)
+{
+    size_t i;
+
+    if (uid == (uid_t)-1)
+        return 0;
+    if (uid == 0)
+        return 1;
+    for (i = 0; i < d->users_count; i++) {
+        if (d->allow_uids[i] == uid)
+            return 1;
+    }
+    return !d->users_strict && uid == d->daemon_euid;
+}
+
 static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     const void *body = NULL;
     size_t len = 0;
@@ -2628,6 +2719,14 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
     char buf[128];
     int n;
     long peer = (long)mw_ipc_conn_peer(conn)->pid;
+
+    /* Authenticate before reading or parsing anything (TD2). */
+    if (!peer_authorized(d, mw_ipc_conn_peer(conn)->uid)) {
+        log_line(d, MW_LOG_WARN,
+                 "ipc: rejected pid %ld uid %ld (not authorized)",
+                 peer, (long)mw_ipc_conn_peer(conn)->uid);
+        return 0;
+    }
 
     rc = mw_ipc_conn_recv(conn, &body, &len);
     if (rc != MW_OK) {
@@ -4040,6 +4139,7 @@ int main(int argc, char **argv)
     const char *apps_path = NULL;
     const char *history_path = NULL;
     const char *config_path = NULL;
+    const char *users_path = NULL;
     int flags_interval = 0;
     sigset_t stop_set;
     int signal_fd;
@@ -4051,6 +4151,7 @@ int main(int argc, char **argv)
     memset(&d, 0, sizeof d);
     d.check_interval_ms = MW_CHECK_INTERVAL_MS;
     d.fw_backend = "nft";
+    d.daemon_euid = geteuid();
     d.ui_theme = 1; /* dark by default (DESIGN §4) */
     (void)snprintf(d.cgroup_root, sizeof d.cgroup_root, "%s",
                    "/sys/fs/cgroup");
@@ -4070,6 +4171,8 @@ int main(int argc, char **argv)
             history_path = argv[++i];
         } else if (strcmp(argv[i], "--config") == 0 && i + 1 < argc) {
             config_path = argv[++i];
+        } else if (strcmp(argv[i], "--users") == 0 && i + 1 < argc) {
+            users_path = argv[++i];
         } else if (strcmp(argv[i], "--endpoint") == 0 && i + 1 < argc) {
             const char *url = argv[++i];
 
@@ -4227,6 +4330,23 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
     (void)snprintf(d.config_path, sizeof d.config_path, "%s", config_path);
+    {
+        char default_users[PATH_MAX];
+        const char *users_file = users_path;
+        int users_explicit = users_path != NULL;
+
+        if (!users_file) {
+            if (snprintf(default_users, sizeof default_users,
+                         "/etc/%s/users.conf", MW_PRODUCT_SLUG) < 0) {
+                fprintf(stderr, "%s-daemon: users path too long\n",
+                        MW_PRODUCT_SLUG);
+                return EXIT_FAILURE;
+            }
+            users_file = default_users;
+        }
+        if (load_users(&d, users_file, users_explicit) != 0)
+            return EXIT_FAILURE;
+    }
     d.tz_revert_on_exit = 1; /* default; the config file may turn it off */
     d.browser_mode = 3; /* default: extension + hardened both enabled */
     load_config(&d, flags_interval, &expected, &expected_set);
