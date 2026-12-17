@@ -316,6 +316,15 @@ mw_err mw_ipc_server_accept_timeout(mw_ipc_server *server, int timeout_ms,
     if (fd < 0)
         return MW_ERR_IO;
 
+    /* The daemon already queues at most one frame per client in userspace;
+     * keep the kernel send queue small too so POLLOUT backpressure applies
+     * promptly instead of buffering replies for a slow reader. */
+    {
+        int sndbuf = 4096;
+
+        (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof sndbuf);
+    }
+
     rc = conn_new(fd, out);
     if (rc != MW_OK)
         close(fd);
