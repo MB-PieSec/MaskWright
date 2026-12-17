@@ -339,8 +339,16 @@ static mw_err write_owned(mw_resolvconf *rc, const char *data, size_t len)
     if (err != MW_OK)
         return err;
     err = write_marker(rc->path, data, len);
-    if (err != MW_OK)
+    if (err != MW_OK) {
+        mw_err restore;
+
+        /* The write may have truncated or half-written the file: put the
+         * captured original back before dropping the backup. */
+        restore = apply_state(rc);
+        if (restore != MW_OK)
+            return restore; /* backup stays for the next start to recover */
         (void)unlink(rc->backup);
+    }
     return err;
 }
 

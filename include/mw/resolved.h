@@ -14,8 +14,8 @@
  * back whatever DHCP or the network configuration had. /etc/systemd/resolved.conf
  * and per-link static config are never edited.
  *
- * Everything here is best effort: a host without resolved, or a resolvectl that
- * refuses, is a warning for the daemon to log, never a fatal error. */
+ * Failures are returned for the daemon to log and retry; failed reverts keep
+ * their links recorded in the handle. */
 
 #define MW_RESOLVED_MAX_LINKS 16
 
@@ -37,7 +37,9 @@ mw_err mw_resolved_apply(mw_resolved *r, unsigned *changed);
 mw_err mw_resolved_apply_tables(mw_resolved *r, const char *v4_text,
                                 const char *v6_text, unsigned *changed);
 
-/* Puts the transient DNS of every interface apply() changed back. */
+/* Puts the transient DNS of every interface apply() changed back. Links whose
+ * revert fails stay recorded so a later call retries them; the first failure
+ * is returned. */
 mw_err mw_resolved_revert(mw_resolved *r);
 
 /* Interface names with a default route, from the contents of /proc/net/route

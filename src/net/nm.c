@@ -74,35 +74,40 @@ mw_err mw_nm_apply(mw_nm *nm)
         return MW_ERR_RANGE;
     }
     err = mw_rc_write(&nm->conf, text);
-    if (err != MW_OK) {
-        mw_rc_free(&nm->conf);
-        return err;
+    if (err == MW_OK && run_nmcli() == MW_OK) {
+        nm->active = 1;
+        return MW_OK;
     }
-    if (run_nmcli() != MW_OK) {
-        /* NM never read the drop-in: leave the file exactly as it was. */
-        (void)mw_rc_restore(&nm->conf);
+    /* The drop-in or its backup may still be in place: put the original back
+     * before reporting. If even that fails, keep everything so a later
+     * mw_nm_restore() can finish the job instead of losing the backup state. */
+    if (mw_rc_restore(&nm->conf) == MW_OK) {
         mw_rc_free(&nm->conf);
-        return MW_ERR_NOTFOUND;
+        return err == MW_OK ? MW_ERR_NOTFOUND : err;
     }
     nm->active = 1;
-    return MW_OK;
+    return MW_ERR_IO;
 }
 
 mw_err mw_nm_restore(mw_nm *nm)
 {
     mw_err err;
+    mw_err reload;
 
     if (!nm)
         return MW_ERR_INVALID;
     if (!nm->active)
         return MW_OK;
     err = mw_rc_restore(&nm->conf);
-    nm->active = 0;
     /* Reload even when the restore failed: a half-restored file and a reload is
      * closer to the original than the drop-in staying live. */
-    if (run_nmcli() != MW_OK)
-        err = MW_ERR_IO;
-    return err;
+    reload = run_nmcli();
+    /* Keep the state unless both steps worked, so a retry can finish the job. */
+    if (err != MW_OK || reload != MW_OK)
+        return MW_ERR_IO;
+    mw_rc_free(&nm->conf);
+    nm->active = 0;
+    return MW_OK;
 }
 
 void mw_nm_free(mw_nm *nm)

@@ -44,7 +44,8 @@ mw_err mw_rc_capture(mw_resolvconf *rc, const char *path);
 
 /* Writes the backup, then replaces path with a marked nameserver file. The
  * nameserver must be a literal address. Fails when a previous takeover is
- * active with no backup to restore. */
+ * active with no backup to restore. A failed write puts the captured original
+ * back; if that rollback itself fails the backup is kept for recovery. */
 mw_err mw_rc_point(mw_resolvconf *rc, const char *nameserver);
 
 /* Same backup, marker and crash-recovery rules as mw_rc_point, but with caller
@@ -52,7 +53,9 @@ mw_err mw_rc_point(mw_resolvconf *rc, const char *nameserver);
  * simple to recreate and needs exactly the same restore guarantees. */
 mw_err mw_rc_write(mw_resolvconf *rc, const char *content);
 
-/* Puts back the captured state and removes the backup. Safe to repeat. */
+/* Puts back the captured state and removes the backup only on success. Safe
+ * to repeat: a failed restore keeps the backup and captured state for a retry
+ * or the next start's crash recovery. */
 mw_err mw_rc_restore(mw_resolvconf *rc);
 
 void mw_rc_free(mw_resolvconf *rc);

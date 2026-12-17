@@ -6,6 +6,11 @@ reference for later consistency checks. It records what the code does today,
 including its rough edges; later tasks must state clearly when behavior
 intentionally changes.
 
+Updated 2026-12-17 for Batch C rework 5: the daemon instance lock is fixed
+product-wide at `/run/<slug>/daemon.lock`, non-subscriber IPC connections
+serve exactly one request with bounded subscriber output, and runtime DNS
+changes are transactional with retained restore state.
+
 Contents:
 
 1. Screenshot baseline
@@ -15,6 +20,7 @@ Contents:
 5. Settings file keys (`settings.conf`)
 6. Who calls which IPC command (client usage map)
 7. Recorded inconsistencies / candidate bugs
+8. Daemon lock, DNS takeover and lifecycle
 
 ---
 
@@ -192,8 +198,11 @@ Windows binaries (static usage from source; not runnable under Wine here):
 
 Implementation: `src/daemon/ipc_linux.c` (Unix socket) and
 `src/daemon/ipc_win32.c` (named pipe). Requests are handled per connection in
-`src/daemon/main.c` `handle_conn()`; each connection serves one request
-(except `subscribe`, which keeps the connection open).
+`src/daemon/main.c` `handle_conn()`. A non-subscriber connection serves
+exactly one request: once its reply is queued the daemon stops requesting
+`POLLIN`, polls `POLLOUT` until the frame flushes, then closes; pipelined
+requests are not read (the client gets at most the first reply and EOF).
+`subscribe` keeps the connection open for pushed events.
 
 Wire format (both directions):
 
@@ -204,6 +213,15 @@ N bytes  JSON object body
 ```
 
 - Linux socket path default `/run/<slug>/daemon.sock`; socket mode `0660`.
+  Accepted daemon IPC sockets request a small kernel `SO_SNDBUF` (4096 bytes)
+  so queued replies quickly apply `POLLOUT` backpressure instead of sitting
+  in a large kernel buffer while the userspace one-frame queue stays empty.
+  The daemon takes a product-wide instance lock at
+  `/run/<slug>/daemon.lock` before DNS/firewall/timezone/rules/socket setup
+  (opened with `O_NOFOLLOW`, must be a regular file); a second daemon with
+  any `--socket` value is rejected before those effects. `/run/<slug>` is
+  supplied by systemd `RuntimeDirectory` (0750) or a test's private `/run`
+  namespace; the lock file may remain after clean exit.
 - `SO_PEERCRED` pid/uid/gid collected on Linux (`mw_ipc_ctx_peer`); peer uid
   is used by `launch-prep` to chown the cgroup. The daemon does not reject
   clients by uid/gid.
@@ -216,9 +234,16 @@ N bytes  JSON object body
   `{"event":"ip-changed","ip":"...","family":<int>,"tunnel":<int>,"since":<uint>,"country":"...","city":"...","timezone":"..."[,"loc":"lat,lon"]}`
   (geo fields only when geo has data; `loc` only when coordinates exist).
   Subscribers share the daemon's 32 bounded IPC slots (`MW_IPC_PENDING`)
-  with ordinary requests. Idle/incomplete requests expire after 2 s; queued
-  subscriber events must flush within 2 s or the subscriber is dropped. A
-  second queued event is dropped (logged), not buffered.
+  with ordinary requests. Idle/incomplete requests expire after 2 s.
+  Subscriber events use a one-frame output queue; while output is pending
+  only `POLLOUT` is polled. `mw_ipc_conn_send` queues one frame and returns
+  `MW_ERR_TIMEOUT` while it is queued, or `MW_ERR_BUSY` if a frame is already
+  queued. Queued subscriber output expires 2 s after it is queued and the
+  subscriber is closed/logged; a broadcast event hitting a full subscriber
+  queue is dropped (logged) without closing the subscriber. A subscriber
+  whose ack cannot be queued (busy/error) is not marked subscribed.
+  Non-subscriber replies also flush via `POLLOUT` and are closed once the
+  frame is delivered.
 - Max flat JSON string value length `MW_JSON_STR_MAX = 4096`; numbers are
   unsigned ints in the parser.
 
@@ -248,8 +273,8 @@ Notation: fields are exact JSON keys. "req" = request; "rep" = reply beyond
 | `reconnect-settings` | none | `enabled` 0/1, `argc`, `attempts`, `last_ok` 0/1, `last_age` seconds, `arg0..` | |
 | `set-reconnect` | `enabled` 0/1, `argc` 0..8, `arg0..` strings | none | `invalid reconnect settings`, `missing reconnect argument`, `invalid reconnect command` |
 | `reconnect-run` | none | `exit_ok` 0/1 | `no reconnect command is set`; runs command regardless of KS state |
-| `dns-settings` | none | `enabled` 0/1, `mode` 0/1/2, `listening` 0/1, `takeover` 0/1, `listen`, `upstream`, `doh`, `dot` | `enabled` = forwarder handle open; `listening` mirrors it |
-| `set-dns` | `enabled` 0/1, `mode` 0..2, `takeover` 0/1, `listen`, `upstream`, `doh`, `dot` strings | none | `mode 0` requires non-empty `upstream`, `mode 1` requires `doh` starting `https://`, `mode 2` requires non-empty `dot`; errors `invalid dns settings`, `cannot change dns settings`; disabling clears listen/upstream/doh/dot in memory and saves config |
+| `dns-settings` | none | `enabled` 0/1, `mode` 0/1/2, `listening` 0/1, `takeover` 0/1, `listen`, `upstream`, `doh`, `dot` | `enabled` = forwarder handle open; `listening` mirrors it; `takeover` = `takeover_active` |
+| `set-dns` | `enabled` 0/1, `mode` 0..2, `takeover` 0/1, `listen`, `upstream`, `doh`, `dot` strings | none | `mode 0` requires non-empty `upstream`, `mode 1` requires `doh` starting `https://`, `mode 2` requires non-empty `dot`; errors `invalid dns settings`, `cannot change dns settings`; transactional: failed enable closes new listener and restores previous listener/settings/takeover; disable restores system DNS first and only on success clears DNS fields, sets `dns_takeover = 0`, and saves; successful enable sets `dns_takeover` to the requested value in memory (and firewall config) then saves; failed restore keeps previous listener/config/takeover and retry state |
 | `geo-settings` | none | `mode` 0/1/2, `url`, `path` | |
 | `set-geo` | `mode` 0..2, `url`, `path` | none | mode 1 requires `https://` + `{ip}`; mode 2 opens MaxMind DB before swapping; errors `invalid geo settings`, `cannot change geo source` |
 | `reputation-settings` | none | `enabled` 0/1, `count`, `url0..`, `result` (`off`/`unknown`/`clean`/`flagged`), `detail`, `ip`, `checked` 0/1, `age` seconds, `at` mono time | result reports `unknown` when enabled before first check |
@@ -333,7 +358,8 @@ Global: `--socket PATH` (parsed in global loop for `status`, `selftest`,
 - `fw status`: root required; prints `armed: yes|no`.
 - `disarm`: root required; clears nft rules; prints `disarmed`.
 - `dns-restore [PATH]`: root required; restores default `/etc/resolv.conf`
-  or given path from daemon backup.
+  or given path from daemon backup; the backup stays when the restore fails
+  (also the logged recovery path when a daemon restore cannot complete).
 - `selftest [--drill]`: pages `selftest` requests with id 2 starting index 0;
   prints PASS/FAIL/WARN/SKIP and summary; exit 1 if any check fails.
 - `panic`: sends `{"id":2,"cmd":"panic"}`; exit 1 on refusal/unreachable.
@@ -462,7 +488,7 @@ parsed by `load_config`/`save_config` in `src/daemon/main.c`.
 | `dns_listen` | only if no `--dns-listen` flag | yes | non-empty address:port; requires matching `dns_mode` and upstream field |
 | `dns_mode` | with `dns_listen` | yes | 0 upstream, 1 doh, 2 dot |
 | `dns_upstream` / `dns_doh` / `dns_dot` | with `dns_listen` | yes | strings; chosen mode requires its field |
-| `dns_takeover` | with `dns_listen` | yes | `"1"` = on |
+| `dns_takeover` | with `dns_listen` | yes | `"1"` = on; tracks runtime takeover setting (updated in memory and saved on successful `set-dns`, including disable to `0`) |
 | `dns_enabled` | **never read** | yes | written (`1` when listen text non-empty else `0`), no load path reads it |
 | `reconnect_enabled` | yes | yes | `"1"` = on |
 | `reconnect_argc` | yes | yes | 0..8 |
@@ -553,3 +579,44 @@ changed in A4):
   24/25 (tests); `browser-context` 1 (extension) vs 32 (tests); several
   unrelated commands reuse id 2. Harmless today because the daemon echoes ids
   per connection, but makes cross-client log/field comparisons harder.
+
+---
+
+## 8. Daemon lock, DNS takeover and lifecycle
+
+- **Instance lock:** product-wide fixed `/run/<slug>/daemon.lock` (not
+  `<socket>.lock`), acquired before DNS open, firewall init, timezone capture,
+  rules apply, or IPC bind. Opened with `O_NOFOLLOW` and `fstat` regular-file
+  check; `flock(LOCK_EX|LOCK_NB)` held for daemon lifetime. A duplicate with
+  any `--socket` value exits before effects. `/run/<slug>` is created by the
+  service's `RuntimeDirectory` (0750) or by a test's private
+  user/mount/net namespace with tmpfs `/run`; the daemon does not mkdir it.
+  The lock file may remain after clean exit; the kernel lock is ownership.
+- **Startup/shutdown:** post-lock startup failures call `startup_cleanup`,
+  closing DNS, firewall, geodb, event log, signal fd, IPC server, and lock
+  fd, and (when system state changed) attempting DNS takeover stop and
+  timezone restore with failures logged and retry state retained. Normal
+  shutdown stops takeover, reverts timezone if `tz_revert_on_exit`, closes
+  DNS/IPC/eventlog, and closes the lock.
+- **Restore-state retention:** `mw_rc_restore` unlinks its backup only when
+  the original file is restored; `takeover_resolvconf` returns errors and
+  retains captured state if rollback fails. `mw_nm_restore` keeps
+  `nm->active` and the captured/backup state unless both file restore and
+  `nmcli general reload` succeed; a failed apply rollback likewise keeps the
+  backup/state. `mw_resolved_revert` keeps links whose `resolvectl revert`
+  failed in the revert set and returns `MW_ERR_IO`; retry reverts only those
+  links. No state is marked inactive/freed while unresolved.
+- **Startup takeover:** `--dns-takeover` uses the same transactional takeover
+  helper as runtime `set-dns`; errors are logged, and startup cleanup
+  attempts/logs restore while retaining unresolved retry state.
+- **Runtime DNS transaction:** `set-dns` enable failure (listener open or
+  takeover) closes the new listener, restores previous listener/settings/
+  takeover, and replies `cannot change dns settings`; if undoing a partial
+  takeover fails, the new listener stays up while the error is logged/retained.
+  Disable restores system DNS first; only on success does it clear
+  listen/upstream/doh/dot, update `dns_takeover` to `0` (in memory and firewall
+  config), and save. Successful enable updates `dns_takeover` to the requested
+  value in memory before saving. If a restore fails, the previous
+  listener/config/takeover and retry state remain and the reply is `cannot
+  change dns settings`; the daemon logs the recovery command (`dns-restore`)
+  rather than claiming the OS accepted the change.

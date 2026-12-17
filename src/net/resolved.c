@@ -251,6 +251,7 @@ mw_err mw_resolved_apply(mw_resolved *r, unsigned *changed)
 mw_err mw_resolved_revert(mw_resolved *r)
 {
     mw_err err = MW_OK;
+    size_t kept = 0;
     size_t i;
 
     if (!r)
@@ -262,10 +263,15 @@ mw_err mw_resolved_revert(mw_resolved *r)
         argv[1] = "revert";
         argv[2] = r->links[i];
         argv[3] = NULL;
-        if (run(argv) != MW_OK)
+        if (run(argv) != MW_OK) {
+            /* Keep the link so a later revert can retry it. */
+            if (kept != i)
+                memcpy(r->links[kept], r->links[i], MW_IFNAME_MAX);
+            kept++;
             err = MW_ERR_IO;
+        }
     }
-    r->count = 0;
+    r->count = kept;
     return err;
 }
 

@@ -48,36 +48,70 @@ public IP. It does not change the IP; it aligns everything around it.
   loopback, and the daemon makes no policy decision there yet: anything that
   can send a query to it can resolve anything that reachable upstream can
   (M4.3).
-- The resolver takeover (M4.2a) edits `/etc/resolv.conf` only when asked to with
-  `--dns-takeover`, and keeps the original in a `0600` backup beside it. The
-  backup contains the nameservers that were configured, not secrets, but it
-  does confirm what DNS was in use, so "dns-restore" removes it. A crash leaves
-  the system pointed at a dead forwarder: DNS stops rather than falling back to
-  a resolver outside the tunnel, which is the fail-closed choice and is fixed
-  by the next start or `steadipiectl dns-restore`.
-- The resolved takeover (M4.2b) runs `resolvectl` with an argument vector (never
-  a shell) and reads nothing from its output. It changes transient per-link DNS
-  on default-route interfaces only, puts it back with `resolvectl revert`, and
-  re-applies on link/route events. At `MW_RESOLVED_MAX_LINKS`, an unknown link
-  is left untouched rather than changed without revert state; every link
-  modified by apply is represented in the revert state. It cannot stop a
-  manager from re-applying its own DNS afterwards (M4.2c), and a resolvectl
-  that hangs would stall the daemon, so there is no timeout yet.
+- The resolver takeover (M4.2a/M4.2b) edits `/etc/resolv.conf`, a
+  NetworkManager drop-in, and `resolvectl` per-link DNS through helpers that
+  return errors and retain undo state. `/etc/resolv.conf` is written only when
+  asked for (`--dns-takeover` or a runtime `set-dns`) and keeps the original
+  in a `0600` backup beside it. The backup contains the nameservers that were
+  configured, not secrets, but it does confirm what DNS was in use, so
+  `dns-restore` removes it. A failed marker write puts the captured original
+  back before dropping the backup; if that restore fails, the backup and
+  captured state stay for the next start or `dns-restore`. A crash leaves the
+  system pointed at a dead forwarder: DNS stops rather than falling back to a
+  resolver outside the tunnel, which is the fail-closed choice and is fixed
+  by the next start or `dns-restore`.
+- NetworkManager suppression uses one drop-in plus `nmcli general reload`,
+  never a shell; a capture/write/reload failure attempts to put the original
+  back, and if that rollback fails it retains the captured state and backup.
+  Restore keeps the drop-in active until both the original file is back and
+  the reload succeeds, so a later cleanup or retry can finish it.
+  The resolved takeover (M4.2b) runs `resolvectl` with an argument vector
+  (never a shell) and reads nothing from its output. It changes transient
+  per-link DNS on default-route interfaces only, puts it back with
+  `resolvectl revert`, and re-applies on link/route events. At
+  `MW_RESOLVED_MAX_LINKS`, an unknown link is left untouched rather than
+  changed without revert state; every link modified by apply is represented
+  in the revert state. A link whose `resolvectl revert` fails stays in the
+  revert set for a later retry rather than being treated as inactive. It
+  cannot stop a manager from re-applying its own DNS afterwards (M4.2c), and
+  a resolvectl that hangs would stall the daemon, so there is no timeout yet.
+- Runtime DNS changes (`set-dns`) are transactional at the daemon level. An
+  enable that fails to open the new listener restores the previous listener,
+  settings, and takeover and replies `cannot change dns settings`. If opening
+  succeeds but takeover fails, the new listener is closed and the previous
+  listener/settings/takeover restored; if undoing that partial takeover itself
+  fails, the new listener stays up so DNS still answers and the error is
+  logged while retry state is retained. A disable restores system DNS first
+  and only then clears the listener and DNS fields, sets `dns_takeover` to 0,
+  and saves; if restore fails it replies `cannot change dns settings` and
+  leaves the previous listener/config/takeover and retry state in place. A
+  successful enable updates `dns_takeover` (and the firewall DNS-block
+  configuration) to the requested value in memory before saving the settings
+  file. Restore/reload failures retain captured/backup/retry state as above;
+  no takeover, NetworkManager, or resolved state is marked inactive or freed
+  while its restore remains unresolved. Startup takeover reuses the same
+  transactional helper, and startup cleanup attempts and logs any restore
+  with retry state retained. This is rollback and retry state, not magic
+  atomicity across independent OS components: if `/etc/resolv.conf`,
+  NetworkManager, or `resolvectl` refuses a write or reload, the daemon logs
+  the failure and recovery command (for example `dns-restore` and the
+  retained backup) and cannot guarantee the OS accepted the change.
 
-- The daemon resolves the IPC socket path and takes an exclusive lock on
-  `<socket>.lock` before opening DNS, initializing firewall state, capturing
-  or changing timezone state, applying rules, or binding the IPC socket. The
-  lock is scoped to the socket path, not the product: a second daemon given a
-  different `--socket` is treated as a separate instance by design (custom
-  installs and tests); operators must not run two daemons with different
-  sockets on the same host. The lock file is opened with `O_NOFOLLOW` and must
-  be a regular file. The lock is held for the daemon lifetime; a duplicate
-  exits without changing firewall, DNS, timezone, or socket state. Every
-  post-lock startup failure releases DNS, firewall, geodb, event log, signal
-  fd and lock, and reverts any system DNS/timezone state already applied.
-  The lock file may remain after clean exit: the kernel lock, not file
-  existence, represents ownership. It lives in the protected runtime directory
-  under the same restrictive policy as the socket directory.
+- The daemon takes an exclusive lock on the product-wide fixed path
+  `/run/<slug>/daemon.lock` before opening DNS, initializing firewall state,
+  capturing or changing timezone state, applying rules, or binding the IPC
+  socket. The lock is not tied to `--socket`: a second daemon given any
+  `--socket` value while the first is alive is rejected before changing
+  firewall, DNS, timezone, or socket state. The runtime directory
+  `/run/<slug>` exists before startup (created by the service's
+  `RuntimeDirectory` or, in tests, by the test's private `/run` namespace).
+  The lock file is opened with `O_NOFOLLOW` and must be a regular file. The
+  lock is held for the daemon lifetime. Every post-lock startup failure
+  releases DNS, firewall, geodb, event log, signal fd, IPC server, and lock,
+  and attempts to revert any system DNS/timezone state already applied
+  (logging restore failures and retaining retry state). The lock file may
+  remain after clean exit: the kernel lock, not file existence, represents
+  ownership; it lives in the protected runtime directory.
 
 - IPC uses one absolute monotonic deadline for each framed message, for both
   receive and send. Accepted daemon clients are nonblocking and serviced by
@@ -85,17 +119,24 @@ public IP. It does not change the IP; it aligns everything around it.
   and subscribers), so a slow or non-reading client cannot delay other
   clients, netlink, public-IP polling, DNS, timers, kill-switch transitions,
   or subscribers. Deadlines are enforced on every loop pass, including poll
-  timeouts, and expire idle/incomplete requests and unreading subscribers
-  (2 s); each expiry is logged. Subscriber connections remain in the same
-  bounded poll slots; queued event output is POLLOUT-flushed and expires 2 s
-  after it is queued if it cannot be delivered. A connection
-  queues at most one frame: a second send while one is queued is refused
-  (`MW_ERR_BUSY`) and logged as a dropped reply/event rather than buffered
-  without bound; a subscriber whose ack cannot be queued is not marked
-  subscribed. Every request that reaches a handler (valid or invalid) receives
-  a success or structured error reply on its connection, or is explicitly
-  logged as dropped if delivery fails; partially processed requests are not
-  retained.
+  timeouts, and expire idle/incomplete requests and unflushed subscriber
+  output (2 s); each expiry is logged. A non-subscriber connection serves
+  exactly one request: once its reply is queued the daemon stops requesting
+  `POLLIN` and polls `POLLOUT` until the frame flushes, then closes the
+  connection. A pipelined second request is not parsed or handled (the
+  client receives at most the first reply and EOF). Accepted daemon sockets
+  request a small `SO_SNDBUF` so slow readers meet `POLLOUT` backpressure
+  promptly rather than buffering replies in a large kernel queue. Subscriber
+  connections receive bounded one-frame events; while output is pending only
+  `POLLOUT` is polled. A queued frame expires 2 s after it is queued if it
+  cannot be delivered; a full one-frame queue reports `MW_ERR_BUSY` rather
+  than buffering without bound. A broadcast event that hits a full subscriber
+  queue is logged as dropped and the subscriber stays connected; a subscriber
+  whose ack cannot be queued is not marked subscribed; a subscriber whose
+  output deadline passes is closed and logged. Every request that reaches a
+  handler (valid or invalid) receives a success or structured error reply
+  queued on its connection, or is explicitly logged as dropped if delivery
+  fails; partially processed requests are not retained.
 
 - The site history file (M7.1) is one XChaCha20-Poly1305 secretstream
   message. Its key comes from the user's passphrase with Argon2id; the salt and
