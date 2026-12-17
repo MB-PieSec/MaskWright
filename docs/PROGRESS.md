@@ -134,8 +134,9 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Fix-A2 | Batch A rework 2: review findings (per-uid limiter, S_ISREG, docs, test races) | confirmed |
 | Fix-C | Fix batch C: daemon loop robustness (BUG-034/042/018/033/025)          | awaiting-confirmation |
 | Fix-D+E | Fix batch D+E: config integrity + shared atomic save (BUG-008/009/010/012/013/032/048/052/005) | awaiting-confirmation |
-| Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | awaiting-confirmation |
-| Fix-B1 | Batch B rework 1: daemon-reload, ProtectSystem decision, deb test (BUG-111..115) | awaiting-confirmation |
+| Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | confirmed |
+| Fix-B1 | Batch B rework 1: daemon-reload, ProtectSystem decision, deb test (BUG-111..115) | confirmed |
+| Fix-B2 | Batch B rework 2: strict deb inspection, anchored order checks, owner-confirmed decisions (BUG-116/117) | confirmed |
 | C1   | Sanitizer and valgrind runs                                             | pending     |
 | C2   | Fuzzing beyond IPC/JSON                                                 | pending     |
 | C3   | IPC abuse tests                                                         | pending     |
@@ -175,7 +176,7 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 | Batch | Status |
 | --- | --- |
 | Batch A | confirmed |
-| Batch B | reworked-awaiting-rereview |
+| Batch B | confirmed |
 | Batch C | unreviewed |
 | Batch D+E | unreviewed |
 
