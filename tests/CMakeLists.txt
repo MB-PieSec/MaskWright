@@ -142,6 +142,18 @@ else()
     message(STATUS "node not found: extension_webrtc test skipped")
 endif()
 
+# Packaging generation (Batch B): generated unit text, DEB metadata and
+# the maintainer script, checked against the build tree.
+find_program(MW_PYTHON3_EXECUTABLE NAMES python3)
+if(MW_PYTHON3_EXECUTABLE)
+    add_test(NAME packaging
+        COMMAND ${MW_PYTHON3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/test_packaging.py
+                ${CMAKE_BINARY_DIR})
+else()
+    message(STATUS "python3 not found: packaging test skipped")
+endif()
+
 add_executable(test_resolvconf test_resolvconf.c)
 target_link_libraries(test_resolvconf PRIVATE mw_common mw_hardening)
 add_test(NAME resolvconf COMMAND test_resolvconf)
