@@ -204,6 +204,10 @@ mw_err mw_resolved_apply_tables(mw_resolved *r, const char *v4_text,
             if (strcmp(r->links[j], names[i]) == 0)
                 known = 1;
         }
+        /* Do not touch an unknown link we cannot record: revert must be able
+         * to restore every link this call changes. */
+        if (!known && r->count >= MW_RESOLVED_MAX_LINKS)
+            continue;
         /* Known links are set again on every call, not just new ones: DHCP or
          * NetworkManager can replace a link's DNS after we set it. */
         argv[0] = MW_RESOLVECTL;

@@ -446,7 +446,7 @@ static void reply_error(struct daemon *d, mw_ipc_conn *conn, uint64_t id,
                  (unsigned long long)id, message);
     if (n > 0 && (size_t)n < sizeof buf)
         (void)mw_ipc_conn_send(conn, buf, (size_t)n);
-    else
+    else if (d)
         log_line(d, MW_LOG_ERROR, "ipc: error reply buffer too small");
 }
 
@@ -684,7 +684,7 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         const mw_nft_pin *pin = &d->nft_cfg.pins[i];
 
         if (mw_nft_pin_format(pin, pin_text, sizeof pin_text) != MW_OK) {
-            reply_error(d, conn, id, "settings reply too large");
+            reply_error(d, conn, id, "invalid firewall pin");
             return;
         }
         n = snprintf(buf + used, sizeof buf - used,
@@ -823,7 +823,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                      (unsigned long long)id, (long)getpid(), mw_version());
     }
     if (n < 0 || (size_t)n >= sizeof buf) {
-        log_line(d, MW_LOG_ERROR, "ipc: status reply buffer too small");
+        reply_error(d, conn, id, "status reply too large");
         return;
     }
     used = (size_t)n;
@@ -840,7 +840,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                      "\"timezone\":\"%s\",\"loc\":\"%s\"",
                      geo->country, geo->region, geo->city, geo->timezone, loc);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
-            log_line(d, MW_LOG_ERROR, "ipc: status reply buffer too small");
+            reply_error(d, conn, id, "status reply too large");
             return;
         }
         used += (size_t)n;
@@ -852,7 +852,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                      mw_ks_state_name(mw_ksctl_state(&d->ksctl)),
                      mw_ksctl_expected(&d->ksctl)->address);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
-            log_line(d, MW_LOG_ERROR, "ipc: status reply buffer too small");
+            reply_error(d, conn, id, "status reply too large");
             return;
         }
         used += (size_t)n;
@@ -867,8 +867,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                 n = snprintf(buf + used, sizeof buf - used,
                              ",\"pause_seconds\":%llu", remaining);
                 if (n < 0 || (size_t)n >= sizeof buf - used) {
-                    log_line(d, MW_LOG_ERROR,
-                             "ipc: status reply buffer too small");
+                    reply_error(d, conn, id, "status reply too large");
                     return;
                 }
                 used += (size_t)n;
@@ -876,8 +875,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
             if (mw_ks_panic_latched(&d->ksctl.ks)) {
                 n = snprintf(buf + used, sizeof buf - used, ",\"panic\":1");
                 if (n < 0 || (size_t)n >= sizeof buf - used) {
-                    log_line(d, MW_LOG_ERROR,
-                             "ipc: status reply buffer too small");
+                    reply_error(d, conn, id, "status reply too large");
                     return;
                 }
                 used += (size_t)n;
@@ -894,7 +892,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         n = snprintf(buf + used, sizeof buf - used, ",\"reputation\":\"%s\"",
                      state);
         if (n < 0 || (size_t)n >= sizeof buf - used) {
-            log_line(d, MW_LOG_ERROR, "ipc: status reply buffer too small");
+            reply_error(d, conn, id, "status reply too large");
             return;
         }
         used += (size_t)n;
@@ -918,7 +916,7 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 
     n = snprintf(buf + used, sizeof buf - used, "}");
     if (n < 0 || (size_t)n >= sizeof buf - used) {
-        log_line(d, MW_LOG_ERROR, "ipc: status reply buffer too small");
+        reply_error(d, conn, id, "status reply too large");
         return;
     }
     (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
@@ -932,6 +930,8 @@ static void reply_ok(mw_ipc_conn *conn, uint64_t id)
 
     if (n > 0 && (size_t)n < sizeof buf)
         (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    else
+        reply_error(NULL, conn, id, "reply too large");
 }
 
 /* Applies settings from IPC atomically: everything is validated into locals
@@ -4212,6 +4212,8 @@ static void handle_reputation_run(struct daemon *d, mw_ipc_conn *conn,
                  (unsigned long long)id);
     if (n > 0 && (size_t)n < sizeof buf)
         (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    else
+        reply_error(d, conn, id, "reputation reply too large");
     fetch_reputation(d);
 }
 
@@ -4561,6 +4563,45 @@ int main(int argc, char **argv)
                 MW_PRODUCT_SLUG);
         return EXIT_FAILURE;
     }
+    if (!socket_path) {
+        if (mw_ipc_default_path(default_socket, sizeof default_socket) !=
+            MW_OK) {
+            fprintf(stderr, "%s-daemon: socket path too long\n",
+                    MW_PRODUCT_SLUG);
+            mw_geodb_close(d.geodb);
+            return EXIT_FAILURE;
+        }
+        socket_path = default_socket;
+    }
+    /* Acquire the instance lock before opening DNS or applying firewall
+     * rules. A duplicate must have no system-side effects. */
+    {
+        char lock_path[PATH_MAX];
+        int lock_n = snprintf(lock_path, sizeof lock_path, "%s.lock",
+                              socket_path);
+
+        if (lock_n < 0 || (size_t)lock_n >= sizeof lock_path) {
+            fprintf(stderr, "%s-daemon: lock path too long\n",
+                    MW_PRODUCT_SLUG);
+            mw_geodb_close(d.geodb);
+            return EXIT_FAILURE;
+        }
+        lock_fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, 0660);
+        if (lock_fd < 0) {
+            fprintf(stderr, "%s-daemon: cannot open lock file %s: %s\n",
+                    MW_PRODUCT_SLUG, lock_path, strerror(errno));
+            mw_geodb_close(d.geodb);
+            return EXIT_FAILURE;
+        }
+        if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
+            fprintf(stderr,
+                    "%s-daemon: another instance is already running "
+                    "(lock %s)\n", MW_PRODUCT_SLUG, lock_path);
+            (void)close(lock_fd);
+            mw_geodb_close(d.geodb);
+            return EXIT_FAILURE;
+        }
+    }
     /* Before the kill switch, so a bad DNS option can never leave the machine
      * blocked by a daemon that then refuses to start. */
     if (d.dns_listen) {
@@ -4626,44 +4667,6 @@ int main(int argc, char **argv)
         }
     }
 
-    if (!socket_path) {
-        if (mw_ipc_default_path(default_socket, sizeof default_socket) !=
-            MW_OK) {
-            fprintf(stderr, "%s-daemon: socket path too long\n",
-                    MW_PRODUCT_SLUG);
-            return EXIT_FAILURE;
-        }
-        socket_path = default_socket;
-    }
-    /* Single-instance guard (BUG-033): hold an flock on <socket>.lock for
-     * the process lifetime, taken before any rules/timezone state is
-     * touched, so a second daemon refuses to start instead of unlinking
-     * the live socket out from under the first instance. */
-    {
-        char lock_path[PATH_MAX];
-        int lock_n = snprintf(lock_path, sizeof lock_path, "%s.lock",
-                              socket_path);
-
-        if (lock_n < 0 || (size_t)lock_n >= sizeof lock_path) {
-            fprintf(stderr, "%s-daemon: lock path too long\n",
-                    MW_PRODUCT_SLUG);
-            return EXIT_FAILURE;
-        }
-        lock_fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC, 0660);
-        if (lock_fd < 0) {
-            fprintf(stderr, "%s-daemon: cannot open lock file %s: %s\n",
-                    MW_PRODUCT_SLUG, lock_path, strerror(errno));
-            return EXIT_FAILURE;
-        }
-        if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
-            fprintf(stderr,
-                    "%s-daemon: another instance is already running "
-                    "(lock %s)\n",
-                    MW_PRODUCT_SLUG, lock_path);
-            (void)close(lock_fd);
-            return EXIT_FAILURE;
-        }
-    }
     if (!log_path) {
         if (snprintf(default_log, sizeof default_log, "/var/log/%s/events.log",
                      MW_PRODUCT_SLUG) < 0) {
