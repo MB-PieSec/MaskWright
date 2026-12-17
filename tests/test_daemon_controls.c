@@ -1684,18 +1684,32 @@ int main(void)
                 size_t got = 0;
                 size_t hits = 0;
                 const char *p;
-                FILE *lf = fopen(log2, "r");
+                const char *hit = NULL;
+                int poll_i;
 
-                MW_CHECK(lf != NULL);
-                if (lf) {
-                    got = fread(logbuf, 1, sizeof logbuf - 1, lf);
-                    logbuf[got] = '\0';
+                /* Poll briefly for the rejection line: the daemon writes
+                 * it asynchronously and a loaded host can lag (BUG-115). */
+                for (poll_i = 0; poll_i < 100 && !hit; poll_i++) {
+                    FILE *lf = fopen(log2, "r");
+
+                    if (lf) {
+                        got = fread(logbuf, 1, sizeof logbuf - 1, lf);
+                        logbuf[got] = '\0';
+                        (void)fclose(lf);
+                    } else {
+                        logbuf[0] = '\0';
+                    }
+                    hit = strstr(logbuf, "not authorized");
+                    if (!hit)
+                        wait_ms(50);
+                }
+                MW_CHECK(hit != NULL);
+                if (hit) {
                     for (p = logbuf; (p = strstr(p, "not authorized")) != NULL;
                          p++)
                         hits++;
                     MW_CHECK(hits >= 1 && hits <= 5);
                     MW_CHECK(strstr(logbuf, "malformed request") == NULL);
-                    (void)fclose(lf);
                 }
             }
             (void)kill(pid2, SIGTERM);
