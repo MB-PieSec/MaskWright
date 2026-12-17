@@ -49,6 +49,10 @@ def main():
 
     # BUG-021 (Batch A, must not regress): socket group wiring.
     check("Group=" in unit, "unit must set Group= for the socket group")
+    # Batch A rework (BUG-110): runtime dir must not be group-writable,
+    # or any group member can replace the daemon socket.
+    check("RuntimeDirectoryMode=0750" in unit,
+          "unit RuntimeDirectoryMode must be 0750 (not group-writable)")
 
     # BUG-075: DEB metadata must declare runtime dependencies.
     cpack_path = build / "CPackConfig.cmake"

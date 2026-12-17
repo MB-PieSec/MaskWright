@@ -274,7 +274,7 @@ int main(void)
         MW_CHECK(send_msg(h.to_host, "{\"id\":46,\"cmd\":\"panic\"}") == 0);
         len = recv_msg(h.from_host, buf, sizeof buf);
         MW_CHECK(len > 0 && reply_is(buf, len, 46, 0));
-        MW_CHECK(strstr(buf, "invalid message") != NULL);
+        MW_CHECK(strstr(buf, "command not allowed") != NULL);
 
         MW_CHECK(send_msg(h.to_host,
                           "{\"id\":47,\"cmd\":\"browser-status\"}") == 0);
