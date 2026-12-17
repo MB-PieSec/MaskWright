@@ -111,17 +111,17 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-101 | S3 | open | docs/FIREWALL.md, LEAKCHECK.md, NATIVE_HOST.md, HOTKEY.md, README.md | Docs still describe pre-M13.2 world (not installed yet, no extension yet, quickstart w/o --kill-switch) |
 | BUG-102 | S3 | open | docs/THREAT_MODEL.md | Threat model overstates guarantees (peer checked, tz validation, stub framing, Date residual) |
 | BUG-103 | S3 | open | docs/DNS.md, FIREWALL.md | Milestone-future tense for shipped M4.x work; DoH validation claim contradicted by BUG-043 |
-| BUG-104 | S2 | fixed-awaiting-confirmation | src/daemon/main.c (load_users) | users.conf accepted without ownership/mode check; must be root-owned and not group/world-writable or be refused |
-| BUG-105 | S3 | fixed-awaiting-confirmation | src/daemon/main.c (handle_conn) | IPC rejection log lines are not rate-limited |
+| BUG-104 | S2 | confirmed | src/daemon/main.c (load_users) | users.conf accepted without ownership/mode check; must be root-owned and not group/world-writable or be refused |
+| BUG-105 | S3 | confirmed | src/daemon/main.c (handle_conn) | IPC rejection log lines are not rate-limited |
 | BUG-106 | S3 | fixed-awaiting-confirmation | packaging/systemd (Batch B postinst) | Allow-list read once at startup; Batch B postinst must restart service after adding a user |
 | BUG-107 | S3 | open | src/daemon/main.c (file creation) | Files created under Group=<slug>: verify settings/history/logs/DNS backups are not accidentally group-readable |
 | BUG-108 | S2 | open | src/daemon/ipc_win32.c, src/win/svc_main.c | Windows peer-check half of BUG-015 (pipe token/SID authorization) |
 | BUG-109 | S2 | open | packaging/systemd/service.in | Follow-up after Batch C (BUG-018): remove socket group gate, open socket with uid checks only |
-| BUG-110 | S1 | fixed-awaiting-confirmation | packaging/systemd/service.in, src/daemon/ipc_linux.c | Group-writable runtime dir + path chmod let socket-group member replace daemon socket (Batch A review; fixed in rework 1) |
+| BUG-110 | S1 | confirmed | packaging/systemd/service.in, src/daemon/ipc_linux.c | Group-writable runtime dir + path chmod let socket-group member replace daemon socket (Batch A review; fixed in rework 1) |
 | BUG-111 | S2 | fixed-awaiting-confirmation | packaging/debian/postinst.in | postinst restarts without daemon-reload, upgraded packages keep old unit (Batch B review) |
 | BUG-112 | S2 | fixed-awaiting-confirmation | packaging/systemd/service.in | ProtectSystem=full adopted by owner decision (Batch B rework 1); strict+paths alternative rejected |
 | BUG-113 | S3 | fixed-awaiting-confirmation | tests/test_packaging.py | Packaging test checked text/comments only, never the actual .deb (Batch B review) |
 | BUG-114 | S3 | fixed-awaiting-confirmation | CMakeLists.txt (CPack) | .deb Maintainer lacked <email> (Batch B review; fixed with project maintainer address) |
 | BUG-115 | S3 | fixed-awaiting-confirmation | tests/test_daemon_controls.c | Peer-auth rejection log read raced daemon flush (flake, Batch B review) |
 
-Open S0: 0. Open S1: 15. Open S2: 36. Open S3: 41. Open S4: 18. (Unresolved = open + triaged-fix + deferred + fixed-awaiting-confirmation.)
+Open S0: 0. Open S1: 14. Open S2: 35. Open S3: 40. Open S4: 18. (Unresolved = open + triaged-fix + deferred + fixed-awaiting-confirmation.)

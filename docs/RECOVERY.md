@@ -63,6 +63,12 @@ timedatectl set-timezone <original-zone-from-the-UI>
 ## 4. Browser extension cannot reach the daemon
 
 1. Is the daemon running (`steadipiectl status`, needs the user socket)?
+   If connections fail with permission errors, check daemon authorization:
+   your uid must be listed in `/etc/steadipie/users.conf` (root-owned, not
+   group/world-writable; see the shipped `.example`) **and** you must be in
+   the `steadipie` socket group (`id -Gn` shows it; otherwise
+   `sudo usermod -aG steadipie <user>` and log in again). The daemon checks
+   the uid on every connection before parsing.
 2. Does the native host exist where the manifest points? Compare
    `/usr/lib/mozilla/native-messaging-hosts/steadipie_native_host.json`
    (Firefox) or `/etc/opt/chrome/native-messaging-hosts/steadipie_native_host.json`

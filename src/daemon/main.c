@@ -219,11 +219,16 @@ struct daemon {
     size_t users_count;
     int users_strict;
     uid_t daemon_euid;
-    /* Rejection-log rate limit (BUG-105): first 5 per minute logged,
-     * the rest counted and summarized when the window rolls. */
-    uint64_t reject_window_ms;
-    unsigned reject_count;
-    unsigned reject_suppressed;
+    /* Rejection-log rate limit (BUG-105, rework 2: per-uid buckets so
+     * one flooding uid cannot suppress another's lines): first 5 per
+     * uid per minute logged, rest counted and summarized on rollover. */
+    struct reject_bucket {
+        uid_t uid;
+        uint64_t window_ms;
+        unsigned count;
+        unsigned suppressed;
+        int started;
+    } reject_buckets[8];
     /* UI appearance (R7b1). The daemon only stores it; the UI applies it. */
     int ui_theme;  /* 0 light, 1 dark, 2 follow the system */
     int ui_accent; /* index into the UI's accent list */
@@ -2705,6 +2710,12 @@ static int load_users(struct daemon *d, const char *path, int explicit)
             (void)fclose(fp);
             return -1;
         }
+        if (!S_ISREG(st.st_mode)) {
+            fprintf(stderr, "%s-daemon: users file %s must be a regular file\n",
+                    MW_PRODUCT_SLUG, path);
+            (void)fclose(fp);
+            return -1;
+        }
         if (st.st_uid != 0 && st.st_uid != geteuid()) {
             fprintf(stderr,
                     "%s-daemon: users file %s must be owned by root or "
@@ -2817,24 +2828,50 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn){
 
     /* Authenticate before reading or parsing anything (TD2). */
     if (!peer_authorized(d, mw_ipc_conn_peer(conn)->uid)) {
-        int64_t now = mono_ms();
+        uid_t ruid = mw_ipc_conn_peer(conn)->uid;
+        struct reject_bucket *b = NULL;
+        size_t bi;
 
-        if (now - (int64_t)d->reject_window_ms >= 60000) {
-            if (d->reject_suppressed)
-                log_line(d, MW_LOG_WARN,
-                         "ipc: suppressed %u further rejected connections",
-                         d->reject_suppressed);
-            d->reject_window_ms = (uint64_t)now;
-            d->reject_count = 0;
-            d->reject_suppressed = 0;
+        for (bi = 0; bi < sizeof d->reject_buckets /
+                              sizeof d->reject_buckets[0]; bi++) {
+            if (d->reject_buckets[bi].started &&
+                d->reject_buckets[bi].uid == ruid)
+                b = &d->reject_buckets[bi];
         }
-        if (d->reject_count < 5) {
-            log_line(d, MW_LOG_WARN,
-                     "ipc: rejected pid %ld uid %ld (not authorized)",
-                     peer, (long)mw_ipc_conn_peer(conn)->uid);
-            d->reject_count++;
-        } else {
-            d->reject_suppressed++;
+        if (!b) {
+            /* Free slot, else evict the bucket with the oldest window. */
+            b = &d->reject_buckets[0];
+            for (bi = 0; bi < sizeof d->reject_buckets /
+                                  sizeof d->reject_buckets[0]; bi++) {
+                if (!d->reject_buckets[bi].started ||
+                    d->reject_buckets[bi].window_ms < b->window_ms)
+                    b = &d->reject_buckets[bi];
+            }
+            memset(b, 0, sizeof *b);
+            b->uid = ruid;
+        }
+        {
+            int64_t now = mono_ms();
+
+            if (!b->started || now - (int64_t)b->window_ms >= 60000) {
+                if (b->suppressed)
+                    log_line(d, MW_LOG_WARN,
+                             "ipc: suppressed %u further rejected "
+                             "connections from uid %ld",
+                             b->suppressed, (long)ruid);
+                b->window_ms = now > 0 ? (uint64_t)now : 1;
+                b->count = 0;
+                b->suppressed = 0;
+                b->started = 1;
+            }
+            if (b->count < 5) {
+                log_line(d, MW_LOG_WARN,
+                         "ipc: rejected pid %ld uid %ld (not authorized)",
+                         peer, (long)ruid);
+                b->count++;
+            } else {
+                b->suppressed++;
+            }
         }
         return 0;
     }

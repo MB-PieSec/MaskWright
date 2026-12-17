@@ -64,6 +64,13 @@ it deliberately), browser-extension manifests for Firefox/Chromium, the
 unpacked extension under `/usr/share/steadipie/extension/`, and the docs
 under `/usr/share/doc/steadipie/`. No AppImage yet.
 
+Before enabling the service, authorize your user for the daemon socket:
+copy `/etc/steadipie/users.conf.example` to `/etc/steadipie/users.conf`,
+add your uid (`id -u`), keep the file root-owned and not group/world-
+writable, and add yourself to the socket group (`sudo usermod -aG
+steadipie <user>`, then log out and back in). Restart the service after
+changing `users.conf` — it is read once at startup.
+
 ---
 
 > ⚠️ **Safety first:** firewall work can lock you out of your own machine.
