@@ -23,6 +23,15 @@ def check(cond, label):
         print(f"FAIL: {label}")
 
 
+def cmd_order(text):
+    # Line-anchored command order (BUG-117): a comment mentioning
+    # daemon-reload must not satisfy the upgrade-path order check.
+    reload_m = re.search(r"^\s*systemctl daemon-reload\b", text, re.M)
+    restart_m = re.search(r"^\s*systemctl try-restart\b", text, re.M)
+    return (reload_m is not None and restart_m is not None
+            and restart_m.start() > reload_m.start())
+
+
 def main():
     if len(sys.argv) != 2:
         print("usage: test_packaging.py <build-dir>")
@@ -78,9 +87,7 @@ def main():
     postinst = postinst_path.read_text() if postinst_path.exists() else ""
     check("systemd-sysusers" in postinst,
           "postinst must run systemd-sysusers for the socket group")
-    reload_at = postinst.find("daemon-reload")
-    restart_at = postinst.find("try-restart")
-    check(reload_at >= 0 and restart_at > reload_at,
+    check(cmd_order(postinst),
           "postinst must daemon-reload before try-restart (upgrade path)")
     check("systemctl enable" not in postinst
           and "systemctl start" not in postinst,
@@ -89,19 +96,32 @@ def main():
         mode = postinst_path.stat().st_mode
         check(mode & 0o111, "generated postinst must be executable")
 
-    # BUG-075/B3: inspect the actual .deb when one can be built here:
-    # run cpack if the tree is built, then assert control metadata and
-    # the packaged postinst from the archive itself, not CPackConfig text.
-    deb_files = sorted(build.glob("*.deb"))
-    if (build / "steadipie-daemon").exists() and shutil.which("cpack"):
-        # Always regenerate so a stale deb from an older tree cannot pass.
-        subprocess.run(["cpack", "-G", "DEB"], cwd=build, check=False,
-                       timeout=300, capture_output=True)
+    # BUG-113/BUG-116: inspect the actual .deb from a built tree. A cpack
+    # or dpkg-deb failure is a test failure, never a skip; stale debs are
+    # deleted first so they cannot pass in place of a fresh one.
+    deb = None
+    if (build / "steadipie-daemon").exists():
+        check(shutil.which("cpack") is not None,
+              "cpack required when daemon is built (deb checks must not skip)")
+        check(shutil.which("dpkg-deb") is not None,
+              "dpkg-deb required when daemon is built (deb checks must not skip)")
+        for stale in build.glob("*.deb"):
+            stale.unlink()
+        if shutil.which("cpack"):
+            run = subprocess.run(["cpack", "-G", "DEB"], cwd=build,
+                                 capture_output=True, text=True, timeout=300)
+            check(run.returncode == 0,
+                  f"cpack DEB generation must succeed (rc={run.returncode})")
         deb_files = sorted(build.glob("*.deb"))
-    if deb_files and shutil.which("dpkg-deb"):
-        deb = str(deb_files[0])
+        check(len(deb_files) >= 1,
+              "cpack must produce a .deb when daemon is built")
+        if deb_files:
+            deb = str(deb_files[0])
+    if deb is not None:
         out = subprocess.run(["dpkg-deb", "-f", deb], capture_output=True,
                              text=True)
+        check(out.returncode == 0,
+              f"dpkg-deb -f must succeed (rc={out.returncode})")
         check("Depends:" in out.stdout and "libcurl4" in out.stdout
               and "libsodium23" in out.stdout
               and "libmaxminddb0" in out.stdout,
@@ -113,16 +133,26 @@ def main():
               "deb Maintainer must be 'Name <email>'")
         with tempfile.TemporaryDirectory() as td:
             ctl = pathlib.Path(td) / "ctl"
-            subprocess.run(["dpkg-deb", "-e", deb, str(ctl)], check=False,
-                           capture_output=True)
+            ext = subprocess.run(["dpkg-deb", "-e", deb, str(ctl)],
+                                 capture_output=True, text=True)
+            check(ext.returncode == 0,
+                  f"dpkg-deb -e must succeed (rc={ext.returncode})")
             packaged = ctl / "postinst"
             check(packaged.exists(),
                   "deb control archive must contain postinst")
             if packaged.exists():
                 check(packaged.stat().st_mode & 0o111,
                       "packaged postinst must be executable")
-    else:
-        print("packaging: no .deb available to inspect (skipped deb checks)")
+                # BUG-117: the shipped script itself, not just the
+                # generated copy in the build tree, must carry the
+                # ordered upgrade commands.
+                pkg_text = packaged.read_text()
+                check(cmd_order(pkg_text),
+                      "packaged postinst must daemon-reload before try-restart")
+                check(pkg_text == postinst,
+                      "packaged postinst must match generated postinst")
+    elif not (build / "steadipie-daemon").exists():
+        print("packaging: no built daemon (deb checks skipped)")
 
     if failures:
         print(f"packaging: {failures} check(s) failed")
