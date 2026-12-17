@@ -1,9 +1,41 @@
 #include "mw_test.h"
 #include <mw/config.h>
 #include <mw/err.h>
+#include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
+
+/* Fsync fault injection for the fd-leak regression (BUG-009): the test
+ * binary links with -Wl,--wrap=fsync (see tests/CMakeLists.txt). */
+int __real_fsync(int fd);
+static int mw_test_fsync_fail;
+
+int __wrap_fsync(int fd)
+{
+    if (mw_test_fsync_fail) {
+        errno = EIO;
+        return -1;
+    }
+    return __real_fsync(fd);
+}
+
+static int count_fds(void)
+{
+    DIR *d = opendir("/proc/self/fd");
+    struct dirent *e;
+    int n = 0;
+
+    if (!d)
+        return -1;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] != '.')
+            n++;
+    }
+    (void)closedir(d);
+    return n;
+}
 
 #ifndef MW_TEST_DATA_DIR
 #error "MW_TEST_DATA_DIR must be defined by CMake"
@@ -57,6 +89,60 @@ int main(void)
     MW_CHECK_STR(mw_config_get(out, "endpoint0"), "https://example.org/ip");
     MW_CHECK_STR(mw_config_get(out, "empty"), "");
     mw_config_free(out);
+    out = NULL;
+
+    /* Values/keys that cannot round-trip the line format are rejected
+     * at set time (BUG-008): newlines inject extra config lines, edge
+     * whitespace is trimmed on load, '=' in a key breaks parsing. */
+    MW_CHECK(mw_config_new(&cfg) == MW_OK);
+    MW_CHECK(mw_config_set(cfg, "geo_db", "x\ninjected = 1") ==
+             MW_ERR_INVALID);
+    MW_CHECK(mw_config_set(cfg, "geo_db", "x\ry") == MW_ERR_INVALID);
+    MW_CHECK(mw_config_set(cfg, "bad\nkey", "v") == MW_ERR_INVALID);
+    MW_CHECK(mw_config_set(cfg, "a=b", "v") == MW_ERR_INVALID);
+    MW_CHECK(mw_config_set(cfg, "k", " vpn") == MW_ERR_INVALID);
+    MW_CHECK(mw_config_set(cfg, "k", "vpn ") == MW_ERR_INVALID);
+    MW_CHECK(mw_config_set(cfg, "k", "\tvpn") == MW_ERR_INVALID);
+    MW_CHECK(mw_config_set(cfg, "k", "a=b") == MW_OK);
+    MW_CHECK(mw_config_set(cfg, "k2", "value with spaces") == MW_OK);
+    mw_config_free(cfg);
+    cfg = NULL;
+
+    /* Max-length key+value must round-trip (BUG-010). */
+    {
+        char key[129];
+        char val[1025];
+
+        memset(key, 'k', 128);
+        key[128] = '\0';
+        memset(val, 'v', 1024);
+        val[1024] = '\0';
+        MW_CHECK(mw_config_new(&cfg) == MW_OK);
+        MW_CHECK(mw_config_set(cfg, key, val) == MW_OK);
+        MW_CHECK(mw_config_save(path, cfg) == MW_OK);
+        mw_config_free(cfg);
+        cfg = NULL;
+        MW_CHECK(mw_config_load(path, &out) == MW_OK);
+        MW_CHECK_STR(mw_config_get(out, key), val);
+        mw_config_free(out);
+        out = NULL;
+    }
+
+    /* Failed fsync must not leak the temp fd (BUG-009). */
+    MW_CHECK(mw_config_new(&cfg) == MW_OK);
+    MW_CHECK(mw_config_set(cfg, "interval", "7") == MW_OK);
+    {
+        int before = count_fds();
+        int i;
+
+        MW_CHECK(before >= 0);
+        mw_test_fsync_fail = 1;
+        for (i = 0; i < 5; i++)
+            MW_CHECK(mw_config_save(path, cfg) == MW_ERR_IO);
+        mw_test_fsync_fail = 0;
+        MW_CHECK(count_fds() == before);
+    }
+    mw_config_free(cfg);
     (void)remove(path);
 
     return mw_test_failures ? 1 : 0;

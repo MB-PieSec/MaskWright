@@ -2,6 +2,7 @@
 
 #include "mw_test.h"
 #include <mw/eventlog.h>
+#include <mw/log.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -168,7 +169,49 @@ int main(void)
                  MW_OK);
         MW_CHECK(used == 0 && next == 1);
     }
+
+    /* Boundary messages must not be refused by the line buffer (BUG-012):
+     * a 500-char message fits the stamp+level+message line once sized
+     * for the prefix. */
+    {
+        char msg500[512];
+
+        memset(msg500, 'y', 500);
+        msg500[500] = '\0';
+        MW_CHECK(mw_eventlog_write(log, MW_LOG_INFO, "%s", msg500) ==
+                 MW_OK);
+    }
     mw_eventlog_close(log);
+
+    /* mw_log truncation is marked, not silent (BUG-012). */
+    {
+        FILE *cap = tmpfile();
+        int saved = dup(STDERR_FILENO);
+        char bigmsg[2000];
+        char tail[16];
+        long tlen;
+
+        MW_CHECK(cap != NULL && saved >= 0);
+        if (cap && saved >= 0) {
+            MW_CHECK(dup2(fileno(cap), STDERR_FILENO) == STDERR_FILENO);
+            memset(bigmsg, 'x', sizeof bigmsg - 1);
+            bigmsg[sizeof bigmsg - 1] = '\0';
+            mw_log(MW_LOG_INFO, "%s", bigmsg);
+            (void)fflush(stderr);
+            MW_CHECK(dup2(saved, STDERR_FILENO) == STDERR_FILENO);
+            (void)close(saved);
+            MW_CHECK(fseek(cap, 0, SEEK_END) == 0);
+            tlen = ftello(cap);
+            MW_CHECK(tlen > 0 && tlen < 1100);
+            MW_CHECK(fseek(cap, tlen - 8, SEEK_SET) == 0);
+            MW_CHECK(fread(tail, 1, 7, cap) == 7);
+            tail[7] = '\0';
+            MW_CHECK(strstr(tail, "...") != NULL);
+            (void)fclose(cap);
+        } else if (saved >= 0) {
+            (void)close(saved);
+        }
+    }
 
     unlink(TEST_LOG);
     return mw_test_failures ? 1 : 0;

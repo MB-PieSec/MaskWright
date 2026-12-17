@@ -1,5 +1,7 @@
 add_executable(test_config test_config.c)
 target_link_libraries(test_config PRIVATE mw_common mw_hardening)
+# Fault injection for the fsync-failure fd-leak regression (BUG-009).
+target_link_options(test_config PRIVATE -Wl,--wrap=fsync)
 target_compile_definitions(test_config PRIVATE
     MW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data"
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")

@@ -1065,6 +1065,30 @@ int main(void)
                            "{\"id\":8,\"cmd\":\"geo-settings\"}",
                            8, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 0);
+
+        /* A newline in a stored setting must never reach the file as an
+         * injected extra line (BUG-008): the save must keep the file
+         * free of the injected key (last-one-wins on load would apply it). */
+        (void)send_json(socket_path,
+                        "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":1,"
+                        "\"url\":\"https://127.0.0.1/{ip}\\ninterval=999\","
+                        "\"path\":\"\"}", 8, &reply);
+        {
+            char inj[8192];
+            size_t got = 0;
+            FILE *cf2 = fopen(config_path, "r");
+
+            MW_CHECK(cf2 != NULL);
+            if (cf2) {
+                got = fread(inj, 1, sizeof inj - 1, cf2);
+                inj[got] = '\0';
+                MW_CHECK(strstr(inj, "interval=999") == NULL);
+                (void)fclose(cf2);
+            }
+        }
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":0,"
+                           "\"url\":\"\",\"path\":\"\"}", 8, &reply) == 1);
     }
 
     {
@@ -1897,6 +1921,62 @@ int main(void)
         (void)unlink(socket2);
         (void)unlink(log2);
         (void)unlink(config2);
+    }
+
+    /* Junk numerics (BUG-032) and dead persisted keys (BUG-005): a
+     * hand-written config with trailing junk must be ignored, and a
+     * save must not rewrite dns_enabled/ks_enabled. */
+    {
+        FILE *cf;
+        char savedbuf[8192];
+        size_t got = 0;
+        uint64_t value2 = 0;
+
+        (void)kill(pid, SIGTERM);
+        MW_CHECK(waitpid(pid, &status_code, 0) == pid);
+        cf = fopen(config_path, "w");
+        MW_CHECK(cf != NULL);
+        if (cf) {
+            MW_CHECK(fputs("interval = 5\n"
+                           "dns_listen = 127.0.0.1:0\n"
+                           "dns_upstream = 127.0.0.1:9\n"
+                           "dns_mode = 1junk\n"
+                           "ks_auto_resume = 12junk\n",
+                           cf) >= 0);
+            MW_CHECK(fclose(cf) == 0);
+        }
+        pid = start_daemon_with_config(socket_path, log_path, profiles_path,
+                                       rules_path, apps_path, history_path,
+                                       config_path);
+        MW_CHECK(pid > 0);
+        if (pid <= 0)
+            return 1;
+        for (i = 0; i < 200 && access(socket_path, F_OK) != 0; i++)
+            wait_ms(10);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":7,\"cmd\":\"dns-settings\"}",
+                           7, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "mode", &value2) && value2 == 0);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                           6, &reply) == 1);
+        /* Junk is ignored: the CLI's --auto-resume 30 (always passed by
+         * start_daemon_with_config) stands; pre-fix the junk 12 overwrote it. */
+        MW_CHECK(mw_json_uint(&reply, "auto_resume", &value2) &&
+                 value2 == 30);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "\"interval\":9,\"endpoint_count\":0}",
+                           4, &reply) == 1);
+        cf = fopen(config_path, "r");
+        MW_CHECK(cf != NULL);
+        if (cf) {
+            got = fread(savedbuf, 1, sizeof savedbuf - 1, cf);
+            savedbuf[got] = '\0';
+            MW_CHECK(strstr(savedbuf, "dns_enabled") == NULL);
+            MW_CHECK(strstr(savedbuf, "ks_enabled") == NULL);
+            (void)fclose(cf);
+        }
     }
 
     /* Single-instance guard (BUG-033): a second daemon on the same
