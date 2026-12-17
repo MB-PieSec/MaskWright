@@ -246,6 +246,33 @@ int main(void)
     MW_CHECK(status(socket_path, &reply) == 1);
     MW_CHECK_STR(ks_state(&reply), "init");
 
+    /* A subscribed connection remains owned by the poll loop after its ack;
+     * another client must still be served while the subscriber is open. */
+    {
+        mw_ipc_conn *subscriber = NULL;
+        const void *body = NULL;
+        size_t body_len = 0;
+        uint64_t id = 0;
+        uint64_t subscribed = 0;
+
+        MW_CHECK(mw_ipc_client_connect(socket_path, &subscriber) == MW_OK);
+        if (subscriber) {
+            MW_CHECK(mw_ipc_conn_send(
+                         subscriber, "{\"id\":44,\"cmd\":\"subscribe\"}",
+                         strlen("{\"id\":44,\"cmd\":\"subscribe\"}")) == MW_OK);
+            MW_CHECK(mw_ipc_conn_recv(subscriber, &body, &body_len) == MW_OK);
+            if (body && mw_json_parse(body, body_len, &reply) == MW_OK) {
+                MW_CHECK(mw_json_uint(&reply, "id", &id) && id == 44);
+                MW_CHECK(mw_json_uint(&reply, "subscribed", &subscribed) &&
+                         subscribed == 1);
+            } else {
+                MW_CHECK(0);
+            }
+            MW_CHECK(status(socket_path, &reply) == 1);
+            mw_ipc_conn_close(subscriber);
+        }
+    }
+
     /* BUG-DRAFT-C2: a client that trickles an incomplete frame must not
      * prevent a second client from receiving status promptly. */
     {
