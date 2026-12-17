@@ -42,7 +42,10 @@ public IP. It does not change the IP; it aligns everything around it.
   definition; such a process could also edit the table directly.
 - DNS answers for the daemon's endpoint hostnames are untrusted. They are used
   only to pick an address; TLS still verifies the hostname, so a forged answer
-  makes the check fail rather than trusting the wrong server.
+  makes the check fail rather than trusting the wrong server. Certificate
+  verification uses the system trust store, or `SSL_CERT_FILE` when set in the
+  daemon's environment (a standard CA-bundle override used by packaged test
+  runs; the environment is controlled by the service/operator).
 - The DNS forwarder (M4.1) answers whoever can reach its listen address and
   forwards verbatim. It is off unless configured, the intended address is
   loopback, and the daemon makes no policy decision there yet: anything that
@@ -103,15 +106,19 @@ public IP. It does not change the IP; it aligns everything around it.
   socket. The lock is not tied to `--socket`: a second daemon given any
   `--socket` value while the first is alive is rejected before changing
   firewall, DNS, timezone, or socket state. The runtime directory
-  `/run/<slug>` exists before startup (created by the service's
-  `RuntimeDirectory` or, in tests, by the test's private `/run` namespace).
-  The lock file is opened with `O_NOFOLLOW` and must be a regular file. The
-  lock is held for the daemon lifetime. Every post-lock startup failure
-  releases DNS, firewall, geodb, event log, signal fd, IPC server, and lock,
-  and attempts to revert any system DNS/timezone state already applied
-  (logging restore failures and retaining retry state). The lock file may
-  remain after clean exit: the kernel lock, not file existence, represents
-  ownership; it lives in the protected runtime directory.
+  `/run/<slug>` is created by the service's `RuntimeDirectory` or, in tests,
+  by the test's private `/run` namespace, and a direct/manual startup safely
+  creates it (`mkdir` mode 0750) when missing. An existing directory is
+  opened with `O_DIRECTORY|O_NOFOLLOW` and must be owned by root or the
+  daemon user and not group/world writable; otherwise startup fails before
+  any lock state with a recovery hint. The lock file is opened with
+  `O_NOFOLLOW` and must be a regular file. The lock is held for the daemon
+  lifetime. Every post-lock startup failure releases DNS, firewall, geodb,
+  event log, signal fd, IPC server, and lock, and attempts to revert any
+  system DNS/timezone state already applied (logging restore failures and
+  retaining retry state). The lock file may remain after clean exit: the
+  kernel lock, not file existence, represents ownership; it lives in the
+  protected runtime directory.
 
 - IPC uses one absolute monotonic deadline for each framed message, for both
   receive and send. Accepted daemon clients are nonblocking and serviced by
@@ -124,19 +131,26 @@ public IP. It does not change the IP; it aligns everything around it.
   exactly one request: once its reply is queued the daemon stops requesting
   `POLLIN` and polls `POLLOUT` until the frame flushes, then closes the
   connection. A pipelined second request is not parsed or handled (the
-  client receives at most the first reply and EOF). Accepted daemon sockets
-  request a small `SO_SNDBUF` so slow readers meet `POLLOUT` backpressure
-  promptly rather than buffering replies in a large kernel queue. Subscriber
-  connections receive bounded one-frame events; while output is pending only
-  `POLLOUT` is polled. A queued frame expires 2 s after it is queued if it
-  cannot be delivered; a full one-frame queue reports `MW_ERR_BUSY` rather
-  than buffering without bound. A broadcast event that hits a full subscriber
-  queue is logged as dropped and the subscriber stays connected; a subscriber
-  whose ack cannot be queued is not marked subscribed; a subscriber whose
-  output deadline passes is closed and logged. Every request that reaches a
-  handler (valid or invalid) receives a success or structured error reply
-  queued on its connection, or is explicitly logged as dropped if delivery
-  fails; partially processed requests are not retained.
+  client receives at most the first reply and EOF). Incremental framed
+  receives reset their header/body state after each delivered frame; the
+  returned body pointer stays valid until the next receive call or close.
+  Accepted daemon sockets request a small `SO_SNDBUF` (kernel may
+  round/double/min-clamp the 4096-byte request, so this is an approximate
+  cap) so slow readers meet `POLLOUT` backpressure promptly rather than
+  buffering replies in a large kernel queue; if `setsockopt` fails the
+  connection is rejected. Subscriber connections receive bounded one-frame
+  events; while output is pending only `POLLOUT` is polled. A queued frame
+  expires 2 s after it is queued if it cannot be delivered; a full one-frame
+  queue reports `MW_ERR_BUSY` rather than buffering without bound. A
+  broadcast event that hits a full subscriber queue is logged as dropped and
+  the subscriber stays connected; a subscriber whose ack cannot be queued is
+  not marked subscribed; a subscriber whose output deadline passes is closed
+  and logged. Subscribers are push-only after subscribe: the daemon polls
+  input only to notice a peer close or reject an extra frame by closing and
+  logging it; it never parses a second subscriber request. Every request that
+  reaches a handler (valid or invalid) receives a success or structured error
+  reply queued on its connection, or is explicitly logged as dropped if
+  delivery fails; partially processed requests are not retained.
 
 - The site history file (M7.1) is one XChaCha20-Poly1305 secretstream
   message. Its key comes from the user's passphrase with Argon2id; the salt and

@@ -6,10 +6,11 @@ reference for later consistency checks. It records what the code does today,
 including its rough edges; later tasks must state clearly when behavior
 intentionally changes.
 
-Updated 2026-12-17 for Batch C rework 5: the daemon instance lock is fixed
-product-wide at `/run/<slug>/daemon.lock`, non-subscriber IPC connections
-serve exactly one request with bounded subscriber output, and runtime DNS
-changes are transactional with retained restore state.
+Updated 2026-12-18 for Batch C rework 6: the daemon creates and validates
+`/run/<slug>` itself when missing, incremental IPC receives reset framed
+state after each frame, accepted sockets fail closed if the requested send
+buffer cannot be set, subscribers reject extra input, and runtime DNS
+rollback/shutdown recovery failures are covered by tests.
 
 Contents:
 
@@ -213,15 +214,21 @@ N bytes  JSON object body
 ```
 
 - Linux socket path default `/run/<slug>/daemon.sock`; socket mode `0660`.
-  Accepted daemon IPC sockets request a small kernel `SO_SNDBUF` (4096 bytes)
+  Accepted daemon IPC sockets request a small kernel `SO_SNDBUF` (4096 bytes;
+  the kernel may round/double/min-clamp it, so this is an approximate cap)
   so queued replies quickly apply `POLLOUT` backpressure instead of sitting
   in a large kernel buffer while the userspace one-frame queue stays empty.
-  The daemon takes a product-wide instance lock at
+  If that `setsockopt` fails the accepted connection is closed and the accept
+  reports an error. The daemon takes a product-wide instance lock at
   `/run/<slug>/daemon.lock` before DNS/firewall/timezone/rules/socket setup
   (opened with `O_NOFOLLOW`, must be a regular file); a second daemon with
   any `--socket` value is rejected before those effects. `/run/<slug>` is
-  supplied by systemd `RuntimeDirectory` (0750) or a test's private `/run`
-  namespace; the lock file may remain after clean exit.
+  created by systemd `RuntimeDirectory` (0750), by a test's private `/run`
+  namespace, or by the daemon itself (`mkdir` 0750) when direct/manual
+  startup finds it missing; an existing directory must not be a symlink,
+  must be owned by root or the daemon user, and must not be group/world
+  writable, otherwise startup fails with a recovery hint. The lock file may
+  remain after clean exit.
 - `SO_PEERCRED` pid/uid/gid collected on Linux (`mw_ipc_ctx_peer`); peer uid
   is used by `launch-prep` to chown the cgroup. The daemon does not reject
   clients by uid/gid.
@@ -242,8 +249,12 @@ N bytes  JSON object body
   subscriber is closed/logged; a broadcast event hitting a full subscriber
   queue is dropped (logged) without closing the subscriber. A subscriber
   whose ack cannot be queued (busy/error) is not marked subscribed.
-  Non-subscriber replies also flush via `POLLOUT` and are closed once the
-  frame is delivered.
+  Subscribers are push-only after subscribe: the connection polls `POLLIN`
+  only to notice a peer close or reject an extra frame (closed and logged as
+  unexpected input). Non-subscriber replies also flush via `POLLOUT` and are
+  closed once the frame is delivered. `mw_ipc_conn_recv_nonblocking` resets
+  its frame state after `MW_OK`, so a second call reads the next frame; the
+  returned body pointer remains valid until the next receive call or close.
 - Max flat JSON string value length `MW_JSON_STR_MAX = 4096`; numbers are
   unsigned ints in the parser.
 
@@ -589,9 +600,13 @@ changed in A4):
   rules apply, or IPC bind. Opened with `O_NOFOLLOW` and `fstat` regular-file
   check; `flock(LOCK_EX|LOCK_NB)` held for daemon lifetime. A duplicate with
   any `--socket` value exits before effects. `/run/<slug>` is created by the
-  service's `RuntimeDirectory` (0750) or by a test's private
-  user/mount/net namespace with tmpfs `/run`; the daemon does not mkdir it.
-  The lock file may remain after clean exit; the kernel lock is ownership.
+  service's `RuntimeDirectory` (0750), by a test's private user/mount/net
+  namespace with tmpfs `/run`, or by the daemon itself (`mkdir` 0750) when a
+  direct/manual start finds it missing; an existing directory is opened with
+  `O_DIRECTORY|O_NOFOLLOW`, must be owned by root or the daemon user, and
+  must not be group/world writable (0750 or tighter), otherwise startup
+  fails with a precise error. The lock file may remain after clean exit; the
+  kernel lock is ownership.
 - **Startup/shutdown:** post-lock startup failures call `startup_cleanup`,
   closing DNS, firewall, geodb, event log, signal fd, IPC server, and lock
   fd, and (when system state changed) attempting DNS takeover stop and
@@ -605,7 +620,10 @@ changed in A4):
   `nmcli general reload` succeed; a failed apply rollback likewise keeps the
   backup/state. `mw_resolved_revert` keeps links whose `resolvectl revert`
   failed in the revert set and returns `MW_ERR_IO`; retry reverts only those
-  links. No state is marked inactive/freed while unresolved.
+  links. No state is marked inactive/freed while unresolved. Runtime disable
+  failure due to an `nmcli` reload error is retryable; shutdown with a failed
+  `resolv.conf` restore leaves the on-disk backup, which the next start
+  recovers before taking over again (covered in `tests/test_daemon_dns_runtime.c`).
 - **Startup takeover:** `--dns-takeover` uses the same transactional takeover
   helper as runtime `set-dns`; errors are logged, and startup cleanup
   attempts/logs restore while retaining unresolved retry state.

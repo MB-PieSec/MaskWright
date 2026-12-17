@@ -318,11 +318,17 @@ mw_err mw_ipc_server_accept_timeout(mw_ipc_server *server, int timeout_ms,
 
     /* The daemon already queues at most one frame per client in userspace;
      * keep the kernel send queue small too so POLLOUT backpressure applies
-     * promptly instead of buffering replies for a slow reader. */
+     * promptly instead of buffering replies for a slow reader. The kernel
+     * may round/double/min-clamp the request, so this is an approximate cap;
+     * the userspace one-frame queue remains the exact bound. */
     {
         int sndbuf = 4096;
 
-        (void)setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof sndbuf);
+        if (setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof sndbuf) !=
+            0) {
+            close(fd);
+            return MW_ERR_IO;
+        }
     }
 
     rc = conn_new(fd, out);
@@ -484,6 +490,11 @@ mw_err mw_ipc_conn_recv_nonblocking(mw_ipc_conn *conn, const void **body,
     }
     *body = conn->buf;
     *len = conn->body_len;
+    /* Reset framing for the next frame. The body pointer stays valid until
+     * the next receive call or close because conn->buf is not freed here. */
+    conn->header_used = 0;
+    conn->body_len = 0;
+    conn->body_used = 0;
     return MW_OK;
 }
 

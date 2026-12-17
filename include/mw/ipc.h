@@ -61,7 +61,9 @@ const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn);
 mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len);
 mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len);
 /* Incrementally receive one frame from a nonblocking connection. Returns
- * MW_ERR_TIMEOUT while more bytes are needed. */
+ * MW_ERR_TIMEOUT while more bytes are needed. After MW_OK the frame state is
+ * reset so the next call reads the next frame; the returned body pointer is
+ * valid until the next receive call or close. */
 mw_err mw_ipc_conn_recv_nonblocking(mw_ipc_conn *conn, const void **body,
                                     size_t *len);
 mw_err mw_ipc_conn_set_nonblocking(mw_ipc_conn *conn);

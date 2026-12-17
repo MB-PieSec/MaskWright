@@ -36,6 +36,7 @@
 #include <mw/version.h>
 #include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
 #include <signal.h>
@@ -4462,6 +4463,42 @@ static void reap_pending(struct daemon *d)
     }
 }
 
+/* Creates /run/<slug> when missing (direct/manual starts) and validates any
+ * pre-existing directory before using it for the product lock: a directory,
+ * not a symlink, owned by root or the daemon user and not group/world
+ * writable. Returns 0 on success and leaves errno set on failure. */
+static int prepare_runtime_dir(const char *dir)
+{
+    struct stat st;
+    int fd;
+    int created = 0;
+
+    if (mkdir(dir, 0750) == 0) {
+        created = 1;
+    } else if (errno != EEXIST) {
+        return -1;
+    }
+    fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) ||
+        (st.st_uid != 0 && st.st_uid != geteuid()) ||
+        (st.st_mode & 0022) != 0) {
+        close(fd);
+        errno = EPERM;
+        return -1;
+    }
+    if (created && fchmod(fd, 0750) != 0) {
+        int saved = errno;
+
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    close(fd);
+    return 0;
+}
+
 /* Releases everything acquired after the instance lock and reverts any
  * system DNS/timezone state already applied (system_changed). The process is
  * exiting, so a failed restore is logged and its handles are freed here rather
@@ -4803,13 +4840,24 @@ int main(int argc, char **argv)
     /* Acquire the instance lock before opening DNS or applying firewall
      * rules. A duplicate must have no system-side effects. */
     {
-        char lock_path[PATH_MAX];
-        int lock_n = snprintf(lock_path, sizeof lock_path,
-                              "/run/%s/daemon.lock", MW_PRODUCT_SLUG);
+        char run_dir[PATH_MAX], lock_path[PATH_MAX];
+        int dir_n = snprintf(run_dir, sizeof run_dir, "/run/%s",
+                             MW_PRODUCT_SLUG);
+        int lock_n = snprintf(lock_path, sizeof lock_path, "%s/daemon.lock",
+                              run_dir);
 
-        if (lock_n < 0 || (size_t)lock_n >= sizeof lock_path) {
+        if (dir_n < 0 || (size_t)dir_n >= sizeof run_dir || lock_n < 0 ||
+            (size_t)lock_n >= sizeof lock_path) {
             fprintf(stderr, "%s-daemon: lock path too long\n",
                     MW_PRODUCT_SLUG);
+            mw_geodb_close(d.geodb);
+            return EXIT_FAILURE;
+        }
+        if (prepare_runtime_dir(run_dir) != 0) {
+            fprintf(stderr,
+                    "%s-daemon: cannot prepare runtime directory %s: %s"
+                    " (create it as root or the daemon user with mode 0750)\n",
+                    MW_PRODUCT_SLUG, run_dir, strerror(errno));
             mw_geodb_close(d.geodb);
             return EXIT_FAILURE;
         }
@@ -5171,8 +5219,9 @@ int main(int argc, char **argv)
             if (mw_ipc_conn_has_pending_output(d.pending[pi].conn))
                 fds[nfds].events = POLLOUT;
             else
-                fds[nfds].events =
-                    d.pending[pi].subscribed ? 0 : POLLIN;
+                /* Subscribers are push-only after subscribe: POLLIN here is
+                 * only to notice a peer close or reject an extra frame. */
+                fds[nfds].events = POLLIN;
             fds[nfds].revents = 0;
             nfds++;
             pending_nfds++;
@@ -5297,11 +5346,25 @@ int main(int argc, char **argv)
             }
             if (fds[pending_fdi[pi]].revents &
                 (POLLIN | POLLERR | POLLHUP | POLLNVAL)) {
+                if (d.pending[slot].subscribed) {
+                    /* The subscribe command is the only request on this
+                     * connection; never parse a second frame from it. */
+                    if (fds[pending_fdi[pi]].revents &
+                        (POLLERR | POLLHUP | POLLNVAL))
+                        log_line(&d, MW_LOG_INFO, "ipc: subscriber closed");
+                    else
+                        log_line(&d, MW_LOG_WARN,
+                                 "ipc: dropping subscriber: unexpected input");
+                    mw_ipc_conn_close(conn);
+                    d.pending[slot].conn = NULL;
+                    d.pending[slot].subscribed = 0;
+                    d.pending[slot].output_deadline = 0;
+                    continue;
+                }
                 /* Never read another request while this connection's only
                  * reply is still queued: its one-frame output queue would
                  * reject it. Still drop a hung-up/failed connection. */
-                if (!d.pending[slot].subscribed &&
-                    mw_ipc_conn_has_pending_output(conn)) {
+                if (mw_ipc_conn_has_pending_output(conn)) {
                     if (!(fds[pending_fdi[pi]].revents &
                           (POLLERR | POLLHUP | POLLNVAL)))
                         continue;
