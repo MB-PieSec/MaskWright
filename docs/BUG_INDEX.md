@@ -93,5 +93,20 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-083 | S2 | open | src/daemon/ipc_win32.c, src/win/svc_main.c | IPC timeouts reset per chunk; trickling client stalls service loop and timezone restore on stop is skipped |
 | BUG-084 | S3 | open | src/win/fw_main.c, src/fw/fw_wfp.c | Documented 32-app-rule maximum neither renders (8192 buffer) nor applies (127 filter slots) |
 | BUG-085 | S3 | open | src/daemon/ipc_win32.c | mw_ipc_server_close frees server/OVERLAPPED without waiting for canceled pending connect |
+| BUG-086 | S2 | open | tests/test_rules.c | Test pins NULL-args -> ALLOW (fail-open); first-match ordering untested |
+| BUG-087 | S2 | open | tests/test_reconnect.c | Disabled reconnect execution unpinned; 15s timeout/kill branch uncovered |
+| BUG-088 | S2 | open | tests/test_http.c, tests/test_dns.c | Successful HTTP/TLS, DoH/DoT query, mw_dns_query paths never exercised |
+| BUG-089 | S2 | open | tests/test_fw.c, test_nft_rules.c, test_daemon_controls.c | Firewall verified only via mock echo, substring checks, exit-code fake nft |
+| BUG-090 | S2 | open | tests/test_*_ui.c | UI tests forge daemon state by hand; dashboard/killswitch tests never draw |
+| BUG-091 | S2 | open | tests/test_extension_*.js | JS stubs discard onDisconnect; async host-death path cannot fail suite |
+| BUG-092 | S2 | open | tests/test_win_svc.c, test_wfp_rules.c | Windows tests pass without privileged paths (either-outcome tz, string-only WFP) |
+| BUG-093 | S2 | open | tests/integration/killswitch.sh, tests/lab/lab.sh | Integration/lab always-skip on normal host; skips indistinguishable from passes |
+| BUG-094 | S3 | open | tests/test_leakcheck.c et al. | Core-logic branch gaps (leakcheck, reputation, history, config, mem, json, tz, psl) |
+| BUG-095 | S3 | open | tests/test_daemon_controls.c et al. | Live-path gaps (site-visit known-IP, netlink events, resolved routes, netns, hotkey grab) |
+| BUG-096 | S3 | open | tests/test_*.c (paths/sleeps) | Flaky synchronization: fixed paths, unasserted startup polls, sleep margins |
+| BUG-097 | S3 | open | tests/test_*_ui.c, test_extension_*.js | UI/JS stub forgiveness (click-miss, forged dirty, render-only, stub semantics) |
+| BUG-098 | S3 | open | tests/fuzz_ipc_recv.c | Fuzz harness silently no-ops on setup failure; single-frame only |
+| BUG-099 | S4 | open | tests/test_*.c (assorted) | Weak/tautological assertion sweep (echo checks, magic constants) |
+| BUG-100 | S4 | open | tests/lab/, tests/integration/ | Lab helper robustness (stale pids, swallowing servers, truncation races) |
 
-Open S0: 1. Open S1: 14. Open S2: 24. Open S3: 29. Open S4: 16.
+Open S0: 1. Open S1: 14. Open S2: 32. Open S3: 34. Open S4: 18.
