@@ -7,11 +7,16 @@
 #include "mw_test.h"
 #include <mw/resolved.h>
 #include <net/if.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#ifndef MW_TEST_TMP_DIR
+#error "MW_TEST_TMP_DIR must be defined by CMake"
+#endif
 
 /* /proc/net/route as the kernel prints it: hex, destination 0 + mask 0 is the
  * default route. The header, a subnet route and a down default must be ignored. */
@@ -153,8 +158,9 @@ static void build_table(char *buf, size_t cap, const char *prefix)
 
 static void test_apply_at_cap(void)
 {
-    char tmpl[] = "/tmp/resolved-test-XXXXXX";
+    char tmpl[PATH_MAX];
     char script[512];
+    char calls[512];
     char newpath[1024];
     char v4a[8192], v4b[8192];
     const char *old_path = getenv("PATH");
@@ -172,13 +178,19 @@ static void test_apply_at_cap(void)
         if (saved_path)
             memcpy(saved_path, old_path, len);
     }
+    n = snprintf(tmpl, sizeof tmpl, "%s/resolved-test-XXXXXX",
+                 MW_TEST_TMP_DIR);
+    MW_CHECK(n > 0 && (size_t)n < sizeof tmpl);
     MW_CHECK(mkdtemp(tmpl) != NULL);
     n = snprintf(script, sizeof script, "%s/resolvectl", tmpl);
     MW_CHECK(n > 0 && (size_t)n < sizeof script);
+    n = snprintf(calls, sizeof calls, "%s/calls.log", tmpl);
+    MW_CHECK(n > 0 && (size_t)n < sizeof calls);
     f = fopen(script, "w");
     MW_CHECK(f != NULL);
     if (f) {
-        MW_CHECK(fputs("#!/bin/sh\nexit 0\n", f) >= 0);
+        MW_CHECK(fprintf(f, "#!/bin/sh\nprintf '%%s\\n' \"$*\" >> '%s'\nexit 0\n",
+                         calls) > 0);
         MW_CHECK(fclose(f) == 0);
     }
     MW_CHECK(chmod(script, 0755) == 0);
@@ -198,6 +210,25 @@ static void test_apply_at_cap(void)
         MW_CHECK(mw_resolved_apply_tables(r, v4b, NULL, &changed) == MW_OK);
         MW_CHECK(changed == 0);
         MW_CHECK(mw_resolved_revert(r) == MW_OK);
+        {
+            char line[256];
+            int wlan_dns = 0;
+            int eth_revert = 0;
+            FILE *logf = fopen(calls, "r");
+
+            MW_CHECK(logf != NULL);
+            if (logf) {
+                while (fgets(line, sizeof line, logf) != NULL) {
+                    if (strncmp(line, "dns wlan", 8) == 0)
+                        wlan_dns++;
+                    if (strncmp(line, "revert eth", 10) == 0)
+                        eth_revert++;
+                }
+                MW_CHECK(fclose(logf) == 0);
+            }
+            MW_CHECK(wlan_dns == 0);
+            MW_CHECK(eth_revert == MW_RESOLVED_MAX_LINKS);
+        }
         mw_resolved_close(r);
     }
     if (saved_path) {

@@ -164,6 +164,8 @@ add_test(NAME resolvconf COMMAND test_resolvconf)
 
 add_executable(test_resolved test_resolved.c)
 target_link_libraries(test_resolved PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_resolved PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME resolved COMMAND test_resolved)
 
 add_executable(test_nm test_nm.c)
