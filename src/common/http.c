@@ -199,6 +199,12 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     MW_HTTP_SETOPT(curl, CURLOPT_TIMEOUT, MW_HTTP_TIMEOUT);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    {
+        const char *ca_file = getenv("SSL_CERT_FILE");
+
+        if (ca_file && ca_file[0])
+            MW_HTTP_SETOPT(curl, CURLOPT_CAINFO, ca_file);
+    }
     MW_HTTP_SETOPT(curl, CURLOPT_USERAGENT, user_agent);
     MW_HTTP_SETOPT(curl, CURLOPT_WRITEFUNCTION, on_body);
     MW_HTTP_SETOPT(curl, CURLOPT_WRITEDATA, &sink);
@@ -311,6 +317,12 @@ mw_err mw_http_post(const char *url, const char *content_type,
     MW_HTTP_SETOPT(curl, CURLOPT_TIMEOUT, MW_HTTP_TIMEOUT);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYHOST, 2L);
+    {
+        const char *ca_file = getenv("SSL_CERT_FILE");
+
+        if (ca_file && ca_file[0])
+            MW_HTTP_SETOPT(curl, CURLOPT_CAINFO, ca_file);
+    }
     MW_HTTP_SETOPT(curl, CURLOPT_USERAGENT, user_agent);
     MW_HTTP_SETOPT(curl, CURLOPT_WRITEFUNCTION, on_body);
     MW_HTTP_SETOPT(curl, CURLOPT_WRITEDATA, &sink);
