@@ -52,7 +52,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#define MW_MAX_SUBS          8
 #define MW_USERS_MAX         256 /* IPC allow-list uids (TD2) */
 #define MW_CHECK_INTERVAL_MS 5000
 #define MW_EVENT_DELAY_MS    1000
@@ -71,9 +70,22 @@ struct unsafe_period {
 #define MW_APPEARANCE_ACCENT_MAX 7u
 #define MW_APPEARANCE_THEME_MAX  2u
 
+struct daemon;
+static void log_line(struct daemon *d, mw_log_level level, const char *fmt, ...);
+
 /* Tells systemd that the ruleset is installed, so network-pre.target (and with
  * it the network) only starts once traffic is filtered. Implemented directly
  * instead of linking libsystemd for one datagram. */
+static void send_reply(struct daemon *d, mw_ipc_conn *conn,
+                       const void *body, size_t len)
+{
+    mw_err rc = mw_ipc_conn_send(conn, body, len);
+
+    if (rc != MW_OK)
+        log_line(d, MW_LOG_WARN, "ipc: reply delivery failed: %s",
+                 mw_strerror(rc));
+}
+
 static void notify_ready(void)
 {
     struct sockaddr_un sa;
@@ -100,10 +112,13 @@ static void notify_ready(void)
 }
 
 #define MW_IPC_PENDING 32
+#define MW_IPC_OUTPUT_TIMEOUT_MS 2000
 
 struct pending_ipc {
     mw_ipc_conn *conn;
-    int64_t started;
+    int64_t deadline;
+    int64_t output_deadline;
+    int subscribed;
 };
 
 struct daemon {
@@ -210,8 +225,6 @@ struct daemon {
      * <root>/<product>-run/<profile>. Defaults to the cgroupfs mount. */
     char cgroup_root[PATH_MAX];
     char cgroup_warned[MW_RULE_PATTERN_MAX]; /* last failed pattern warned */
-    /* shortcut: dead subscribers are reaped on the next broadcast, not before */
-    mw_ipc_conn *subs[MW_MAX_SUBS];
     struct pending_ipc pending[MW_IPC_PENDING];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
     int64_t ks_retry_at;      /* retry failed pause-expiry firewall sync */
@@ -453,7 +466,7 @@ static void reply_error(struct daemon *d, mw_ipc_conn *conn, uint64_t id,
     n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":0,\"error\":\"%s\"}",
                  (unsigned long long)id, message);
     if (n > 0 && (size_t)n < sizeof buf)
-        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+        send_reply(d, conn, buf, (size_t)n);
     else if (d)
         log_line(d, MW_LOG_ERROR, "ipc: error reply buffer too small");
 }
@@ -516,7 +529,7 @@ static void reply_events(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         reply_error(d, conn, id, "event log reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 /* One page of the full log for export. The client drives the offset; the
@@ -555,7 +568,7 @@ static void reply_events_export(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "event log reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 /* One line per period, oldest first: "start|end|cause\n". The ongoing
@@ -593,7 +606,7 @@ static void reply_unsafe_periods(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "unsafe periods reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, n);
+    send_reply(d, conn, buf, n);
 }
 
 static void reply_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
@@ -645,7 +658,7 @@ static void reply_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         reply_error(d, conn, id, "settings reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
+    send_reply(d, conn, buf, used + (size_t)n);
 }
 
 static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -725,7 +738,7 @@ static void reply_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
     }
     buf[used++] = '}';
     buf[used] = '\0';
-    (void)mw_ipc_conn_send(conn, buf, used);
+    send_reply(d, conn, buf, used);
 }
 
 /* The stored verdict is OFF (the zero value) until the first check runs, so
@@ -780,7 +793,7 @@ static void reply_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
     }
     buf[used++] = '}';
     buf[used] = '\0';
-    (void)mw_ipc_conn_send(conn, buf, used);
+    send_reply(d, conn, buf, used);
 }
 
 /* Runs the command now, because the owner asked from the settings screen.
@@ -803,7 +816,9 @@ static void handle_reconnect_run(struct daemon *d, mw_ipc_conn *conn,
                  "{\"id\":%llu,\"ok\":1,\"exit_ok\":%d}",
                  (unsigned long long)id, ok);
     if (n > 0 && (size_t)n < sizeof buf)
-        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+        send_reply(d, conn, buf, (size_t)n);
+    else
+        reply_error(d, conn, id, "reconnect reply too large");
 }
 
 static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
@@ -927,19 +942,19 @@ static void reply_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         reply_error(d, conn, id, "status reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
+    send_reply(d, conn, buf, used + (size_t)n);
 }
 
-static void reply_ok(mw_ipc_conn *conn, uint64_t id)
+static void reply_ok(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char buf[64];
     int n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":1}",
                      (unsigned long long)id);
 
     if (n > 0 && (size_t)n < sizeof buf)
-        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+        send_reply(d, conn, buf, (size_t)n);
     else
-        reply_error(NULL, conn, id, "reply too large");
+        reply_error(d, conn, id, "reply too large");
 }
 
 /* Applies settings from IPC atomically: everything is validated into locals
@@ -985,7 +1000,7 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
              "settings changed over ipc: %zu endpoint(s), interval %llu s",
              d->endpoint_count, (unsigned long long)interval);
     save_config(d);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 static void apply_rules(struct daemon *d);
@@ -1073,7 +1088,7 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
              " exempt=%zu", (unsigned long long)enabled, cfg.pin_count,
              cfg.exempt_count);
     save_config(d);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 /* Reconnect command settings (M11.3). The command is an argv array, never a
@@ -1108,7 +1123,7 @@ static void handle_reconnect_settings(struct daemon *d, mw_ipc_conn *conn,
              "reconnect command changed over ipc: enabled=%llu, %llu arg(s)",
              (unsigned long long)enabled, (unsigned long long)count);
     save_config(d);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
@@ -1153,7 +1168,7 @@ static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "kill switch action failed");
         return;
     }
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 /* Reply text is the config file format with newlines escaped: profile fields
@@ -1420,7 +1435,7 @@ static void reply_profiles(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         reply_error(d, conn, id, "profiles reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 /* Replaces the whole set. The text is validated and saved before the daemon
@@ -1453,7 +1468,7 @@ static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
     tz_follow_profile(d, "profiles changed");
     log_line(d, MW_LOG_INFO, "profiles changed over ipc: %zu profile(s)",
              set.count);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 static int profile_exists(const mw_profile_set *set, const char *name)
@@ -1489,7 +1504,7 @@ static void reply_rules(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         reply_error(d, conn, id, "rules reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 /* Replaces the whole set like profiles do. A rule that names a profile must
@@ -1529,7 +1544,7 @@ static void handle_rules(struct daemon *d, mw_ipc_conn *conn,
     apply_rules(d);
     log_line(d, MW_LOG_INFO, "rules changed over ipc: %zu rule(s)",
              set.count);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 static void reply_apps(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
@@ -1552,7 +1567,7 @@ static void reply_apps(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         reply_error(d, conn, id, "apps reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 /* Replaces the whole set like profiles do. Every app names a profile that
@@ -1589,7 +1604,7 @@ static void handle_apps(struct daemon *d, mw_ipc_conn *conn,
     }
     d->apps = set;
     log_line(d, MW_LOG_INFO, "apps changed over ipc: %zu app(s)", set.count);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 static const mw_profile *profile_by_name(const mw_profile_set *set,
@@ -1788,7 +1803,7 @@ static void handle_browser_context(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "browser context too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 /* Whether host (full name) is one of the daemon's own endpoint hosts or
@@ -1899,7 +1914,7 @@ static void handle_site_visit(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "site visit reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 /* Browser status (M10.7): the persisted mode plus memory-only extension
@@ -1919,7 +1934,7 @@ static void reply_browser_status(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "browser status too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 static void handle_set_browser_mode(struct daemon *d, mw_ipc_conn *conn,
@@ -1935,7 +1950,7 @@ static void handle_set_browser_mode(struct daemon *d, mw_ipc_conn *conn,
     save_config(d);
     log_line(d, MW_LOG_INFO, "browser mode changed over ipc: %llu",
              (unsigned long long)mode);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 /* Self-test (F13, M11.1): gathers what this daemon can observe, turns it into
@@ -2110,7 +2125,7 @@ static void reply_selftest(struct daemon *d, mw_ipc_conn *conn,
             goto too_large;
         buf[used++] = '}';
         buf[used] = '\0';
-        (void)mw_ipc_conn_send(conn, buf, used);
+        send_reply(d, conn, buf, used);
     }
     return;
 
@@ -2132,7 +2147,7 @@ static void reply_history(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         reply_error(d, conn, id, "history reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 /* Timezone status (M8.1/M8.2): the zone captured at startup, the zone we
@@ -2166,7 +2181,7 @@ static void reply_tz_status(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         reply_error(d, conn, id, "timezone reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 /* Mirrors the live timezone state into the persisted fields and rewrites the
@@ -2275,7 +2290,7 @@ static void handle_tz_set(struct daemon *d, mw_ipc_conn *conn,
     tz_persist(d);
     log_line(d, MW_LOG_INFO, "timezone: set to %s over ipc (original %s)",
              zone, d->tz.original);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 static void handle_tz_restore(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
@@ -2284,7 +2299,7 @@ static void handle_tz_restore(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         reply_error(d, conn, id, "cannot restore timezone");
         return;
     }
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 static void handle_tz_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -2311,7 +2326,7 @@ static void handle_tz_settings(struct daemon *d, mw_ipc_conn *conn,
              d->tz_follow_profile ? "on" : "off");
     if (have_follow && follow)
         tz_follow_profile(d, "tz-settings");
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 /* Prepares the cgroup group for one launcher run (M9.2): the group
@@ -2375,7 +2390,7 @@ static void handle_launch_prep(struct daemon *d, mw_ipc_conn *conn,
             reply_error(d, conn, id, "launch-prep reply too large");
             return;
         }
-        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+        send_reply(d, conn, buf, (size_t)n);
     }
 }
 
@@ -2407,7 +2422,7 @@ static void reply_mismatch(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         reply_error(d, conn, id, "mismatch reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 /* One page of the remembered sites (M7.4). The IPC body is 64 KiB, so the
@@ -2455,7 +2470,7 @@ static void reply_sites(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "sites reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 static int hex_nibble(char c)
@@ -2527,7 +2542,7 @@ static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
     d->allow_count = 0; /* a new session starts with no one-off allowances */
     log_line(d, MW_LOG_INFO, "site history %s over ipc: %zu site(s)",
              create ? "created" : "unlocked", mw_history_count(&d->history));
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 static void handle_history_lock(struct daemon *d, mw_ipc_conn *conn,
@@ -2540,7 +2555,7 @@ static void handle_history_lock(struct daemon *d, mw_ipc_conn *conn,
     d->allow_count = 0;
     apply_rules(d);
     log_line(d, MW_LOG_INFO, "site history locked; site checks off");
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 /* Drops one site (M7.4). The store keeps the change only when the save after
@@ -2558,7 +2573,7 @@ static void handle_forget(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     log_line(d, MW_LOG_INFO, "site history: forgot %s", host);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 static void handle_history_wipe(struct daemon *d, mw_ipc_conn *conn,
@@ -2573,7 +2588,7 @@ static void handle_history_wipe(struct daemon *d, mw_ipc_conn *conn,
     d->allow_count = 0;
     apply_rules(d);
     log_line(d, MW_LOG_WARN, "site history wiped over ipc");
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 /* The mismatch actions (M7.4). Only the site the daemon just reported can be
@@ -2612,7 +2627,7 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
                      "site check: %s already matches current IP "
                      "(late action ignored)",
                      site);
-            reply_ok(conn, id);
+            reply_ok(d, conn, id);
             return;
         }
         reply_error(d, conn, id, "no such mismatch");
@@ -2667,7 +2682,7 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
     }
     d->mismatch_site[0] = '\0';
     apply_rules(d);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 /* Returns 1 when the connection must stay open (a subscriber). */
@@ -3080,23 +3095,43 @@ static int handle_conn(struct daemon *d, mw_ipc_conn *conn,
     if (strcmp(cmd, "subscribe") == 0) {
         size_t i;
 
-        for (i = 0; i < MW_MAX_SUBS; i++) {
-            if (!d->subs[i])
+        for (i = 0; i < MW_IPC_PENDING; i++) {
+            if (d->pending[i].conn == conn && !d->pending[i].subscribed)
                 break;
         }
-        if (i == MW_MAX_SUBS) {
+        if (i == MW_IPC_PENDING) {
             reply_error(d, conn, id, "too many subscribers");
             return 0;
         }
         n = snprintf(buf, sizeof buf, "{\"id\":%llu,\"ok\":1,\"subscribed\":1}",
                      (unsigned long long)id);
-        if (n <= 0 || (size_t)n >= sizeof buf)
+        if (n <= 0 || (size_t)n >= sizeof buf) {
+            reply_error(d, conn, id, "subscribe reply too large");
             return 0;
-        if (mw_ipc_conn_send(conn, buf, (size_t)n) != MW_OK)
-            return 0;
-        d->subs[i] = conn;
+        }
+        {
+            mw_err send_rc = mw_ipc_conn_send(conn, buf, (size_t)n);
+
+            if (send_rc != MW_OK && send_rc != MW_ERR_TIMEOUT)
+                return 0;
+        }
+        {
+            size_t p;
+
+            for (p = 0; p < MW_IPC_PENDING; p++) {
+                if (d->pending[p].conn == conn) {
+                    d->pending[p].subscribed = 1;
+                    if (mw_ipc_conn_has_pending_output(conn))
+                        d->pending[p].output_deadline =
+                            mono_ms() + MW_IPC_OUTPUT_TIMEOUT_MS;
+                    break;
+                }
+            }
+            if (p == MW_IPC_PENDING)
+                return 0;
+        }
         log_line(d, MW_LOG_INFO, "ipc: subscriber pid %ld", peer);
-        return 1;
+        return 0;
     }
     if (strcmp(cmd, "pause") == 0 || strcmp(cmd, "resume") == 0 ||
         strcmp(cmd, "panic") == 0) {
@@ -3122,15 +3157,20 @@ static void broadcast(struct daemon *d)
                  mw_strerror(rc));
         return;
     }
-    for (i = 0; i < MW_MAX_SUBS; i++) {
-        if (!d->subs[i])
+    for (i = 0; i < MW_IPC_PENDING; i++) {
+        if (!d->pending[i].conn || !d->pending[i].subscribed)
             continue;
-        rc = mw_ipc_conn_send(d->subs[i], body, strlen(body));
-        if (rc != MW_OK) {
+        rc = mw_ipc_conn_send(d->pending[i].conn, body, strlen(body));
+        if (rc != MW_OK && rc != MW_ERR_TIMEOUT) {
             log_line(d, MW_LOG_WARN, "ipc: dropping subscriber: %s",
                      mw_strerror(rc));
-            mw_ipc_conn_close(d->subs[i]);
-            d->subs[i] = NULL;
+            mw_ipc_conn_close(d->pending[i].conn);
+            d->pending[i].conn = NULL;
+            d->pending[i].subscribed = 0;
+        } else if (mw_ipc_conn_has_pending_output(d->pending[i].conn) &&
+                   d->pending[i].output_deadline == 0) {
+            d->pending[i].output_deadline =
+                mono_ms() + MW_IPC_OUTPUT_TIMEOUT_MS;
         }
     }
 }
@@ -3951,7 +3991,7 @@ static void reply_dns_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
         reply_error(d, conn, id, "dns settings reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -3974,7 +4014,7 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
     if (!enabled) {
         clear_dns_runtime(d);
         save_config(d);
-        reply_ok(conn, id);
+        reply_ok(d, conn, id);
         return;
     }
     if (strlen(listen) >= sizeof d->dns_listen_text ||
@@ -3996,7 +4036,7 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     save_config(d);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 /* Switches the geo source. A new offline database is opened before the old
@@ -4068,7 +4108,7 @@ static void reply_geo_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
             return;
         }
     }
-    (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
+    send_reply(d, conn, buf, used + (size_t)n);
 }
 
 static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -4096,7 +4136,7 @@ static void handle_geo_settings(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     save_config(d);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -4144,7 +4184,7 @@ static void reply_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "reputation settings reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, used + (size_t)n);
+    send_reply(d, conn, buf, used + (size_t)n);
 }
 
 static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -4181,7 +4221,7 @@ static void handle_reputation_settings(struct daemon *d, mw_ipc_conn *conn,
              "reputation check changed over ipc: enabled=%llu, %llu source(s)",
              (unsigned long long)enabled, (unsigned long long)count);
     save_config(d);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
     /* After the reply: fetching every source can take seconds, longer than
      * the client's 2 s IPC timeout, and the save must not look failed. The
      * verdict still lands in the next status/settings read. */
@@ -4212,7 +4252,7 @@ static void handle_reputation_run(struct daemon *d, mw_ipc_conn *conn,
                  "{\"id\":%llu,\"ok\":1,\"result\":\"started\"}",
                  (unsigned long long)id);
     if (n > 0 && (size_t)n < sizeof buf)
-        (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+        send_reply(d, conn, buf, (size_t)n);
     else
         reply_error(d, conn, id, "reputation reply too large");
     fetch_reputation(d);
@@ -4232,7 +4272,7 @@ static void reply_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "appearance settings reply too large");
         return;
     }
-    (void)mw_ipc_conn_send(conn, buf, (size_t)n);
+    send_reply(d, conn, buf, (size_t)n);
 }
 
 static void handle_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
@@ -4257,7 +4297,7 @@ static void handle_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
              " reduce_motion=%d", d->ui_theme, d->ui_accent,
              d->ui_reduce_motion);
     save_config(d);
-    reply_ok(conn, id);
+    reply_ok(d, conn, id);
 }
 
 static void apply_resolved(struct daemon *d, const char *when)
@@ -4305,7 +4345,7 @@ int main(int argc, char **argv)
     const char *users_path = NULL;
     int flags_interval = 0;
     sigset_t stop_set;
-    int signal_fd;
+    int signal_fd = -1;
     int lock_fd = -1;
     int exit_code = EXIT_SUCCESS;
     int netmon_index = -1;
@@ -4636,6 +4676,8 @@ int main(int argc, char **argv)
                     "%s-daemon: cannot listen on %s or open the DNS"
                     " upstream\n", MW_PRODUCT_SLUG, d.dns_listen);
             mw_geodb_close(d.geodb);
+            if (lock_fd >= 0)
+                (void)close(lock_fd);
             return EXIT_FAILURE;
         }
     }
@@ -4646,7 +4688,10 @@ int main(int argc, char **argv)
         if (fw_rc != MW_OK) {
             fprintf(stderr, "%s-daemon: unknown firewall backend '%s'\n",
                     MW_PRODUCT_SLUG, d.fw_backend);
+            mw_dns_close(d.dns);
             mw_geodb_close(d.geodb);
+            if (lock_fd >= 0)
+                (void)close(lock_fd);
             return EXIT_FAILURE;
         }
         if (strcmp(d.fw_backend, "nft") == 0 && geteuid() != 0) {
@@ -4654,7 +4699,10 @@ int main(int argc, char **argv)
                     "%s-daemon: the nft kill switch needs root (use"
                     " --fw-backend mock for a dry run)\n", MW_PRODUCT_SLUG);
             mw_fw_close(d.fw);
+            mw_dns_close(d.dns);
             mw_geodb_close(d.geodb);
+            if (lock_fd >= 0)
+                (void)close(lock_fd);
             return EXIT_FAILURE;
         }
         fw_rc = mw_ksctl_init(&d.ksctl, d.fw, &d.nft_cfg, &expected,
@@ -4663,7 +4711,10 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s-daemon: cannot set up the kill switch: %s\n",
                     MW_PRODUCT_SLUG, mw_strerror(fw_rc));
             mw_fw_close(d.fw);
+            mw_dns_close(d.dns);
             mw_geodb_close(d.geodb);
+            if (lock_fd >= 0)
+                (void)close(lock_fd);
             return EXIT_FAILURE;
         }
     }
@@ -4672,6 +4723,11 @@ int main(int argc, char **argv)
         if (snprintf(default_log, sizeof default_log, "/var/log/%s/events.log",
                      MW_PRODUCT_SLUG) < 0) {
             fprintf(stderr, "%s-daemon: log path too long\n", MW_PRODUCT_SLUG);
+            mw_dns_close(d.dns);
+            mw_fw_close(d.fw);
+            mw_geodb_close(d.geodb);
+            if (lock_fd >= 0)
+                (void)close(lock_fd);
             return EXIT_FAILURE;
         }
         log_path = default_log;
@@ -4691,6 +4747,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s-daemon: profile path too long\n",
                     MW_PRODUCT_SLUG);
             mw_eventlog_close(d.events);
+            mw_dns_close(d.dns);
+            if (d.fw)
+                mw_fw_close(d.fw);
+            mw_geodb_close(d.geodb);
+            if (lock_fd >= 0)
+                (void)close(lock_fd);
             return EXIT_FAILURE;
         }
         profiles_path = default_profiles;
@@ -4712,6 +4774,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s-daemon: app path too long\n",
                     MW_PRODUCT_SLUG);
             mw_eventlog_close(d.events);
+            mw_dns_close(d.dns);
+            if (d.fw)
+                mw_fw_close(d.fw);
+            mw_geodb_close(d.geodb);
+            if (lock_fd >= 0)
+                (void)close(lock_fd);
             return EXIT_FAILURE;
         }
         apps_path = default_apps;
@@ -4733,6 +4801,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s-daemon: rule path too long\n",
                     MW_PRODUCT_SLUG);
             mw_eventlog_close(d.events);
+            mw_dns_close(d.dns);
+            if (d.fw)
+                mw_fw_close(d.fw);
+            mw_geodb_close(d.geodb);
+            if (lock_fd >= 0)
+                (void)close(lock_fd);
             return EXIT_FAILURE;
         }
         rules_path = default_rules;
@@ -4753,6 +4827,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "%s-daemon: history path too long\n",
                     MW_PRODUCT_SLUG);
             mw_eventlog_close(d.events);
+            mw_dns_close(d.dns);
+            if (d.fw)
+                mw_fw_close(d.fw);
+            mw_geodb_close(d.geodb);
+            if (lock_fd >= 0)
+                (void)close(lock_fd);
             return EXIT_FAILURE;
         }
         history_path = default_history;
@@ -4942,8 +5022,8 @@ int main(int argc, char **argv)
             pending_index[pending_nfds] = (int)pi;
             pending_fdi[pending_nfds] = (int)nfds;
             fds[nfds].fd = mw_ipc_conn_fd(d.pending[pi].conn);
-            fds[nfds].events = POLLIN | (mw_ipc_conn_has_pending_output(
-                d.pending[pi].conn) ? POLLOUT : 0);
+            fds[nfds].events = (d.pending[pi].subscribed ? 0 : POLLIN) |
+                (mw_ipc_conn_has_pending_output(d.pending[pi].conn) ? POLLOUT : 0);
             fds[nfds].revents = 0;
             nfds++;
             pending_nfds++;
@@ -5026,7 +5106,9 @@ int main(int argc, char **argv)
                     log_line(&d, MW_LOG_WARN, "ipc: too many pending clients");
                 } else {
                     d.pending[slot].conn = conn;
-                    d.pending[slot].started = mono_ms();
+                    d.pending[slot].deadline = mono_ms() + 2000;
+                    d.pending[slot].output_deadline = 0;
+                    d.pending[slot].subscribed = 0;
                 }
             } else {
                 log_line(&d, MW_LOG_WARN, "ipc: accept failed");
@@ -5041,30 +5123,47 @@ int main(int argc, char **argv)
 
             if (fds[pending_fdi[pi]].revents & POLLOUT) {
                 er = mw_ipc_conn_flush(conn);
+                if (er == MW_OK && !mw_ipc_conn_has_pending_output(conn))
+                    d.pending[slot].output_deadline = 0;
                 if (er != MW_OK && er != MW_ERR_TIMEOUT) {
                     mw_ipc_conn_close(conn);
                     d.pending[slot].conn = NULL;
+                    d.pending[slot].subscribed = 0;
+                    d.pending[slot].output_deadline = 0;
                     continue;
                 }
             }
-            if (mono_ms() - d.pending[slot].started > 2000 ||
-                (fds[pending_fdi[pi]].revents & (POLLIN | POLLERR | POLLHUP | POLLNVAL))) {
+            if (d.pending[slot].subscribed &&
+                d.pending[slot].output_deadline != 0 &&
+                mono_ms() >= d.pending[slot].output_deadline) {
+                mw_ipc_conn_close(conn);
+                d.pending[slot].conn = NULL;
+                d.pending[slot].subscribed = 0;
+                d.pending[slot].output_deadline = 0;
+                continue;
+            }
+            if ((!d.pending[slot].subscribed &&
+                 mono_ms() >= d.pending[slot].deadline) ||
+                (fds[pending_fdi[pi]].revents &
+                 (POLLIN | POLLERR | POLLHUP | POLLNVAL))) {
                 er = mw_ipc_conn_recv_nonblocking(conn, &body, &len);
                 if (er == MW_OK) {
                     if (!handle_conn(&d, conn, body, len)) {
-                        if (mw_ipc_conn_has_pending_output(conn))
-                            d.pending[slot].conn = conn;
-                        else {
+                        if (!d.pending[slot].subscribed &&
+                            !mw_ipc_conn_has_pending_output(conn)) {
                             mw_ipc_conn_close(conn);
                             d.pending[slot].conn = NULL;
+                            d.pending[slot].subscribed = 0;
                         }
                     } else {
                         d.pending[slot].conn = NULL;
+                        d.pending[slot].subscribed = 0;
                     }
                 } else if (er != MW_ERR_TIMEOUT ||
-                           mono_ms() - d.pending[slot].started > 2000) {
+                           mono_ms() >= d.pending[slot].deadline) {
                     mw_ipc_conn_close(conn);
                     d.pending[slot].conn = NULL;
+                    d.pending[slot].subscribed = 0;
                 }
             }
         }
@@ -5103,13 +5202,12 @@ int main(int argc, char **argv)
         }
     }
 
-    for (i = 0; i < MW_MAX_SUBS; i++) {
-        if (d.subs[i])
-            mw_ipc_conn_close(d.subs[i]);
-    }
     for (i = 0; i < MW_IPC_PENDING; i++) {
         if (d.pending[i].conn)
             mw_ipc_conn_close(d.pending[i].conn);
+        d.pending[i].conn = NULL;
+        d.pending[i].subscribed = 0;
+        d.pending[i].output_deadline = 0;
     }
     if (d.netmon)
         mw_netmon_close(d.netmon);

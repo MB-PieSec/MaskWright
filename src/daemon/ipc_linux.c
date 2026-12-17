@@ -498,7 +498,12 @@ mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
 
     put_u16(header, MW_IPC_VERSION);
     put_u32(header + 2, (uint32_t)len);
-    if (fcntl(conn->fd, F_GETFL, 0) & O_NONBLOCK) {
+    {
+        int flags = fcntl(conn->fd, F_GETFL, 0);
+
+        if (flags < 0)
+            return MW_ERR_IO;
+        if (flags & O_NONBLOCK) {
         if (mw_ipc_conn_has_pending_output(conn))
             return MW_ERR_TIMEOUT;
         if (len > SIZE_MAX - MW_IPC_HEADER)
@@ -522,6 +527,7 @@ mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
         if (rc != MW_OK || len == 0)
             return rc;
         return send_all(conn->fd, body, len, deadline);
+    }
     }
 }
 
