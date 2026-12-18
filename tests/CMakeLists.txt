@@ -7,6 +7,14 @@ target_compile_definitions(test_config PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME config COMMAND test_config)
 
+add_executable(test_atomic test_atomic.c)
+target_link_libraries(test_atomic PRIVATE mw_common mw_hardening)
+# Fault injection for file/directory fsync failures and fd-leak checks.
+target_link_options(test_atomic PRIVATE -Wl,--wrap=fsync -Wl,--wrap=openat -Wl,--wrap=unlinkat -Wl,--wrap=renameat)
+target_compile_definitions(test_atomic PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME atomic COMMAND test_atomic)
+
 add_executable(test_mem test_mem.c)
 target_link_libraries(test_mem PRIVATE mw_common mw_hardening)
 add_test(NAME mem COMMAND test_mem)
@@ -125,15 +133,25 @@ add_test(NAME daemon_startup_cleanup
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_daemon_startup.sh
             $<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>)
 
+add_library(mw_test_fail_dir_fsync SHARED fail_dir_fsync_preload.c)
+set_target_properties(mw_test_fail_dir_fsync PROPERTIES
+    PREFIX "" OUTPUT_NAME "mw_test_fail_dir_fsync")
+target_compile_options(mw_test_fail_dir_fsync PRIVATE
+    -Wall -Wextra -Wpedantic -Werror -fPIC
+    -fstack-protector-strong -D_FORTIFY_SOURCE=2)
+target_link_options(mw_test_fail_dir_fsync PRIVATE -Wl,-z,relro -Wl,-z,now)
+target_link_libraries(mw_test_fail_dir_fsync PRIVATE ${CMAKE_DL_LIBS})
+
 add_executable(test_daemon_controls test_daemon_controls.c)
 target_link_libraries(test_daemon_controls PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_daemon_controls PRIVATE
     MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
     MW_CTL_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}ctl>"
+    MW_TEST_FAIL_FSYNC_SO="$<TARGET_FILE:mw_test_fail_dir_fsync>"
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
     MW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
 add_dependencies(test_daemon_controls ${MW_PRODUCT_SLUG}-daemon
-    ${MW_PRODUCT_SLUG}ctl)
+    ${MW_PRODUCT_SLUG}ctl mw_test_fail_dir_fsync)
 add_test(NAME daemon_controls COMMAND test_daemon_controls)
 
 add_executable(test_daemon_dns_runtime test_daemon_dns_runtime.c)

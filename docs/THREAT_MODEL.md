@@ -36,6 +36,25 @@ public IP. It does not change the IP; it aligns everything around it.
 - The firewall backend runs the system `nft` binary (found through `PATH`) and
   manages only its own dedicated table. Rulesets are replaced atomically; it
   never flushes or edits tables it did not create.
+- State files (settings/config, profiles, rules, apps, history) are saved
+  through one atomic helper that opens the parent directory once (final parent
+  symlink rejected; non-canonical parent forms such as trailing slash beyond
+  `/` or a final `.`/`..` that would bypass `O_NOFOLLOW` rejected with
+  `MW_ERR_IO`), validates its type/owner/mode (root or euid owned, not
+  world-writable; group-writable parents accepted under the trusted-group
+  assumption), and uses that same dirfd for `openat` temp creation
+  (`O_EXCL|O_NOFOLLOW|O_CLOEXEC`, random retry), `renameat` publish and
+  `unlinkat` cleanup of only the temp it created. Temp fsync then parent-dir
+  fsync follows. Failures before rename leave the target untouched, remove
+  only the unique temp and close every fd; a post-rename directory fsync
+  failure returns `MW_ERR_DURABILITY` with the target already replaced, and
+  save callers treat it as committed-with-warning. Accepted ceiling: symlinked
+  ancestor components are not resolved/rejected, so callers must pass a
+  trusted parent path that an attacker cannot swap. Event-log writes reject
+  `\r`/`\n` with `MW_ERR_INVALID` so one API write is one physical record;
+  tail returns complete lines only using the byte before the window to detect
+  a partial oldest line, and daemon `log_line` scrubs CR/LF and visibly marks
+  its truncation with `...` for both sinks.
 - The blocking ruleset exempts one packet mark (`0x4d570001`). Only the daemon
   sets it, on its own HTTPS and DNS sockets. Any process that can create a
   socket with that mark (root or CAP_NET_ADMIN) can bypass the block by

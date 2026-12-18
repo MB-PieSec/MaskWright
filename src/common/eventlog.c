@@ -97,6 +97,8 @@ mw_err mw_eventlog_write(mw_eventlog *log, mw_log_level level,
     va_end(ap);
     if (n < 0 || (size_t)n >= sizeof msg)
         return MW_ERR_RANGE; /* refuse to log a silently truncated entry */
+    if (strpbrk(msg, "\r\n"))
+        return MW_ERR_INVALID; /* one API write must be one record */
 
     now = time(NULL);
     if (!gmtime_r(&now, &tm))
@@ -115,6 +117,7 @@ mw_err mw_eventlog_tail(mw_eventlog *log, char *buf, size_t buf_size,
                         size_t *used)
 {
     off_t end;
+    off_t start_off;
     size_t take;
     ssize_t got;
 
@@ -131,24 +134,53 @@ mw_err mw_eventlog_tail(mw_eventlog *log, char *buf, size_t buf_size,
     take = (size_t)end > buf_size - 1 ? buf_size - 1 : (size_t)end;
     if (take == 0)
         return MW_OK;
+    start_off = end - (off_t)take;
 
-    got = pread(log->fd, buf, take, end - (off_t)take);
+    got = pread(log->fd, buf, take, start_off);
     if (got < 0)
         return MW_ERR_IO;
-    buf[(size_t)got] = '\0';
-    *used = (size_t)got;
+    if (got == 0) {
+        buf[0] = '\0';
+        return MW_OK;
+    }
+    /* Drop an incomplete newest line first: tail returns complete lines only. */
+    if (buf[got - 1] != '\n') {
+        ssize_t i = got;
 
-    /* Keep complete lines: discard a partial oldest line, but only when the
-     * buffer starts mid-file. */
-    if (take < (size_t)end && buf[0] != '\n') {
-        char *first = strchr(buf, '\n');
-        if (first) {
-            size_t remaining = (size_t)got - (size_t)(first - buf) - 1;
-            memmove(buf, first + 1, remaining);
-            buf[remaining] = '\0';
-            *used = remaining;
+        while (i > 0 && buf[i - 1] != '\n')
+            i--;
+        if (i == 0) {
+            buf[0] = '\0';
+            return MW_OK; /* no complete line */
+        }
+        got = i;
+    }
+
+    /* Keep complete lines: discard a partial oldest line only when the byte
+     * immediately before this window is not a newline. The check uses the
+     * file byte, not buf[0], so a window ending exactly on a line boundary
+     * stays intact and a cut newline cannot become a bogus empty line. */
+    if (start_off > 0 && got > 0) {
+        char prev = '\0';
+        ssize_t pn = pread(log->fd, &prev, 1, start_off - 1);
+
+        if (pn != 1)
+            return MW_ERR_IO;
+        if (prev != '\n') {
+            char *first = memchr(buf, '\n', (size_t)got);
+
+            if (first) {
+                size_t remaining = (size_t)got - (size_t)(first - buf) - 1;
+
+                memmove(buf, first + 1, remaining);
+                got = (ssize_t)remaining;
+            } else {
+                got = 0;
+            }
         }
     }
+    buf[(size_t)got] = '\0';
+    *used = (size_t)got;
     return MW_OK;
 }
 

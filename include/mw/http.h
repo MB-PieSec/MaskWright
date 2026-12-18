@@ -20,8 +20,9 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len);
 
 /* POST binary data to an HTTPS URL and return a bounded binary body. Used by
  * DNS-over-HTTPS (M4.5a); TLS, CA override, proxy isolation, mark and timeouts
- * match GET. A TLS/transport failure returns MW_ERR_IO; a non-200 response
- * returns MW_ERR_HTTP. */
+ * match GET. body_len must be <= LONG_MAX; larger values return MW_ERR_RANGE.
+ * A TLS/transport failure returns MW_ERR_IO; a non-200 response returns
+ * MW_ERR_HTTP. */
 mw_err mw_http_post(const char *url, const char *content_type,
                     const void *body, size_t body_len,
                     unsigned char *buf, size_t cap, size_t *len);

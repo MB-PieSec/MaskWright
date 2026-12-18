@@ -87,8 +87,9 @@ static void free_sites(mw_history *h)
     h->capacity = 0;
 }
 
-/* Writes data to path atomically (temp file in the same directory, fsync,
- * rename) and mode 0600, the same way the profile and rule files are saved. */
+/* Writes data to path atomically (temp file in the same directory, temp fsync,
+ * rename, parent-directory fsync) and mode 0600, the same way the profile and
+ * rule files are saved. */
 static mw_err write_atomic(const char *path, const unsigned char *data,
                            size_t len)
 {
@@ -270,11 +271,11 @@ mw_err mw_history_create(mw_history *h, const char *passphrase)
     free_sites(h);
     h->locked = 0;
     rc = mw_history_save(h);
-    if (rc != MW_OK) {
+    if (!mw_err_committed(rc)) {
         (void)mw_history_lock(h);
         return rc;
     }
-    return MW_OK;
+    return rc;
 }
 
 mw_err mw_history_unlock(mw_history *h, const char *passphrase)
@@ -406,7 +407,7 @@ mw_err mw_history_save(mw_history *h)
     used += plain_len + crypto_secretstream_xchacha20poly1305_ABYTES;
 
     rc = write_atomic(h->path, file, used);
-    if (rc == MW_OK)
+    if (mw_err_committed(rc))
         h->exists = 1;
     mw_memzero(plain, plain_len);
     free(plain);

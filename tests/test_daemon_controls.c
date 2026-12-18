@@ -114,13 +114,43 @@ static pid_t start_daemon_with_config(const char *socket_path,
     _exit(127);
 }
 
-static pid_t start_daemon_extra(const char *socket_path, const char *log_path,
-                                const char *profiles_path,
-                                const char *rules_path, const char *apps_path,
-                                const char *history_path,
-                                const char *config_path,
-                                const char *stderr_path, int set_umask,
-                                mode_t umask_value)
+static int env_append(const char *name, const char *value)
+{
+    const char *old = getenv(name);
+    char buf[4096];
+    int n;
+
+    if (!old || old[0] == '\0')
+        return setenv(name, value, 1);
+    n = snprintf(buf, sizeof buf, "%s:%s", old, value);
+    if (n < 0 || (size_t)n >= sizeof buf)
+        return -1;
+    return setenv(name, buf, 1);
+}
+
+static int count_substr(const char *hay, const char *needle)
+{
+    size_t n = strlen(needle);
+    int count = 0;
+
+    if (n == 0)
+        return 0;
+    while ((hay = strstr(hay, needle)) != NULL) {
+        count++;
+        hay += n;
+    }
+    return count;
+}
+
+static pid_t start_daemon_common(const char *socket_path,
+                                 const char *log_path,
+                                 const char *profiles_path,
+                                 const char *rules_path,
+                                 const char *apps_path,
+                                 const char *history_path,
+                                 const char *config_path,
+                                 const char *stderr_path, int set_umask,
+                                 mode_t umask_value, int fail_dir_fsync)
 {
     pid_t pid = fork();
 
@@ -138,12 +168,46 @@ static pid_t start_daemon_extra(const char *socket_path, const char *log_path,
     }
     if (set_umask)
         (void)umask(umask_value);
+    if (fail_dir_fsync) {
+        if (env_append("LD_PRELOAD", MW_TEST_FAIL_FSYNC_SO) != 0 ||
+            setenv("MW_TEST_FAIL_DIR_FSYNC", "1", 1) != 0 ||
+            env_append("ASAN_OPTIONS", "verify_asan_link_order=0") != 0)
+            _exit(127);
+    }
     execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
           log_path, "--profiles", profiles_path, "--rules", rules_path,
           "--apps", apps_path, "--history", history_path, "--config",
           config_path, "--kill-switch", "--expect-ip", "198.51.100.7",
           "--auto-resume", "30", "--fw-backend", "mock", (char *)NULL);
     _exit(127);
+}
+
+static pid_t start_daemon_extra(const char *socket_path, const char *log_path,
+                                const char *profiles_path,
+                                const char *rules_path, const char *apps_path,
+                                const char *history_path,
+                                const char *config_path,
+                                const char *stderr_path, int set_umask,
+                                mode_t umask_value)
+{
+    return start_daemon_common(socket_path, log_path, profiles_path,
+                               rules_path, apps_path, history_path,
+                               config_path, stderr_path, set_umask,
+                               umask_value, 0);
+}
+
+static pid_t start_daemon_fail_fsync(const char *socket_path,
+                                     const char *log_path,
+                                     const char *profiles_path,
+                                     const char *rules_path,
+                                     const char *apps_path,
+                                     const char *history_path,
+                                     const char *config_path,
+                                     const char *stderr_path)
+{
+    return start_daemon_common(socket_path, log_path, profiles_path,
+                               rules_path, apps_path, history_path,
+                               config_path, stderr_path, 0, 0, 1);
 }
 
 static int send_json(const char *socket_path, const char *request,
@@ -2901,8 +2965,274 @@ int main(int argc, char **argv)
         (void)unlink(pipe_log);
     }
 
+    /* Daemon log_line(): CR/LF from a path are scrubbed to spaces for both
+     * the stderr sink and the event log, and >255-byte messages end with a
+     * visible "..." truncation marker without splitting into extra records. */
+    {
+        char long_hist[512];
+        char line_log[256], line_err[256], logbuf[8192];
+        const char *files[2];
+        size_t pos;
+        long len;
+        int fi;
+
+        MW_CHECK(snprintf(long_hist, sizeof long_hist, "%s/his\ntory\r",
+                          dir) > 0);
+        pos = strlen(long_hist);
+        while (pos < 300 && pos + 1 < sizeof long_hist)
+            long_hist[pos++] = '/';
+        MW_CHECK(snprintf(long_hist + pos, sizeof long_hist - pos,
+                          "history.bin") > 0);
+        MW_CHECK(strlen(long_hist) > 256 && strlen(long_hist) < 500);
+        MW_CHECK(snprintf(line_log, sizeof line_log, "%s/logline.log",
+                          dir) > 0);
+        MW_CHECK(snprintf(line_err, sizeof line_err, "%s/logline.err",
+                          dir) > 0);
+        (void)unlink(socket_path);
+        (void)unlink(line_log);
+        (void)unlink(line_err);
+        pid = start_daemon_extra(socket_path, line_log, profiles_path,
+                                 rules_path, apps_path, long_hist, config_path,
+                                 line_err, 0, 0);
+        MW_CHECK(pid > 0);
+        if (pid > 0) {
+            MW_CHECK(wait_listen(socket_path));
+            MW_CHECK(status(socket_path, &reply) == 1);
+            (void)kill(pid, SIGTERM);
+            MW_CHECK(waitpid(pid, &status_code, 0) == pid);
+            MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+        }
+        files[0] = line_log;
+        files[1] = line_err;
+        for (fi = 0; fi < 2; fi++) {
+            size_t prefix = fi == 0 ? 27 : 6;
+            char *line;
+            int found = 0;
+
+            len = read_file(files[fi], logbuf, sizeof logbuf);
+            MW_CHECK(len > 0);
+            if (len <= 0)
+                continue;
+            MW_CHECK(strchr(logbuf, '\r') == NULL);
+            MW_CHECK(strstr(logbuf, "\ntory") == NULL);
+            line = strstr(logbuf, "site history at ");
+            MW_CHECK(line != NULL);
+            if (!line)
+                continue;
+            {
+                char *start = line;
+                char *end = strchr(line, '\n');
+
+                while (start > logbuf && start[-1] != '\n')
+                    start--;
+                MW_CHECK(end != NULL);
+                if (!end)
+                    continue;
+                /* log_line keeps exactly 255 message bytes and overwrites
+                 * bytes 252..254 with "..." (the 255-vs-256 boundary). */
+                MW_CHECK((size_t)(end - start) == prefix + 255);
+                MW_CHECK(prefix <= (size_t)(end - start));
+                MW_CHECK(strncmp(start + prefix, "site history at ", 16) == 0);
+                MW_CHECK(strncmp(start + prefix + 252, "...", 3) == 0);
+                MW_CHECK(strstr(start + prefix, "his tory") != NULL);
+                found = 1;
+            }
+            MW_CHECK(found == 1);
+        }
+        (void)unlink(socket_path);
+        (void)unlink(line_log);
+        (void)unlink(line_err);
+    }
+
+    /* Post-rename directory-fsync failure (MW_ERR_DURABILITY) through the
+     * daemon handlers: saves are committed-with-warning, memory and disk stay
+     * in sync, and history create/forget/wipe reply ok with a warning log. */
+    {
+        char dur_log[256], dur_err[256], logbuf[16384], filebuf[2048];
+        mw_history seed;
+        uint64_t value;
+        const char *stored;
+        long len;
+
+        MW_CHECK(snprintf(dur_log, sizeof dur_log, "%s/dur.log", dir) > 0);
+        MW_CHECK(snprintf(dur_err, sizeof dur_err, "%s/dur.err", dir) > 0);
+        (void)unlink(profiles_path);
+        (void)unlink(rules_path);
+        (void)unlink(apps_path);
+        (void)unlink(config_path);
+        (void)unlink(history_path);
+        (void)unlink(socket_path);
+        (void)unlink(dur_log);
+        (void)unlink(dur_err);
+
+        MW_CHECK(mw_history_open(&seed, history_path) == MW_OK);
+        MW_CHECK(mw_history_create(&seed, "test passphrase") == MW_OK);
+        MW_CHECK(mw_history_put(&seed, "bank.example", "203.0.113.7") ==
+                 MW_OK);
+        MW_CHECK(mw_history_put(&seed, "second.example", "203.0.113.7") ==
+                 MW_OK);
+        MW_CHECK(mw_history_save(&seed) == MW_OK);
+        MW_CHECK(mw_history_lock(&seed) == MW_OK);
+
+        pid = start_daemon_fail_fsync(socket_path, dur_log, profiles_path,
+                                      rules_path, apps_path, history_path,
+                                      config_path, dur_err);
+        MW_CHECK(pid > 0);
+        if (pid <= 0)
+            return 1;
+        MW_CHECK(wait_listen(socket_path));
+        MW_CHECK(status(socket_path, &reply) == 1);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "\"interval\":33,\"endpoint_count\":0}",
+                           4, &reply) == 1);
+        MW_CHECK(settings(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "interval", &value) && value == 33);
+        len = read_file(config_path, filebuf, sizeof filebuf);
+        MW_CHECK(len > 0 && strstr(filebuf, "interval = 33") != NULL);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":5,\"cmd\":\"set-profiles\",\"profiles\":"
+                           "\"p1||US|follow-ip||\\n\"}",
+                           5, &reply) == 1);
+        MW_CHECK(profiles(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 1);
+        stored = mw_json_str(&reply, "profiles");
+        MW_CHECK(stored && strstr(stored, "p1||US|follow-ip||\n") != NULL);
+        len = read_file(profiles_path, filebuf, sizeof filebuf);
+        MW_CHECK(len > 0 && strstr(filebuf, "p1||US|follow-ip||") != NULL);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":12,\"cmd\":\"set-rules\",\"rules\":"
+                           "\"site|example.org|block|\\n\"}",
+                           12, &reply) == 1);
+        MW_CHECK(rules(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 1);
+        stored = mw_json_str(&reply, "rules");
+        MW_CHECK(stored && strstr(stored, "site|example.org|block|\n") != NULL);
+        len = read_file(rules_path, filebuf, sizeof filebuf);
+        MW_CHECK(len > 0 && strstr(filebuf, "site|example.org|block|") != NULL);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":30,\"cmd\":\"set-apps\",\"apps\":"
+                           "\"browser|/bin/true||p1|0\\n\"}",
+                           30, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":31,\"cmd\":\"apps\"}",
+                           31, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 1);
+        stored = mw_json_str(&reply, "apps");
+        MW_CHECK(stored && strstr(stored, "browser|/bin/true||p1|0\n") != NULL);
+        len = read_file(apps_path, filebuf, sizeof filebuf);
+        MW_CHECK(len > 0 && strstr(filebuf, "browser|/bin/true||p1|0") != NULL);
+
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":14,\"cmd\":\"unlock-history\","
+                           "\"passphrase_hex\":\"746573742070617373706872617365\"}",
+                           14, &reply) == 1);
+        MW_CHECK(history_status(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 0);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":18,\"cmd\":\"history-sites\","
+                           "\"offset\":0}", 18, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "total", &value) && value == 2);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":19,\"cmd\":\"forget-site\","
+                           "\"host\":\"bank.example\"}", 19, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":18,\"cmd\":\"history-sites\","
+                           "\"offset\":0}", 18, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "total", &value) && value == 1);
+        stored = mw_json_str(&reply, "chunk");
+        MW_CHECK(stored != NULL &&
+                 strstr(stored, "second.example\t203.0.113.7\n") != NULL &&
+                 strstr(stored, "bank.example") == NULL);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":20,\"cmd\":\"wipe-history\"}",
+                           20, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":18,\"cmd\":\"history-sites\","
+                           "\"offset\":0}", 18, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "total", &value) && value == 0);
+        stored = mw_json_str(&reply, "chunk");
+        MW_CHECK(stored != NULL && stored[0] == '\0');
+
+        (void)kill(pid, SIGTERM);
+        MW_CHECK(waitpid(pid, &status_code, 0) == pid);
+        MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+
+        len = read_file(dur_log, logbuf, sizeof logbuf);
+        MW_CHECK(len > 0);
+        if (len > 0) {
+            MW_CHECK(strstr(logbuf, "cannot save profiles") == NULL);
+            MW_CHECK(strstr(logbuf, "cannot save rules") == NULL);
+            MW_CHECK(strstr(logbuf, "cannot save apps") == NULL);
+            MW_CHECK(strstr(logbuf, "cannot save settings") == NULL);
+            MW_CHECK(count_substr(logbuf,
+                     "settings: saved, but durability not confirmed") >= 1);
+            MW_CHECK(count_substr(logbuf,
+                     "profiles: saved, but durability not confirmed") >= 1);
+            MW_CHECK(count_substr(logbuf,
+                     "rules: saved, but durability not confirmed") >= 1);
+            MW_CHECK(count_substr(logbuf,
+                     "apps: saved, but durability not confirmed") >= 1);
+            MW_CHECK(count_substr(logbuf,
+                     "site history: saved, but durability not confirmed") >= 2);
+        }
+
+        /* Disk history reflects the committed forget/wipe. */
+        MW_CHECK(mw_history_open(&seed, history_path) == MW_OK);
+        MW_CHECK(mw_history_unlock(&seed, "test passphrase") == MW_OK);
+        MW_CHECK(mw_history_count(&seed) == 0);
+        MW_CHECK(mw_history_lock(&seed) == MW_OK);
+
+        /* create-history also commits on post-rename directory-fsync failure. */
+        (void)unlink(history_path);
+        (void)unlink(socket_path);
+        (void)unlink(dur_log);
+        (void)unlink(dur_err);
+        pid = start_daemon_fail_fsync(socket_path, dur_log, profiles_path,
+                                      rules_path, apps_path, history_path,
+                                      config_path, dur_err);
+        MW_CHECK(pid > 0);
+        if (pid > 0) {
+            MW_CHECK(wait_listen(socket_path));
+            MW_CHECK(send_json(socket_path,
+                               "{\"id\":15,\"cmd\":\"create-history\","
+                               "\"passphrase_hex\":"
+                               "\"746573742070617373706872617365\"}",
+                               15, &reply) == 1);
+            MW_CHECK(history_status(socket_path, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 0);
+            MW_CHECK(mw_json_uint(&reply, "exists", &value) && value == 1);
+            (void)kill(pid, SIGTERM);
+            MW_CHECK(waitpid(pid, &status_code, 0) == pid);
+            MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+        }
+        len = read_file(dur_log, logbuf, sizeof logbuf);
+        MW_CHECK(len > 0);
+        if (len > 0)
+            MW_CHECK(count_substr(logbuf,
+                     "site history: saved, but durability not confirmed") >= 1);
+        MW_CHECK(access(history_path, F_OK) == 0);
+        MW_CHECK(mw_history_open(&seed, history_path) == MW_OK);
+        MW_CHECK(mw_history_unlock(&seed, "test passphrase") == MW_OK);
+        MW_CHECK(mw_history_count(&seed) == 0);
+        MW_CHECK(mw_history_lock(&seed) == MW_OK);
+
+        (void)unlink(socket_path);
+        (void)unlink(dur_log);
+        (void)unlink(dur_err);
+    }
+
     (void)unlink(socket_path);
     (void)unlink(log_path);
-    (void)rmdir(dir);
+    (void)unlink(profiles_path);
+    (void)unlink(rules_path);
+    (void)unlink(apps_path);
+    (void)unlink(history_path);
+    (void)unlink(config_path);
+    MW_CHECK(rmdir(dir) == 0);
     return mw_test_failures ? 1 : 0;
 }

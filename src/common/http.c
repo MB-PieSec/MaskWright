@@ -13,6 +13,7 @@
 #include <mw/version.h>
 #include <curl/curl.h>
 #include <arpa/inet.h>
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -94,7 +95,8 @@ static mw_err pin_host(CURL *curl, const char *url, struct curl_slist **out)
         char *ep;
 
         port = strtoul(end + 1, &ep, 10);
-        if (ep == end + 1 || port < 1 || port > 65535)
+        if (ep == end + 1 || port < 1 || port > 65535 ||
+            (*ep != '/' && *ep != '?' && *ep != '#' && *ep != '\0'))
             return MW_ERR_INVALID;
     }
     if (mw_dns_query(host, addrs, MW_DNS_MAX_ADDRS, &count) != MW_OK ||
@@ -280,6 +282,8 @@ mw_err mw_http_post(const char *url, const char *content_type,
     *len = 0;
     if (strncmp(url, "https://", 8) != 0)
         return MW_ERR_INVALID;
+    if (body_len > (size_t)LONG_MAX)
+        return MW_ERR_RANGE;
     if (mw_tls_ca_override_open(&ca_fd, ca_path, sizeof ca_path) != MW_OK)
         return MW_ERR_IO;
     if (curl_ensure() != MW_OK) {

@@ -11,6 +11,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
@@ -589,6 +590,31 @@ int main(int argc, char **argv)
         return 1;
     }
     (void)unsetenv("SSL_CERT_DIR");
+    (void)unsetenv("SSL_CERT_FILE");
+    /* Malformed explicit ports must be rejected before any DNS lookup. */
+    {
+        const char *bad_urls[] = {
+            "https://invalid.invalid:443junk/", "https://invalid.invalid:443x"
+        };
+        size_t i;
+
+        for (i = 0; i < sizeof bad_urls / sizeof bad_urls[0]; i++) {
+            len = 99;
+            MW_CHECK(mw_http_get(bad_urls[i], (char *)buf, sizeof buf, &len) ==
+                     MW_ERR_INVALID);
+            MW_CHECK(len == 0);
+        }
+        {
+            static const char tiny_body[1] = { 0 };
+
+            len = 99;
+            MW_CHECK(mw_http_post("https://invalid.invalid/dns-query",
+                                  "application/dns-message", tiny_body,
+                                  (size_t)LONG_MAX + 1, buf, sizeof buf,
+                                  &len) == MW_ERR_RANGE);
+            MW_CHECK(len == 0);
+        }
+    }
     (void)snprintf(dir, sizeof dir, "%s", tmpl);
     path_of(ca_key, sizeof ca_key, "ca.key");
     path_of(ca_cert, sizeof ca_cert, "ca.pem");

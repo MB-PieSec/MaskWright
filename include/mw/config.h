@@ -23,7 +23,9 @@ void mw_config_free(mw_config *config);
 const char *mw_config_get(const mw_config *config, const char *key);
 
 /* Writes config to path as "key = value" lines, atomically (temp file +
- * fsync + rename), mode 0600. An existing file is replaced. */
+ * fsync + rename + parent fsync), mode 0600. An existing file is replaced.
+ * Returns MW_ERR_DURABILITY if the target was replaced but the parent
+ * directory fsync failed; callers must treat that as committed-with-warning. */
 mw_err mw_config_save(const char *path, const mw_config *config);
 
 #endif /* MW_CONFIG_H */

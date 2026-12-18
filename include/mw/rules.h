@@ -80,7 +80,8 @@ mw_err mw_rules_format(const mw_rule_set *set, char *out, size_t cap,
 /* Loads path into out. A missing file is an empty set, not an error. */
 mw_err mw_rules_load(const char *path, mw_rule_set *out);
 
-/* Writes set to path atomically (temp file + fsync + rename), mode 0600. */
+/* Writes set to path atomically (temp file + fsync + rename + parent fsync),
+ * mode 0600. MW_ERR_DURABILITY means committed but durability unconfirmed. */
 mw_err mw_rules_save(const char *path, const mw_rule_set *set);
 
 /* Renders the nftables statements for the rules the firewall can enforce:

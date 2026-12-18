@@ -106,6 +106,28 @@ state-file snapshot assertions plus disable/fallback retry convergence,
 failed-rename temp-removal assertions, and CMake-provided strace path/syscall
 list. `docs/DNS.md` deduplicates the shared DoH/DoT CA-policy paragraph.
 
+Updated 2026-12-18 for Batch D+E rework 2 (awaiting confirmation): the shared
+atomic save helper splits parent/base, opens the parent once with `O_NOFOLLOW`
+and validates that it is a directory owned by root or the effective uid and
+not world-writable (group-writable trusted-group parents accepted; symlinked
+ancestors remain a documented trusted-parent ceiling stated in the header and
+threat model), then uses that same dirfd for `openat` temp creation
+(`O_EXCL|O_NOFOLLOW|O_CLOEXEC`, random retry, `created` guard so failed
+creation never unlinks anything), `renameat` publish and `unlinkat` cleanup
+only of its own unique temp; temp fsync then parent fsync follows. Failures
+before rename leave the target untouched and return `MW_ERR_IO`; a
+post-rename directory fsync failure returns `MW_ERR_DURABILITY` with the
+target already replaced, and all save callers (config/profiles/rules/apps/
+history/daemon handlers) treat that as committed-with-warning instead of
+rolling back memory or reporting failure. `eventlog` rejects `\n`/`\r` in a
+write (`MW_ERR_INVALID`, nothing written) and `tail` drops an unterminated
+newest line, then uses the byte preceding the window to decide whether the
+oldest line is partial so exact-boundary/cut-newline windows stay correct;
+daemon `log_line` scrubs CR/LF and marks its 256-byte truncation with `...`
+for both sinks. `pin_host` requires an explicit port to end at `/`, `?`, `#`,
+or NUL, and `mw_http_post` unconditionally rejects `body_len > LONG_MAX`
+with `MW_ERR_RANGE`.
+
 Contents:
 
 1. Screenshot baseline
@@ -641,8 +663,15 @@ No CLI arguments used. Environment variables:
 Format (`src/common/config.c`): plain text `key = value` per line; `#`
 comments; whitespace trimmed; later duplicate keys win; max 256 entries,
 line 1024 bytes, key 128 bytes, value 1024 bytes; missing file is not an
-error; written atomically mode `0600` on every save. All keys are strings
-parsed by `load_config`/`save_config` in `src/daemon/main.c`.
+error; written atomically mode `0600` on every save. The shared atomic helper
+uses one validated parent dirfd for `openat`/`renameat`/`unlinkat`: unique
+`O_EXCL` temp file (0600, close-on-exec, no pre-unlink; random retry; only a
+created temp is ever removed), temp fsync, rename over the target, then
+parent-directory fsync. Failure before rename removes only that own temp and
+closes fds (`MW_ERR_IO`); failure of the post-rename directory fsync returns
+`MW_ERR_DURABILITY` with the target already replaced, treated as
+committed-with-warning. All keys are strings parsed by
+`load_config`/`save_config` in `src/daemon/main.c`.
 
 | Key | Read at startup | Written on save | Accepted values / meaning |
 | --- | --- | --- | --- |

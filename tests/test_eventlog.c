@@ -9,6 +9,7 @@
 #include <unistd.h>
 
 #define TEST_LOG MW_TEST_TMP_DIR "/eventlog_test.log"
+#define TEST_PARTIAL MW_TEST_TMP_DIR "/eventlog_partial_test.log"
 
 int main(void)
 {
@@ -35,6 +36,19 @@ int main(void)
     MW_CHECK(mw_eventlog_write(log, MW_LOG_INFO, "hello %s", "world") == MW_OK);
     MW_CHECK(mw_eventlog_write(log, MW_LOG_ERROR, "bad %d", 7) == MW_OK);
 
+    /* Embedded newlines are rejected centrally: one write is one record. */
+    {
+        struct stat before, after;
+
+        MW_CHECK(stat(TEST_LOG, &before) == 0);
+        MW_CHECK(mw_eventlog_write(log, MW_LOG_INFO, "line1\nline2") ==
+                 MW_ERR_INVALID);
+        MW_CHECK(mw_eventlog_write(log, MW_LOG_INFO, "line1\rline2") ==
+                 MW_ERR_INVALID);
+        MW_CHECK(stat(TEST_LOG, &after) == 0);
+        MW_CHECK(before.st_size == after.st_size);
+    }
+
     /* Overlong entries are refused instead of silently truncated. */
     memset(big, 'x', sizeof big - 1);
     big[sizeof big - 1] = '\0';
@@ -53,6 +67,7 @@ int main(void)
             /* YYYY-MM-DDTHH:MM:SSZ LEVEL message */
             MW_CHECK(strlen(line) > 21 && line[10] == 'T' && line[19] == 'Z' &&
                      line[20] == ' ');
+            MW_CHECK(strstr(line, "line1") == NULL);
             if (strstr(line, " INFO  hello world\n"))
                 found_info = 1;
             if (strstr(line, " ERROR bad 7\n"))
@@ -182,6 +197,81 @@ int main(void)
                  MW_OK);
     }
     mw_eventlog_close(log);
+
+    /* Tail drops an unterminated newest line, keeping complete lines only. */
+    {
+        FILE *f = fopen(TEST_PARTIAL, "w");
+        char tbuf[128];
+        size_t used = 0;
+
+        MW_CHECK(f != NULL);
+        if (f) {
+            fputs("complete line\npartial", f);
+            fclose(f);
+        }
+        MW_CHECK(mw_eventlog_open(TEST_PARTIAL, &log) == MW_OK);
+        MW_CHECK(mw_eventlog_tail(log, tbuf, sizeof tbuf, &used) == MW_OK);
+        MW_CHECK(used == strlen("complete line\n"));
+        MW_CHECK(strcmp(tbuf, "complete line\n") == 0);
+        mw_eventlog_close(log);
+
+        f = fopen(TEST_PARTIAL, "w");
+        MW_CHECK(f != NULL);
+        if (f) {
+            fputs("partial only", f);
+            fclose(f);
+        }
+        MW_CHECK(mw_eventlog_open(TEST_PARTIAL, &log) == MW_OK);
+        MW_CHECK(mw_eventlog_tail(log, tbuf, sizeof tbuf, &used) == MW_OK);
+        MW_CHECK(used == 0 && tbuf[0] == '\0');
+        mw_eventlog_close(log);
+
+        /* Window starts exactly at a complete-line boundary: the preceding
+         * byte in the file is a newline, so the first line stays complete. */
+        f = fopen(TEST_PARTIAL, "w");
+        MW_CHECK(f != NULL);
+        if (f) {
+            fputs("line1\nline2\n", f);
+            fclose(f);
+        }
+        MW_CHECK(mw_eventlog_open(TEST_PARTIAL, &log) == MW_OK);
+        MW_CHECK(mw_eventlog_tail(log, tbuf, 7, &used) == MW_OK);
+        MW_CHECK(used == strlen("line2\n"));
+        MW_CHECK(strcmp(tbuf, "line2\n") == 0);
+        mw_eventlog_close(log);
+
+        /* The window begins on the newline that terminated a cut older line:
+         * that newline belongs to the partial line and must not become a
+         * returned empty complete line. */
+        f = fopen(TEST_PARTIAL, "w");
+        MW_CHECK(f != NULL);
+        if (f) {
+            fputs("aaa\nbbb", f);
+            fclose(f);
+        }
+        MW_CHECK(mw_eventlog_open(TEST_PARTIAL, &log) == MW_OK);
+        MW_CHECK(mw_eventlog_tail(log, tbuf, 5, &used) == MW_OK);
+        MW_CHECK(used == 0 && tbuf[0] == '\0');
+        mw_eventlog_close(log);
+
+        /* More cut-newline boundaries: a 5-byte window ending at the final
+         * newline keeps the whole last line, while a 4-byte window starts
+         * inside that line and has no complete line to return. */
+        f = fopen(TEST_PARTIAL, "w");
+        MW_CHECK(f != NULL);
+        if (f) {
+            fputs("aaa\nbbb\n", f);
+            fclose(f);
+        }
+        MW_CHECK(mw_eventlog_open(TEST_PARTIAL, &log) == MW_OK);
+        MW_CHECK(mw_eventlog_tail(log, tbuf, 5, &used) == MW_OK);
+        MW_CHECK(used == strlen("bbb\n"));
+        MW_CHECK(strcmp(tbuf, "bbb\n") == 0);
+        MW_CHECK(mw_eventlog_tail(log, tbuf, 4, &used) == MW_OK);
+        MW_CHECK(used == 0 && tbuf[0] == '\0');
+        mw_eventlog_close(log);
+        unlink(TEST_PARTIAL);
+    }
 
     /* mw_log truncation is marked, not silent (BUG-012). */
     {

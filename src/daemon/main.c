@@ -486,14 +486,33 @@ static void log_line(struct daemon *d, mw_log_level level, const char *fmt, ...)
 {
     char msg[256];
     va_list ap;
+    int n;
+    size_t i;
 
     va_start(ap, fmt);
-    vsnprintf(msg, sizeof msg, fmt, ap);
+    n = vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
-
+    if (n < 0)
+        return;
+    if ((size_t)n >= sizeof msg)
+        memcpy(msg + sizeof msg - 4, "...", 4); /* visible truncation */
+    /* Scrub CR/LF so one entry cannot split stderr or the event log. */
+    for (i = 0; msg[i] != '\0'; i++) {
+        if (msg[i] == '\n' || msg[i] == '\r')
+            msg[i] = ' ';
+    }
     mw_log(level, "%s", msg);
     if (d->events)
         (void)mw_eventlog_write(d->events, level, "%s", msg);
+}
+
+/* A post-rename directory-fsync failure means the file already holds the new
+ * contents; report a warning instead of pretending the save failed. */
+static void log_durability_warning(struct daemon *d, const char *what,
+                                   mw_err rc)
+{
+    if (rc == MW_ERR_DURABILITY)
+        log_line(d, MW_LOG_WARN, "%s: %s", what, mw_strerror(rc));
 }
 
 static void save_config(struct daemon *d);
@@ -1387,8 +1406,11 @@ static void on_site(void *user, const char *site, const char *seen_ip,
     struct daemon *d = user;
 
     if (!seen_ip) {
-        if (mw_history_put(&d->history, site, now_ip) != MW_OK ||
-            mw_history_save(&d->history) != MW_OK) {
+        mw_err rc = mw_history_put(&d->history, site, now_ip) == MW_OK
+                        ? mw_history_save(&d->history)
+                        : MW_ERR_IO;
+
+        if (!mw_err_committed(rc)) {
             /* Full (MW_HISTORY_MAX) or unwritable: say it once, without the
              * hostname, rather than one log line per query. */
             if (!d->store_warned) {
@@ -1397,6 +1419,8 @@ static void on_site(void *user, const char *site, const char *seen_ip,
                          "site check: cannot remember new sites "
                          "(history full or unwritable)");
             }
+        } else if (rc == MW_ERR_DURABILITY) {
+            log_durability_warning(d, "site history", rc);
         }
         return;
     }
@@ -1566,12 +1590,13 @@ static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     rc = mw_profiles_save(d->profiles_path, &set);
-    if (rc != MW_OK) {
+    if (!mw_err_committed(rc)) {
         log_line(d, MW_LOG_ERROR, "cannot save profiles to %s: %s",
                  d->profiles_path, mw_strerror(rc));
         reply_error(d, conn, id, "cannot save profiles");
         return;
     }
+    log_durability_warning(d, "profiles", rc);
     d->profiles = set;
     apply_rules(d); /* a profile edit changes what rules resolve to */
     tz_follow_profile(d, "profiles changed");
@@ -1643,12 +1668,13 @@ static void handle_rules(struct daemon *d, mw_ipc_conn *conn,
         }
     }
     rc = mw_rules_save(d->rules_path, &set);
-    if (rc != MW_OK) {
+    if (!mw_err_committed(rc)) {
         log_line(d, MW_LOG_ERROR, "cannot save rules to %s: %s",
                  d->rules_path, mw_strerror(rc));
         reply_error(d, conn, id, "cannot save rules");
         return;
     }
+    log_durability_warning(d, "rules", rc);
     d->rules = set;
     apply_rules(d);
     log_line(d, MW_LOG_INFO, "rules changed over ipc: %zu rule(s)",
@@ -1705,12 +1731,13 @@ static void handle_apps(struct daemon *d, mw_ipc_conn *conn,
         }
     }
     rc = mw_apps_save(d->apps_path, &set);
-    if (rc != MW_OK) {
+    if (!mw_err_committed(rc)) {
         log_line(d, MW_LOG_ERROR, "cannot save apps to %s: %s",
                  d->apps_path, mw_strerror(rc));
         reply_error(d, conn, id, "cannot save apps");
         return;
     }
+    log_durability_warning(d, "apps", rc);
     d->apps = set;
     log_line(d, MW_LOG_INFO, "apps changed over ipc: %zu app(s)", set.count);
     reply_ok(d, conn, id);
@@ -2650,13 +2677,14 @@ static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
     rc = create ? mw_history_create(&d->history, pass)
                 : mw_history_unlock(&d->history, pass);
     mw_memzero(pass, sizeof pass);
-    if (rc != MW_OK) {
+    if (!mw_err_committed(rc)) {
         log_line(d, MW_LOG_WARN, "history: %s failed: %s",
                  create ? "create" : "unlock", mw_strerror(rc));
         reply_error(d, conn, id, create ? "cannot create history"
                                         : "wrong passphrase");
         return;
     }
+    log_durability_warning(d, "site history", rc);
     apply_rules(d); /* the resolver plane returns with the unlock */
     d->store_warned = 0;
     d->allow_count = 0; /* a new session starts with no one-off allowances */
@@ -2685,13 +2713,18 @@ static void handle_forget(struct daemon *d, mw_ipc_conn *conn,
                           const mw_json_obj *req, uint64_t id)
 {
     const char *host = mw_json_str(req, "host");
+    mw_err rc;
 
-    if (!host ||
-        mw_history_forget(&d->history, host) != MW_OK ||
-        mw_history_save(&d->history) != MW_OK) {
+    if (!host || mw_history_forget(&d->history, host) != MW_OK) {
         reply_error(d, conn, id, "cannot forget site");
         return;
     }
+    rc = mw_history_save(&d->history);
+    if (!mw_err_committed(rc)) {
+        reply_error(d, conn, id, "cannot forget site");
+        return;
+    }
+    log_durability_warning(d, "site history", rc);
     log_line(d, MW_LOG_INFO, "site history: forgot %s", host);
     reply_ok(d, conn, id);
 }
@@ -2699,11 +2732,18 @@ static void handle_forget(struct daemon *d, mw_ipc_conn *conn,
 static void handle_history_wipe(struct daemon *d, mw_ipc_conn *conn,
                                 uint64_t id)
 {
-    if (mw_history_wipe(&d->history) != MW_OK ||
-        mw_history_save(&d->history) != MW_OK) {
+    mw_err rc;
+
+    if (mw_history_wipe(&d->history) != MW_OK) {
         reply_error(d, conn, id, "cannot wipe history");
         return;
     }
+    rc = mw_history_save(&d->history);
+    if (!mw_err_committed(rc)) {
+        reply_error(d, conn, id, "cannot wipe history");
+        return;
+    }
+    log_durability_warning(d, "site history", rc);
     d->mismatch_site[0] = '\0';
     d->allow_count = 0;
     apply_rules(d);
@@ -2763,12 +2803,19 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
         d->allow_count++;
         log_line(d, MW_LOG_INFO, "site check: %s allowed once", site);
     } else if (mode == 1) {
+        mw_err rc;
+
         if (d->mismatch_now_ip[0] == '\0' ||
-            mw_history_put(&d->history, site, d->mismatch_now_ip) != MW_OK ||
-            mw_history_save(&d->history) != MW_OK) {
+            mw_history_put(&d->history, site, d->mismatch_now_ip) != MW_OK) {
             reply_error(d, conn, id, "cannot remember site");
             return;
         }
+        rc = mw_history_save(&d->history);
+        if (!mw_err_committed(rc)) {
+            reply_error(d, conn, id, "cannot remember site");
+            return;
+        }
+        log_durability_warning(d, "site history", rc);
         log_line(d, MW_LOG_INFO, "site check: %s remembered with %s", site,
                  d->mismatch_now_ip);
     } else {
@@ -2790,12 +2837,16 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
                 reply_error(d, conn, id, "rule list is full");
                 return;
             }
+            mw_err rc;
+
             d->rules.items[d->rules.count++] = rule;
-            if (mw_rules_save(d->rules_path, &d->rules) != MW_OK) {
+            rc = mw_rules_save(d->rules_path, &d->rules);
+            if (!mw_err_committed(rc)) {
                 d->rules.count--;
                 reply_error(d, conn, id, "cannot save the block rule");
                 return;
             }
+            log_durability_warning(d, "rules", rc);
         }
         log_line(d, MW_LOG_WARN, "site check: %s blocked by a new rule",
                  site);
@@ -3980,6 +4031,7 @@ static void save_config(struct daemon *d)
     mw_config *cfg = NULL;
     char nbuf[32];
     size_t i;
+    mw_err rc;
 
     if (!d->config_path[0] || mw_config_new(&cfg) != MW_OK)
         return;
@@ -4070,9 +4122,12 @@ static void save_config(struct daemon *d)
         (void)mw_config_set(cfg, key, d->reconnect.args[i]);
     }
 
-    if (mw_config_save(d->config_path, cfg) != MW_OK)
+    rc = mw_config_save(d->config_path, cfg);
+    if (!mw_err_committed(rc))
         log_line(d, MW_LOG_ERROR, "cannot save settings to %s",
                  d->config_path);
+    else
+        log_durability_warning(d, "settings", rc);
     mw_config_free(cfg);
 }
 

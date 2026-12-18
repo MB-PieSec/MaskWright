@@ -64,7 +64,8 @@ mw_err mw_profiles_format(const mw_profile_set *set, char *out, size_t cap,
 /* Loads path into out. A missing file is an empty set, not an error. */
 mw_err mw_profiles_load(const char *path, mw_profile_set *out);
 
-/* Writes set to path atomically (temp file + fsync + rename), mode 0600. */
+/* Writes set to path atomically (temp file + fsync + rename + parent fsync),
+ * mode 0600. MW_ERR_DURABILITY means committed but durability unconfirmed. */
 mw_err mw_profiles_save(const char *path, const mw_profile_set *set);
 
 /* Wire name of a timezone mode; never NULL. */

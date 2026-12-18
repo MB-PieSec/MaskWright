@@ -57,7 +57,10 @@ typedef struct mw_history {
 mw_err mw_history_open(mw_history *h, const char *path);
 
 /* Derives a fresh key from passphrase (at least MW_HISTORY_PASS_MIN bytes) and
- * writes an empty history. MW_ERR_INVALID when the file already exists. */
+ * writes an empty history. MW_ERR_INVALID when the file already exists.
+ * MW_ERR_DURABILITY means the file was replaced and the store stays unlocked
+ * with h->exists set, but directory durability was not confirmed; treat as
+ * committed-with-warning. Pre-commit write failures leave the store locked. */
 mw_err mw_history_create(mw_history *h, const char *passphrase);
 
 /* Reads and decrypts path. MW_ERR_NOTFOUND when there is no file,
@@ -68,8 +71,10 @@ mw_err mw_history_unlock(mw_history *h, const char *passphrase);
 /* Wipes the key and every record. Safe on an already locked store. */
 mw_err mw_history_lock(mw_history *h);
 
-/* Re-encrypts and writes the store atomically (mode 0600). Fails while
- * locked: there is no key to encrypt with. */
+/* Re-encrypts and writes the store atomically (mode 0600, plus parent-dir
+ * fsync). Fails while locked: there is no key to encrypt with.
+ * MW_ERR_DURABILITY means the file was replaced and h->exists is set, but
+ * directory durability was not confirmed; treat as committed-with-warning. */
 mw_err mw_history_save(mw_history *h);
 
 /* Adds host or replaces its IP when it is already known. The host is stored
