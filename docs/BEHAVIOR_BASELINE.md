@@ -128,6 +128,46 @@ for both sinks. `pin_host` requires an explicit port to end at `/`, `?`, `#`,
 or NUL, and `mw_http_post` unconditionally rejects `body_len > LONG_MAX`
 with `MW_ERR_RANGE`.
 
+Updated 2026-12-18 for Batch H rework 4 (awaiting confirmation):
+`set-kill-switch` on an already-enabled kill switch live-reconfigures without
+reinitializing state, syncs the backend with the new config/expected IP, and
+restores the old in-memory snapshot plus old backend ruleset on any apply
+failure (`cannot update kill switch`); if even that restore fails it clears
+applied flags and sets `resync_pending` with an explicit restore target
+(clear, blocking rules, or user rules); shutdown warns, and the daemon poll
+loop retries that target on its own timer regardless of IP-check endpoints.
+Pending retry state resets its deadline and logged-failure flag whenever any
+handler clears pending, and a previously logged failure logs one recovery line
+when cleared outside the retry loop. When pending was already set, an actual
+state transition replaces the pending target; if its sync fails and the
+transition is not rolled back, the target follows the new current state, while
+rolled-back transitions restore their prior pending target. Config-only,
+initial-reconfigure, observe-unchanged, rule-update and other non-transition
+syncs keep the existing pending target, so a disabled controller always retries
+CLEAR even with stale blocked/armed state. A state transition failure with no
+prior pending leaves pending clear for the next observation. When the expected
+IP changes and a known public IP is available, the
+handler re-observes that IP inside the same transaction (rollback on failure)
+and schedules an immediate check when endpoints exist; without a known IP it
+keeps state awaiting the next check, and a blocked state changing to match the
+known IP still stays blocked unless auto-resume/user resume allows it. The
+controller init storage contract requires zero-initialized fresh storage;
+re-init is transactional, and fresh zeroed init failure explicitly clears the
+attempted backend; if clear fails, retained attempted cfg/expected/fw state
+keeps fail-closed INIT with `resync_target=blocking` and
+`resync_pending=1`, then retries blocking rules independently of endpoints
+(daemon startup init failure still exits as before). Disabling calls
+`mw_fw_clear` unconditionally when a firewall backend exists (nothing to clear
+when no backend was opened) and replies `cannot disable kill switch` on clear
+failure, keeping enabled/armed state and rules intact for retry. Shutdown warns
+whenever the controller still has a blocked table, user-rules table, or
+pending resync. Explicit CLI flags `--auto-resume`, `--allow-lan`,
+`--allow-ipv6-tunnel` and `--pin` take precedence over persisted `ks_*` keys
+(and `ks_expected` already loads only without `--expect-ip`), while config-only
+exemptions still load. Re-pausing keeps the later of the existing deadline and
+`now+seconds`; shorter/equal re-pauses leave the deadline unchanged rather than
+shortening it.
+
 Contents:
 
 1. Screenshot baseline
@@ -437,7 +477,7 @@ Notation: fields are exact JSON keys. "req" = request; "rep" = reply beyond
 | `settings` | none | `interval` int seconds, `endpoint_count`, `endpoint0`..`endpointN-1`, `interfaces` (`"name kind\n"` lines, `kind` int) | interfaces from current system |
 | `set-settings` | `interval` 1..3600, `endpoint_count` 0..4, `endpoint0..N-1` each https URL | none | Errors: `interval out of range`, `bad endpoint count`, `endpoint must be an https:// URL`; saves config |
 | `kill-switch-settings` | none | `enabled` 0/1, `auto_resume` uint, `expected`, `allow_lan` 0/1, `allow_ipv6_tunnel` 0/1, `pin_count`, `pin0..`, `exempt_count`, `exempt0..` | pins omitted when disabled; expected `""` when disabled |
-| `set-kill-switch` | `enabled` 0/1, `auto_resume` 0..86400, `allow_lan` 0/1, `allow_ipv6_tunnel` 0/1, `pin_count` 0..4, `pin0..`, `exempt_count` optional (default 0, max 16), `exempt0..` valid ifnames, `expected` valid IP required when `enabled=1` | none | Errors include `invalid kill switch settings`, `invalid LAN setting`, `invalid IPv6 setting`, `bad pinned endpoint count`, `invalid pinned endpoint`, `bad exempt interface count`, `invalid exempt interface`, `invalid expected IP`, `cannot arm kill switch`; disarming clears armed firewall |
+| `set-kill-switch` | `enabled` 0/1, `auto_resume` 0..86400, `allow_lan` 0/1, `allow_ipv6_tunnel` 0/1, `pin_count` 0..4, `pin0..`, `exempt_count` optional (default 0, max 16), `exempt0..` valid ifnames, `expected` valid IP required when `enabled=1` | none | Errors include `invalid kill switch settings`, `invalid LAN setting`, `invalid IPv6 setting`, `bad pinned endpoint count`, `invalid pinned endpoint`, `bad exempt interface count`, `invalid exempt interface`, `invalid expected IP`, `cannot arm kill switch`, `cannot update kill switch` (transactional live reconfigure/observation failure restores old settings/state/backend, or sets explicit pending resync target that the loop retries independently of endpoints if restore also fails), `cannot disable kill switch` (unconditional clear when backend exists; failure keeps enabled/armed state for retry); enabled updates preserve current state, failed init/re-init restores old controller/backend, fresh failed init with failed clear keeps fail-closed blocking target pending, disabled rollback keeps explicit clear target pending across non-transition syncs and retries clear, and disarming clears armed firewall |
 | `reconnect-settings` | none | `enabled` 0/1, `argc`, `attempts`, `last_ok` 0/1, `last_age` seconds, `arg0..` | |
 | `set-reconnect` | `enabled` 0/1, `argc` 0..8, `arg0..` strings | none | `invalid reconnect settings`, `missing reconnect argument`, `invalid reconnect command` |
 | `reconnect-run` | none | `exit_ok` 0/1 | `no reconnect command is set`; runs command regardless of KS state |
@@ -585,7 +625,9 @@ Default paths for files not passed via flags are computed with the product
 slug. `--kill-switch` without any valid expected IP exits 1 with
 `steadipie-daemon: --kill-switch needs --expect-ip`. Options `--expect-ip`,
 `--pin`, `--allow-lan`, `--allow-ipv6-tunnel`, `--auto-resume` without
-`--kill-switch` exit 1 (`... need --kill-switch`).
+`--kill-switch` exit 1 (`... need --kill-switch`). Those explicit kill-switch
+flags override the matching persisted `ks_*` config keys; config-only
+exemptions still load when flags are given.
 
 ### `steadipie-run`
 
@@ -697,11 +739,11 @@ committed-with-warning. All keys are strings parsed by
 | `reconnect_arg0`..`N` | yes | yes | argv strings; invalid set is ignored with warning |
 | `ks_enabled` | **never read** | yes | written `d->ks_enabled`; startup only honors KS fields when `--kill-switch` is passed |
 | `ks_expected` | only when `--kill-switch` and no `--expect-ip` | yes | IPv4/IPv6; can satisfy required expected IP |
-| `ks_auto_resume` | only when `--kill-switch` | yes | 0..86400 seconds |
-| `ks_allow_lan` | only when `--kill-switch` | yes | `"1"` = on |
-| `ks_allow_ipv6_tunnel` | only when `--kill-switch` | yes | `"1"` = on |
-| `ks_pin_count` | only when `--kill-switch` | yes | 0..4 |
-| `ks_pin0`..`N` | only when `--kill-switch` | yes | `IP:PORT` formatted (`mw_nft_pin_format`); invalid stops list |
+| `ks_auto_resume` | only when `--kill-switch` and no `--auto-resume` flag | yes | 0..86400 seconds |
+| `ks_allow_lan` | only when `--kill-switch` and no `--allow-lan` flag | yes | `"1"` = on |
+| `ks_allow_ipv6_tunnel` | only when `--kill-switch` and no `--allow-ipv6-tunnel` flag | yes | `"1"` = on |
+| `ks_pin_count` | only when `--kill-switch` and no `--pin` flag | yes | 0..4 |
+| `ks_pin0`..`N` | only when `--kill-switch` and no `--pin` flag | yes | `IP:PORT` formatted (`mw_nft_pin_format`); invalid stops list |
 | `ks_exempt_count` | only when `--kill-switch` | yes | 0..16 |
 | `ks_exempt0`..`N` | only when `--kill-switch` | yes | valid interface names; invalid stops list |
 | `tz_revert_on_exit` | yes | yes | 0/1, default 1 |

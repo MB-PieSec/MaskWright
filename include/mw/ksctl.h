@@ -12,6 +12,13 @@
  * (M3.1/M3.2). It turns each observed public IP into one event, keeps the
  * backend in step with the resulting state, and never touches the network
  * itself. The expected IP is explicit: nothing is adopted silently. */
+typedef enum mw_ks_resync_target {
+    MW_KS_RESYNC_NONE = 0,
+    MW_KS_RESYNC_CLEAR,
+    MW_KS_RESYNC_BLOCKED,
+    MW_KS_RESYNC_USER_RULES
+} mw_ks_resync_target;
+
 typedef struct mw_ksctl {
     mw_ks ks;
     mw_fw_backend *fw; /* not owned */
@@ -19,6 +26,11 @@ typedef struct mw_ksctl {
     mw_public_ip expected;
     int applied;       /* 1 while our blocking ruleset is applied */
     int resync_pending; /* a prior restore failed; retry even in empty states */
+    /* Authoritative restore target while resync_pending is set. Config-only,
+     * unchanged and other non-transition syncs honor it (so a disabled
+     * controller retries CLEAR even with stale state); an actual state
+     * transition replaces it. */
+    mw_ks_resync_target resync_target;
     /* User cgroup block/direct statements (from mw_rules_compile_nft),
      * rendered into the armed ruleset while ARMED_OK. Empty means no user
      * rules. They never appear in the blocked ruleset, so a triggered kill
@@ -29,9 +41,57 @@ typedef struct mw_ksctl {
 
 /* Installs the blocking ruleset immediately (INIT is fail-closed) and returns
  * an error if it cannot, so a daemon that cannot protect must not keep running.
- * fw stays owned by the caller. auto_resume_secs = 0 disables auto-resume. */
+ * STORAGE CONTRACT: fresh caller storage must be zero-initialized before the
+ * first init (or previously initialized by this module); re-init snapshots
+ * that storage transactionally. fw stays owned by the caller.
+ * auto_resume_secs = 0 disables auto-resume.
+ * Transactional on failure: restores the previous controller snapshot and
+ * explicitly restores its previous backend ruleset when a backend existed.
+ * For a zeroed fresh controller the previous logical snapshot is "no table",
+ * so failure explicitly clears the attempted backend; if that clear fails,
+ * retained attempted cfg/expected/fw state keeps INIT with
+ * resync_target=BLOCKED and resync_pending=1 for a fail-closed retry. */
 mw_err mw_ksctl_init(mw_ksctl *c, mw_fw_backend *fw, const mw_nft_config *cfg,
                      const mw_public_ip *expected, unsigned auto_resume_secs);
+
+/* Live-updates an already-enabled controller without reinitializing its
+ * state: replaces cfg/expected/auto_resume and forces a firewall resync.
+ * On backend failure restores the old in-memory snapshot and explicitly
+ * restores the old backend ruleset; if that restore also fails, clears the
+ * applied flags and sets resync_pending for a later retry. */
+mw_err mw_ksctl_reconfigure(mw_ksctl *c, const mw_nft_config *cfg,
+                            const mw_public_ip *expected,
+                            unsigned auto_resume_secs);
+
+/* Transactional reconfigure plus optional current-IP observation: when
+ * observed is non-NULL the observation (and its state transition/backend
+ * apply) is part of the same transaction. Any failure rolls back to the old
+ * controller snapshot and old backend ruleset (or pending retry state) and
+ * returns an error. observed non-NULL with out NULL is invalid. When out is
+ * non-NULL it receives the pre-call unchanged state, including validation
+ * errors after c is valid; on success with observed it receives the
+ * observation result (safe if out aliases observed input storage only, not
+ * c, cfg, or expected). */
+mw_err mw_ksctl_reconfigure_observe(mw_ksctl *c, const mw_nft_config *cfg,
+                                    const mw_public_ip *expected,
+                                    unsigned auto_resume_secs,
+                                    const mw_public_ip *observed,
+                                    unsigned long long now,
+                                    mw_ks_result *out);
+
+/* Retries a pending firewall resync (resync_pending=1) with its explicit
+ * resync_target: clear, blocking, or user-rules (empty user rules normalize to
+ * clear). Does not depend on endpoints or IP checks; returns MW_OK and clears
+ * pending when sync succeeds, or the backend error while keeping target and
+ * pending set. When resync_pending was already set and an actual ks.state
+ * transition occurs, that transition replaces the pending target; if its sync
+ * fails and the transition is not rolled back, the pending target follows the
+ * new current state, while rolled-back transitions restore their prior pending
+ * target. Config-only and other non-transition syncs keep the existing pending
+ * target. Returns MW_ERR_INVALID when c or c->fw is NULL, or when pending is
+ * set with NONE/unknown target; returns MW_OK without backend I/O when pending
+ * is clear. */
+mw_err mw_ksctl_retry_sync(mw_ksctl *c);
 
 /* Feeds one observation. The first observation also arms the machine when it
  * is still in INIT. Applies or clears the blocking ruleset as needed; on a

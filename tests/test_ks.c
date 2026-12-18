@@ -189,13 +189,41 @@ int main(void)
     armed(&ks, 0);
     MW_CHECK(mw_ks_pause(&ks, 10, 1800, &r) == MW_OK);
     MW_CHECK(mw_ks_pause(&ks, 20, 1805, &r) == MW_OK);
-    MW_CHECK(!r.changed);
+    MW_CHECK(!r.changed && r.from == MW_KS_PAUSED_BY_USER &&
+             r.to == MW_KS_PAUSED_BY_USER);
     MW_CHECK(ks.paused_from == MW_KS_ARMED_OK);
     MW_CHECK(mw_ks_pause_until(&ks) == 1825);
     step(&ks, MW_KS_EV_PAUSE_EXPIRED, 1810);
     MW_CHECK(ks.state == MW_KS_PAUSED_BY_USER);
     step(&ks, MW_KS_EV_PAUSE_EXPIRED, 1825);
     MW_CHECK(ks.state == MW_KS_ARMED_OK);
+
+    /* A shorter/equal re-pause never moves the deadline earlier and keeps
+     * paused_from plus dirty-while-paused state (BUG-047). */
+    armed(&ks, 0);
+    MW_CHECK(mw_ks_pause(&ks, 20, 3000, &r) == MW_OK);
+    MW_CHECK(mw_ks_pause_until(&ks) == 3020);
+    step(&ks, MW_KS_EV_IP_CHANGED, 3001);
+    MW_CHECK(mw_ks_pause(&ks, 5, 3002, &r) == MW_OK);
+    MW_CHECK(!r.changed && r.from == MW_KS_PAUSED_BY_USER &&
+             r.to == MW_KS_PAUSED_BY_USER);
+    MW_CHECK(mw_ks_pause_until(&ks) == 3020);
+    MW_CHECK(ks.paused_from == MW_KS_ARMED_OK);
+    MW_CHECK(ks.dirty_while_paused == 1);
+    MW_CHECK(ks.dirty_state == MW_KS_BLOCKED_IP_CHANGED);
+    MW_CHECK(mw_ks_pause(&ks, 10, 3010, &r) == MW_OK); /* equal deadline */
+    MW_CHECK(!r.changed && r.from == MW_KS_PAUSED_BY_USER &&
+             r.to == MW_KS_PAUSED_BY_USER);
+    MW_CHECK(mw_ks_pause_until(&ks) == 3020);
+    MW_CHECK(mw_ks_pause(&ks, 25, 3011, &r) == MW_OK); /* extends */
+    MW_CHECK(!r.changed && r.from == MW_KS_PAUSED_BY_USER &&
+             r.to == MW_KS_PAUSED_BY_USER);
+    MW_CHECK(mw_ks_pause_until(&ks) == 3036);
+    MW_CHECK(ks.dirty_while_paused == 1);
+    step(&ks, MW_KS_EV_PAUSE_EXPIRED, 3020);
+    MW_CHECK(ks.state == MW_KS_PAUSED_BY_USER);
+    step(&ks, MW_KS_EV_PAUSE_EXPIRED, 3036);
+    MW_CHECK(ks.state == MW_KS_BLOCKED_IP_CHANGED);
 
     /* Pause bounds and overflow. */
     armed(&ks, 0);
@@ -205,6 +233,11 @@ int main(void)
     MW_CHECK(ks.state == MW_KS_ARMED_OK);
     MW_CHECK(mw_ks_pause(&ks, 10, ULLONG_MAX - 5, &r) == MW_ERR_RANGE);
     MW_CHECK(ks.state == MW_KS_ARMED_OK);
+    MW_CHECK(mw_ks_pause(&ks, 10, ULLONG_MAX - 20, &r) == MW_OK);
+    MW_CHECK(mw_ks_pause_until(&ks) == ULLONG_MAX - 10);
+    MW_CHECK(mw_ks_pause(&ks, 10, ULLONG_MAX - 5, &r) == MW_ERR_RANGE);
+    MW_CHECK(mw_ks_pause_until(&ks) == ULLONG_MAX - 10);
+    MW_CHECK(ks.state == MW_KS_PAUSED_BY_USER);
 
     /* Panic blocks from every state and defeats auto-resume until confirmation. */
     MW_CHECK(mw_ks_init(&ks, 5) == MW_OK);

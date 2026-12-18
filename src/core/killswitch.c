@@ -155,8 +155,11 @@ mw_err mw_ks_pause(mw_ks *ks, unsigned seconds, unsigned long long now,
         ks->dirty_while_paused = 0;
         ks->dirty_state = MW_KS_INIT;
         ks->state = MW_KS_PAUSED_BY_USER;
+        ks->paused_until = now + seconds;
+    } else if (now + seconds > ks->paused_until) {
+        /* Pausing again extends; a shorter re-pause never shortens it. */
+        ks->paused_until = now + seconds;
     }
-    ks->paused_until = now + seconds;
 
     out->to = ks->state;
     out->changed = out->from != out->to;

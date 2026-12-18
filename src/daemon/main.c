@@ -245,6 +245,8 @@ struct daemon {
     struct pending_ipc pending[MW_IPC_PENDING];
     int64_t next_check;       /* monotonic ms; ignored without endpoints */
     int64_t ks_retry_at;      /* retry failed pause-expiry firewall sync */
+    int64_t ks_resync_retry_at; /* retry pending ksctl firewall resync */
+    int ks_resync_retry_logged; /* suppress repeated pending retry failures */
     int64_t check_interval_ms; /* fallback poll when no netlink event */
     /* Settings persistence (M5.9): empty disables loading/saving. */
     char config_path[PATH_MAX];
@@ -504,6 +506,20 @@ static void log_line(struct daemon *d, mw_log_level level, const char *fmt, ...)
     mw_log(level, "%s", msg);
     if (d->events)
         (void)mw_eventlog_write(d->events, level, "%s", msg);
+}
+
+/* Reset pending-retry bookkeeping whenever the controller pending flag
+ * clears; a previously logged failure emits one recovery line regardless of
+ * which handler cleared pending. */
+static void ks_sync_cleared(struct daemon *d)
+{
+    if (d->ksctl.resync_pending)
+        return;
+    if (d->ks_resync_retry_logged)
+        log_line(d, MW_LOG_INFO,
+                 "kill switch: pending firewall sync retry succeeded");
+    d->ks_resync_retry_at = 0;
+    d->ks_resync_retry_logged = 0;
 }
 
 /* A post-rename directory-fsync failure means the file already holds the new
@@ -1181,20 +1197,66 @@ static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
         if (!expected_text || mw_ip_parse(expected_text, strlen(expected_text),
                                           &expected) != MW_OK)
             { reply_error(d, conn, id, "invalid expected IP"); return; }
-        rc = mw_ksctl_init(&d->ksctl, d->fw, &cfg, &expected,
-                           (unsigned)auto_resume);
-        if (rc != MW_OK)
-            { reply_error(d, conn, id, "cannot arm kill switch"); return; }
-        d->ks_enabled = 1;
-        apply_rules(d); /* ksctl_init reset the controller; restore user rules */
-    } else {
-        int armed = 0;
+        if (!d->ks_enabled) {
+            rc = mw_ksctl_init(&d->ksctl, d->fw, &cfg, &expected,
+                               (unsigned)auto_resume);
+            ks_sync_cleared(d);
+            if (rc != MW_OK) {
+                log_line(d, MW_LOG_ERROR,
+                         "cannot arm kill switch: %s", mw_strerror(rc));
+                reply_error(d, conn, id, "cannot arm kill switch");
+                return;
+            }
+            d->ks_enabled = 1;
+            apply_rules(d); /* ksctl_init reset controller; restore user rules */
+        } else {
+            const mw_public_ip *old_expected = mw_ksctl_expected(&d->ksctl);
+            const mw_public_ip *observed = NULL;
+            mw_ks_result ks;
+            int expected_changed =
+                old_expected->family != expected.family ||
+                strcmp(old_expected->address, expected.address) != 0;
 
-        if (mw_fw_is_armed(d->fw, &armed) == MW_OK && armed)
-            (void)mw_fw_clear(d->fw);
+            if (expected_changed && (d->state.flags & MW_IPSTATE_VALID) != 0)
+                observed = &d->state.ip;
+            rc = mw_ksctl_reconfigure_observe(
+                &d->ksctl, &cfg, &expected, (unsigned)auto_resume, observed,
+                (unsigned long long)(mono_ms() / 1000),
+                observed ? &ks : NULL);
+            ks_sync_cleared(d);
+            if (rc != MW_OK) {
+                log_line(d, MW_LOG_ERROR,
+                         "cannot update kill switch settings: %s",
+                         mw_strerror(rc));
+                reply_error(d, conn, id, "cannot update kill switch");
+                return;
+            }
+            if (observed && ks.changed)
+                log_line(d, ks.to == MW_KS_ARMED_OK ? MW_LOG_INFO
+                                                     : MW_LOG_WARN,
+                         "kill switch: %s -> %s after expected IP change",
+                         mw_ks_state_name(ks.from), mw_ks_state_name(ks.to));
+            if (expected_changed && d->endpoint_count > 0)
+                d->next_check = mono_ms();
+        }
+    } else {
+        if (d->fw) {
+            mw_err frc = mw_fw_clear(d->fw);
+
+            if (frc != MW_OK) {
+                log_line(d, MW_LOG_ERROR,
+                         "kill switch: cannot remove firewall rules: %s",
+                         mw_strerror(frc));
+                reply_error(d, conn, id, "cannot disable kill switch");
+                return;
+            }
+        }
         d->ks_enabled = 0;
         d->ksctl.applied = 0;
         d->ksctl.rules_applied = 0;
+        d->ksctl.resync_pending = 0;
+        d->ksctl.resync_target = MW_KS_RESYNC_NONE;
+        ks_sync_cleared(d);
     }
 
     d->nft_cfg = cfg;
@@ -1277,6 +1339,7 @@ static void handle_ks_command(struct daemon *d, mw_ipc_conn *conn,
          * just did; a failure is logged and retried at next start. */
         (void)tz_restore_logged(d, "panic");
     }
+    ks_sync_cleared(d);
 
     if (rc != MW_OK) {
         log_line(d, MW_LOG_WARN, "kill switch command %s failed: %s", cmd,
@@ -1525,6 +1588,7 @@ static void apply_rules(struct daemon *d)
     }
     if (d->ks_enabled && d->ksctl.fw) {
         mw_err rc = mw_ksctl_set_user_rules(&d->ksctl, compiled);
+        ks_sync_cleared(d);
 
         if (rc != MW_OK)
             log_line(d, MW_LOG_WARN, "rules: cannot apply firewall rules: %s",
@@ -3443,6 +3507,7 @@ static void check_ip(struct daemon *d, const char *reason)
 
         krc = mw_ksctl_observe(&d->ksctl, &ip,
                                (unsigned long long)(mono_ms() / 1000), &ks);
+        ks_sync_cleared(d);
         if (ks.changed) {
             log_line(d, ks.to == MW_KS_ARMED_OK ? MW_LOG_INFO : MW_LOG_WARN,
                      "kill switch: %s -> %s (expected %s, observed %s)",
@@ -3502,6 +3567,7 @@ static void expire_pause(struct daemon *d)
         return;
     retrying = d->ks_retry_at != 0;
     rc = mw_ksctl_expire_pause(&d->ksctl, now, &result);
+    ks_sync_cleared(d);
     if (rc != MW_OK) {
         if (!retrying)
             log_line(d, MW_LOG_ERROR, "kill switch: pause expiry failed: %s",
@@ -3516,6 +3582,41 @@ static void expire_pause(struct daemon *d)
             log_line(d, result.to == MW_KS_ARMED_OK ? MW_LOG_INFO : MW_LOG_WARN,
                      "kill switch: pause expired; state is %s",
                      mw_ks_state_name(result.to));
+    }
+}
+
+/* Retry a pending controller firewall resync independent of IP-check
+ * endpoints: failed reconfigure/observe rollback can leave the backend
+ * unverified until this succeeds. */
+static void retry_ks_pending(struct daemon *d)
+{
+    int64_t now_ms = mono_ms();
+    mw_err rc;
+
+    if (!d->ksctl.fw) {
+        d->ks_resync_retry_at = 0;
+        d->ks_resync_retry_logged = 0;
+        return;
+    }
+    if (!d->ksctl.resync_pending) {
+        ks_sync_cleared(d);
+        return;
+    }
+    if (d->ks_resync_retry_at == 0)
+        d->ks_resync_retry_at = now_ms;
+    if (d->ks_resync_retry_at > now_ms)
+        return;
+    rc = mw_ksctl_retry_sync(&d->ksctl);
+    if (rc == MW_OK) {
+        ks_sync_cleared(d);
+    } else {
+        d->ks_resync_retry_at = now_ms + 1000;
+        if (!d->ks_resync_retry_logged) {
+            log_line(d, MW_LOG_WARN,
+                     "kill switch: pending firewall sync retry failed: %s",
+                     mw_strerror(rc));
+            d->ks_resync_retry_logged = 1;
+        }
     }
 }
 
@@ -3731,9 +3832,10 @@ static int config_int(mw_config *cfg, const char *key, long min, long max,
  * settings are only taken when --kill-switch was given: arming must stay an
  * explicit operator decision, never a side effect of an old file. A broken
  * file is logged and skipped; it must never keep the daemon from starting.
- * flags_interval says --interval was given (its default equals a valid
- * config value, so it cannot be told apart by value). */
+ * The flags_* arguments record explicit CLI options (a flag always wins). */
 static void load_config(struct daemon *d, int flags_interval,
+                        int flags_auto_resume, int flags_allow_lan,
+                        int flags_allow_ipv6, int flags_pin,
                         mw_public_ip *expected, int *expected_set)
 {
     mw_config *cfg = NULL;
@@ -3930,7 +4032,7 @@ done:
             mw_ip_parse(value, strlen(value), expected) == MW_OK)
             *expected_set = 1;
         value = mw_config_get(cfg, "ks_auto_resume");
-        if (value) {
+        if (value && !flags_auto_resume) {
             char *end = NULL;
             unsigned long secs = strtoul(value, &end, 10);
 
@@ -3939,13 +4041,13 @@ done:
                 d->auto_resume = (unsigned)secs;
         }
         value = mw_config_get(cfg, "ks_allow_lan");
-        if (value)
+        if (value && !flags_allow_lan)
             d->nft_cfg.allow_lan = strcmp(value, "1") == 0;
         value = mw_config_get(cfg, "ks_allow_ipv6_tunnel");
-        if (value)
+        if (value && !flags_allow_ipv6)
             d->nft_cfg.ipv6_allow_tunnel = strcmp(value, "1") == 0;
         value = mw_config_get(cfg, "ks_pin_count");
-        if (value) {
+        if (value && !flags_pin) {
             char *end = NULL;
             unsigned long count = strtoul(value, &end, 10);
 
@@ -4306,9 +4408,13 @@ static mw_err restore_previous_listener(struct daemon *d, const char *listen,
 
 static mw_err sync_fw_config(struct daemon *d)
 {
+    mw_err rc;
+
     if (!d->ks_enabled || !d->ksctl.fw)
         return MW_OK;
-    return mw_ksctl_set_config(&d->ksctl, &d->nft_cfg);
+    rc = mw_ksctl_set_config(&d->ksctl, &d->nft_cfg);
+    ks_sync_cleared(d);
+    return rc;
 }
 
 /* Last-resort rollback when restoring the previous listener failed after the
@@ -5166,6 +5272,10 @@ int main(int argc, char **argv)
     const char *config_path = NULL;
     const char *users_path = NULL;
     int flags_interval = 0;
+    int flags_auto_resume = 0;
+    int flags_allow_lan = 0;
+    int flags_allow_ipv6 = 0;
+    int flags_pin = 0;
     sigset_t stop_set;
     int signal_fd = -1;
     int lock_fd = -1;
@@ -5289,10 +5399,13 @@ int main(int argc, char **argv)
                 return EXIT_FAILURE;
             }
             d.nft_cfg.pin_count++;
+            flags_pin = 1;
         } else if (strcmp(argv[i], "--allow-lan") == 0) {
             d.nft_cfg.allow_lan = 1;
+            flags_allow_lan = 1;
         } else if (strcmp(argv[i], "--allow-ipv6-tunnel") == 0) {
             d.nft_cfg.ipv6_allow_tunnel = 1;
+            flags_allow_ipv6 = 1;
         } else if (strcmp(argv[i], "--auto-resume") == 0 && i + 1 < argc) {
             char *end = NULL;
             long secs;
@@ -5307,6 +5420,7 @@ int main(int argc, char **argv)
                 return EXIT_FAILURE;
             }
             d.auto_resume = (unsigned)secs;
+            flags_auto_resume = 1;
         } else if (strcmp(argv[i], "--fw-backend") == 0 && i + 1 < argc) {
             d.fw_backend = argv[++i];
         } else if (strcmp(argv[i], "--cgroup-root") == 0 && i + 1 < argc) {
@@ -5377,7 +5491,8 @@ int main(int argc, char **argv)
     }
     d.tz_revert_on_exit = 1; /* default; the config file may turn it off */
     d.browser_mode = 3; /* default: extension + hardened both enabled */
-    load_config(&d, flags_interval, &expected, &expected_set);
+    load_config(&d, flags_interval, flags_auto_resume, flags_allow_lan,
+                flags_allow_ipv6, flags_pin, &expected, &expected_set);
     if (d.ks_enabled && !expected_set) {
         fprintf(stderr, "%s-daemon: --kill-switch needs --expect-ip\n",
                 MW_PRODUCT_SLUG);
@@ -5895,6 +6010,7 @@ int main(int argc, char **argv)
         /* Deadlines are wall-clock, not event-driven: expire them on every
          * pass, including poll timeouts. */
         reap_pending(&d);
+        retry_ks_pending(&d);
 
         fds[nfds].fd = signal_fd;
         fds[nfds].events = POLLIN;
@@ -5968,6 +6084,17 @@ int main(int argc, char **argv)
             if (pause_timeout >= 0 &&
                 (timeout < 0 || pause_timeout < timeout))
                 timeout = pause_timeout;
+        }
+        if (d.ksctl.resync_pending && d.ksctl.fw &&
+            d.ks_resync_retry_at != 0) {
+            int64_t now = mono_ms();
+            int64_t diff = d.ks_resync_retry_at > now
+                               ? d.ks_resync_retry_at - now
+                               : 0;
+            int retry_timeout = diff > INT_MAX ? INT_MAX : (int)diff;
+
+            if (timeout < 0 || retry_timeout < timeout)
+                timeout = retry_timeout;
         }
 
         rc = poll(fds, nfds, timeout);
@@ -6178,13 +6305,21 @@ int main(int argc, char **argv)
     dns_active_clear(&d);
     mw_ipc_server_close(d.server);
     mw_geodb_close(d.geodb);
-    if (d.ks_enabled) {
-        /* Leaving blocking rules is the fail-closed choice; disarm is local. */
-        if (mw_ksctl_applied(&d.ksctl))
-            log_line(&d, MW_LOG_WARN,
-                     "kill switch: blocked rules left in place; run"
-                     " '%sctl disarm'", MW_PRODUCT_SLUG);
-    }
+    /* Leaving firewall rules is the fail-closed choice; disarm is local.
+     * Check the controller flags even if ks_enabled is inconsistent so a
+     * failed/partial state never exits silently. */
+    if (mw_ksctl_applied(&d.ksctl))
+        log_line(&d, MW_LOG_WARN,
+                 "kill switch: blocked rules left in place; run"
+                 " '%sctl disarm'", MW_PRODUCT_SLUG);
+    else if (mw_ksctl_rules_applied(&d.ksctl))
+        log_line(&d, MW_LOG_WARN,
+                 "kill switch: user-rules table left in place; run"
+                 " '%sctl disarm'", MW_PRODUCT_SLUG);
+    else if (d.ksctl.resync_pending)
+        log_line(&d, MW_LOG_WARN,
+                 "kill switch: firewall table state unverified (resync"
+                 " pending); run '%sctl disarm'", MW_PRODUCT_SLUG);
     if (d.fw)
         mw_fw_close(d.fw);
     close(signal_fd);

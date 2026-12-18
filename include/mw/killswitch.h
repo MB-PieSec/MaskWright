@@ -68,8 +68,9 @@ mw_err mw_ks_init(mw_ks *ks, unsigned auto_resume_secs);
 mw_err mw_ks_step(mw_ks *ks, mw_ks_event ev, unsigned long long now,
                   mw_ks_result *out);
 
-/* Explicit pause. 1..MW_KS_PAUSE_MAX seconds; pausing again extends it.
- * MW_ERR_INVALID when called from INIT. */
+/* Explicit pause. 1..MW_KS_PAUSE_MAX seconds; pausing again keeps the later
+ * of the existing deadline and now+seconds (never shortens). MW_ERR_INVALID
+ * when called from INIT. */
 mw_err mw_ks_pause(mw_ks *ks, unsigned seconds, unsigned long long now,
                    mw_ks_result *out);
 

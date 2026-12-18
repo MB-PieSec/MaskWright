@@ -373,7 +373,7 @@ void mw_leakcheck_drill(const mw_nft_config *cfg,
                         const mw_public_ip *expected, mw_leak_check *out)
 {
     mw_fw_backend *fw = NULL;
-    mw_ksctl ks;
+    mw_ksctl ks = {0};
     mw_public_ip fake;
     mw_ks_result result;
     char detail[MW_LEAK_DETAIL_MAX];

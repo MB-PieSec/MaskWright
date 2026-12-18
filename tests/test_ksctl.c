@@ -35,6 +35,7 @@ struct rec_fw {
     char last[REC_MAX];
     int applies;
     int clears;
+    int ok_applies; /* let this many applies succeed before fail_applies */
     int fail_applies; /* mutate last then fail this many applies */
     int fail_clears; /* fail this many clears without mutating */
 };
@@ -49,6 +50,10 @@ static mw_err rec_apply(void *ctx, const char *ruleset)
     memcpy(r->last, ruleset, n);
     r->last[n] = '\0';
     r->applies++;
+    if (r->ok_applies > 0) {
+        r->ok_applies--;
+        return MW_OK;
+    }
     if (r->fail_applies > 0) {
         r->fail_applies--;
         return MW_ERR_IO;
@@ -86,9 +91,54 @@ static const mw_fw_ops rec_ops = {
     "record", rec_apply, rec_clear, rec_armed, rec_destroy
 };
 
+/* Build a disabled-controller failed-re-enable state: stale state kind 0..2
+ * (INIT, BLOCKED_IP_CHANGED, ARMED_OK+rules) or kind 3 (BLOCKED_NO_CONNECTION)
+ * with pending CLEAR and no backend fault left armed. */
+static void make_disabled_pending_clear(mw_ksctl *ctl, mw_fw_backend *fwrec,
+                                        struct rec_fw *rec, mw_nft_config *rc,
+                                        const mw_public_ip *expected, int kind)
+{
+    mw_ks_result obs;
+    mw_public_ip other = ip_of("198.51.100.8");
+
+    memset(ctl, 0, sizeof *ctl);
+    memset(rec, 0, sizeof *rec);
+    fwrec->ops = &rec_ops;
+    fwrec->ctx = rec;
+    rc->dns_takeover = 0;
+    MW_CHECK(mw_ksctl_init(ctl, fwrec, rc, expected, 0) == MW_OK);
+    if (kind == 1) {
+        MW_CHECK(mw_ksctl_observe(ctl, &other, 10, &obs) == MW_OK);
+        MW_CHECK(mw_ksctl_state(ctl) == MW_KS_BLOCKED_IP_CHANGED);
+    } else if (kind == 2) {
+        MW_CHECK(mw_ksctl_observe(ctl, expected, 11, &obs) == MW_OK);
+        MW_CHECK(mw_ksctl_state(ctl) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(
+                     ctl,
+                     "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
+                 MW_OK);
+    } else if (kind == 3) {
+        MW_CHECK(mw_ksctl_observe(ctl, expected, 11, &obs) == MW_OK);
+        MW_CHECK(mw_ksctl_panic(ctl, 12, &obs) == MW_OK);
+        MW_CHECK(mw_ksctl_state(ctl) == MW_KS_BLOCKED_NO_CONNECTION);
+    }
+    MW_CHECK(mw_fw_clear(fwrec) == MW_OK);
+    ctl->applied = 0;
+    ctl->rules_applied = 0;
+    ctl->resync_pending = 0;
+    ctl->resync_target = MW_KS_RESYNC_NONE;
+    rec->fail_applies = 1;
+    rec->fail_clears = 1;
+    MW_CHECK(mw_ksctl_init(ctl, fwrec, rc, expected, 0) == MW_ERR_IO);
+    MW_CHECK(ctl->resync_pending == 1);
+    MW_CHECK(ctl->resync_target == MW_KS_RESYNC_CLEAR);
+    rec->fail_applies = 0;
+    rec->fail_clears = 0;
+}
+
 int main(void)
 {
-    mw_ksctl ctl;
+    mw_ksctl ctl = {0};
     mw_ks_result r;
     mw_nft_config cfg = config();
     mw_public_ip expected = ip_of("198.51.100.7");
@@ -180,13 +230,15 @@ int main(void)
     MW_CHECK(fw_armed(fw2) == 1);
 
     /* A ruleset that cannot be rendered fails at init, before the daemon can
-     * run and pretend to be protected. */
+     * run and pretend to be protected. A failed init is transactional: the
+     * previous controller/backend snapshot is restored. */
     MW_CHECK(mw_fw_open("mock", &fw3) == MW_OK);
     bad_cfg = config();
     bad_cfg.pins[0].port = 0;
     MW_CHECK(mw_ksctl_init(&ctl, fw3, &bad_cfg, &expected, 0) ==
              MW_ERR_INVALID);
-    MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+    MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+    MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
     MW_CHECK(fw_armed(fw3) == 0);
 
     /* Rules left by an earlier run are replaced at init and removed as soon as
@@ -395,7 +447,7 @@ int main(void)
         struct rec_fw rec2;
         mw_fw_backend fwrec2;
         mw_nft_config rc2 = config();
-        mw_ksctl ctl2;
+        mw_ksctl ctl2 = {0};
 
         memset(&rec2, 0, sizeof rec2);
         fwrec2.ops = &rec_ops;
@@ -409,6 +461,8 @@ int main(void)
         MW_CHECK(rec2.clears == 1);
         rec2.fail_clears = 2;
         MW_CHECK(mw_ksctl_set_config(&ctl2, &rc2) == MW_ERR_IO);
+        MW_CHECK(ctl2.resync_pending == 1);
+        MW_CHECK(ctl2.resync_target == MW_KS_RESYNC_CLEAR);
         MW_CHECK(mw_ksctl_applied(&ctl2) == 0);
         MW_CHECK(mw_ksctl_rules_applied(&ctl2) == 0);
         MW_CHECK(rec2.clears == 1);
@@ -416,6 +470,7 @@ int main(void)
         MW_CHECK(mw_ksctl_expire_pause(&ctl2, 931, &r) == MW_OK &&
                  r.changed);
         MW_CHECK(mw_ksctl_state(&ctl2) == MW_KS_ARMED_OK);
+        MW_CHECK(ctl2.resync_target == MW_KS_RESYNC_NONE);
         MW_CHECK(rec2.clears == 2);
         MW_CHECK(rec2.last[0] == '\0');
         MW_CHECK(mw_ksctl_set_user_rules(&ctl2, "") == MW_OK);
@@ -428,7 +483,7 @@ int main(void)
         struct rec_fw rec3;
         mw_fw_backend fwrec3;
         mw_nft_config rc3 = config();
-        mw_ksctl ctl3;
+        mw_ksctl ctl3 = {0};
 
         memset(&rec3, 0, sizeof rec3);
         fwrec3.ops = &rec_ops;
@@ -441,6 +496,7 @@ int main(void)
         rec3.fail_applies = 2;
         MW_CHECK(mw_ksctl_set_config(&ctl3, &rc3) == MW_ERR_IO);
         MW_CHECK(ctl3.resync_pending == 1);
+        MW_CHECK(ctl3.resync_target == MW_KS_RESYNC_BLOCKED);
         MW_CHECK(mw_ksctl_applied(&ctl3) == 0);
         MW_CHECK(mw_ksctl_rules_applied(&ctl3) == 0);
         /* Second set_config while pending, new apply and restore fail: the
@@ -459,6 +515,7 @@ int main(void)
         MW_CHECK(mw_ksctl_applied(&ctl3) == 1);
         MW_CHECK(mw_ksctl_rules_applied(&ctl3) == 0);
         MW_CHECK(ctl3.resync_pending == 0);
+        MW_CHECK(ctl3.resync_target == MW_KS_RESYNC_NONE);
     }
 
     /* Pending resync while ARMED_OK with user rules: rollback must restore
@@ -467,7 +524,7 @@ int main(void)
         struct rec_fw rec4;
         mw_fw_backend fwrec4;
         mw_nft_config rc4 = config();
-        mw_ksctl ctl4;
+        mw_ksctl ctl4 = {0};
 
         memset(&rec4, 0, sizeof rec4);
         fwrec4.ops = &rec_ops;
@@ -485,6 +542,7 @@ int main(void)
         rec4.fail_applies = 2;
         MW_CHECK(mw_ksctl_set_config(&ctl4, &rc4) == MW_ERR_IO);
         MW_CHECK(ctl4.resync_pending == 1);
+        MW_CHECK(ctl4.resync_target == MW_KS_RESYNC_USER_RULES);
         MW_CHECK(mw_ksctl_applied(&ctl4) == 0);
         MW_CHECK(mw_ksctl_rules_applied(&ctl4) == 0);
         /* Second set_config while pending, new apply and restore fail: the
@@ -503,6 +561,874 @@ int main(void)
         MW_CHECK(mw_ksctl_applied(&ctl4) == 0);
         MW_CHECK(mw_ksctl_rules_applied(&ctl4) == 1);
         MW_CHECK(ctl4.resync_pending == 0);
+        MW_CHECK(ctl4.resync_target == MW_KS_RESYNC_NONE);
+    }
+
+    /* A state transition while pending must apply the new state's table, not
+     * replay the stale pending target and claim success. */
+    {
+        struct rec_fw rec;
+        mw_fw_backend fwrec;
+        mw_nft_config rc = config();
+        mw_ksctl ctl = {0};
+        mw_ks_result obs;
+
+        memset(&rec, 0, sizeof rec);
+        fwrec.ops = &rec_ops;
+        fwrec.ctx = &rec;
+        rc.dns_takeover = 0;
+        MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected, 100, &obs) == MW_OK &&
+                 obs.to == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(
+                     &ctl,
+                     "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
+                 MW_OK);
+        rc.dns_takeover = 1;
+        rec.fail_applies = 2;
+        MW_CHECK(mw_ksctl_set_config(&ctl, &rc) == MW_ERR_IO);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_USER_RULES);
+        rec.fail_applies = 1;
+        MW_CHECK(mw_ksctl_panic(&ctl, 101, &obs) == MW_ERR_IO);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_USER_RULES);
+        rec.fail_applies = 0;
+        MW_CHECK(mw_ksctl_observe(&ctl, &other, 102, &obs) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+        MW_CHECK(strstr(rec.last, "policy drop") != NULL);
+        MW_CHECK(strstr(rec.last, "socket cgroupv2") == NULL);
+    }
+
+    /* Pending targets also yield to panic and pause transitions. */
+    {
+        struct rec_fw rec;
+        mw_fw_backend fwrec;
+        mw_nft_config rc = config();
+        mw_ksctl ctl = {0};
+        mw_ks_result obs;
+
+        memset(&rec, 0, sizeof rec);
+        fwrec.ops = &rec_ops;
+        fwrec.ctx = &rec;
+        rc.dns_takeover = 0;
+        MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected, 100, &obs) == MW_OK &&
+                 obs.to == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(
+                     &ctl,
+                     "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
+                 MW_OK);
+        rc.dns_takeover = 1;
+        rec.fail_applies = 2;
+        MW_CHECK(mw_ksctl_set_config(&ctl, &rc) == MW_ERR_IO);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_USER_RULES);
+        rec.fail_applies = 0;
+        MW_CHECK(mw_ksctl_panic(&ctl, 102, &obs) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_NO_CONNECTION);
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+        MW_CHECK(strstr(rec.last, "policy drop") != NULL);
+        MW_CHECK(strstr(rec.last, "socket cgroupv2") == NULL);
+
+        memset(&rec, 0, sizeof rec);
+        memset(&ctl, 0, sizeof ctl);
+        rc.dns_takeover = 0;
+        MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected, 100, &obs) == MW_OK &&
+                 obs.to == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_observe(&ctl, &other, 101, &obs) == MW_OK &&
+                 obs.to == MW_KS_BLOCKED_IP_CHANGED);
+        rec.fail_applies = 2;
+        MW_CHECK(mw_ksctl_set_config(&ctl, &rc) == MW_ERR_IO);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_BLOCKED);
+        rec.fail_applies = 0;
+        rec.fail_clears = 1;
+        MW_CHECK(mw_ksctl_resume(&ctl, 201, &obs) == MW_ERR_IO);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_BLOCKED);
+        rec.fail_clears = 1;
+        MW_CHECK(mw_ksctl_pause(&ctl, 30, 200, &obs) == MW_ERR_IO);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_BLOCKED);
+        rec.fail_clears = 0;
+        MW_CHECK(mw_ksctl_pause(&ctl, 30, 200, &obs) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_PAUSED_BY_USER);
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+        MW_CHECK(rec.last[0] == '\0');
+
+        /* Expire-pause transition failure restores the paused state and its
+         * pending CLEAR target. */
+        memset(&rec, 0, sizeof rec);
+        memset(&ctl, 0, sizeof ctl);
+        rc.dns_takeover = 0;
+        MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected, 10, &obs) == MW_OK &&
+                 obs.to == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_pause(&ctl, 30, 20, &obs) == MW_OK);
+        rec.fail_clears = 2;
+        MW_CHECK(mw_ksctl_reconfigure(&ctl, &rc, &expected, 0) == MW_ERR_IO);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
+        rec.fail_clears = 1;
+        MW_CHECK(mw_ksctl_expire_pause(&ctl, 60, &obs) == MW_ERR_IO);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_PAUSED_BY_USER);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
+        rec.fail_clears = 0;
+        MW_CHECK(mw_ksctl_expire_pause(&ctl, 60, &obs) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+        MW_CHECK(rec.last[0] == '\0');
+    }
+
+    /* Live reconfigure (BUG-029): preserves the state machine instead of
+     * resetting to INIT, and a failed backend update restores the old
+     * in-memory config/expected/auto-resume and backend snapshot. */
+    {
+        struct rec_fw rec;
+        mw_fw_backend fwrec;
+        mw_nft_config rc = config();
+        mw_ksctl ctl5 = {0};
+        mw_public_ip expected2 = ip_of("203.0.113.9");
+        char rules_snapshot[REC_MAX];
+        char blocked_snapshot[REC_MAX];
+
+        memset(&rec, 0, sizeof rec);
+        fwrec.ops = &rec_ops;
+        fwrec.ctx = &rec;
+        rc.dns_takeover = 0;
+        MW_CHECK(mw_ksctl_reconfigure(NULL, &rc, &expected, 0) ==
+                 MW_ERR_INVALID);
+        MW_CHECK(mw_ksctl_init(&ctl5, &fwrec, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_reconfigure(&ctl5, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl5) == MW_KS_INIT);
+        MW_CHECK(mw_ksctl_applied(&ctl5) == 1);
+        MW_CHECK(strstr(rec.last, "policy drop") != NULL);
+        MW_CHECK(mw_ksctl_observe(&ctl5, &expected, 100, &r) == MW_OK &&
+                 r.to == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_applied(&ctl5) == 0);
+        MW_CHECK(fw_armed(&fwrec) == 0);
+
+        /* Unchanged/same expected while ARMED_OK keeps state and does not
+         * apply a blocking table. */
+        {
+            int applies_before = rec.applies;
+
+            MW_CHECK(mw_ksctl_reconfigure(&ctl5, &rc, &expected, 5) ==
+                     MW_OK);
+            MW_CHECK(mw_ksctl_state(&ctl5) == MW_KS_ARMED_OK);
+            MW_CHECK(mw_ksctl_applied(&ctl5) == 0);
+            MW_CHECK(mw_ksctl_rules_applied(&ctl5) == 0);
+            MW_CHECK(rec.last[0] == '\0');
+            MW_CHECK(rec.applies == applies_before);
+            MW_CHECK(ctl5.ks.auto_resume_secs == 5);
+        }
+        {
+            mw_nft_config bad = rc;
+            mw_public_ip empty = {0};
+            mw_public_ip bad_family = expected;
+
+            MW_CHECK(mw_ksctl_reconfigure(&ctl5, NULL, &expected, 0) ==
+                     MW_ERR_INVALID);
+            MW_CHECK(mw_ksctl_reconfigure(&ctl5, &rc, NULL, 0) ==
+                     MW_ERR_INVALID);
+            MW_CHECK(mw_ksctl_reconfigure(&ctl5, &rc, &expected,
+                                          MW_KS_AUTO_RESUME_MAX + 1) ==
+                     MW_ERR_INVALID);
+            MW_CHECK(mw_ksctl_reconfigure_observe(&ctl5, &rc, &expected, 0,
+                                                   &expected, 0, NULL) ==
+                     MW_ERR_INVALID);
+            bad.pin_count = MW_NFT_MAX_PINS + 1;
+            MW_CHECK(mw_ksctl_reconfigure(&ctl5, &bad, &expected, 0) ==
+                     MW_ERR_INVALID);
+            bad = rc;
+            bad.exempt_count = MW_NFT_MAX_EXEMPT + 1;
+            MW_CHECK(mw_ksctl_reconfigure(&ctl5, &bad, &expected, 0) ==
+                     MW_ERR_INVALID);
+            MW_CHECK(mw_ksctl_reconfigure(&ctl5, &rc, &empty, 0) ==
+                     MW_ERR_INVALID);
+            bad_family.family = 99;
+            MW_CHECK(mw_ksctl_reconfigure(&ctl5, &rc, &bad_family, 0) ==
+                     MW_ERR_INVALID);
+            {
+                mw_ksctl nofw = {0};
+                mw_ks_result out = { MW_KS_PAUSED_BY_USER, MW_KS_PAUSED_BY_USER,
+                                     7 };
+
+                memset(&nofw, 0, sizeof nofw);
+                MW_CHECK(mw_ksctl_reconfigure(&nofw, &rc, &expected, 0) ==
+                         MW_ERR_INVALID);
+                bad = rc;
+                bad.pin_count = MW_NFT_MAX_PINS + 1;
+                MW_CHECK(mw_ksctl_reconfigure_observe(
+                             &ctl5, &bad, &expected, 0, &expected, 0, &out) ==
+                         MW_ERR_INVALID);
+                MW_CHECK(out.from == MW_KS_ARMED_OK &&
+                         out.to == MW_KS_ARMED_OK && out.changed == 0);
+                out.from = MW_KS_PAUSED_BY_USER;
+                out.to = MW_KS_PAUSED_BY_USER;
+                out.changed = 7;
+                MW_CHECK(mw_ksctl_reconfigure_observe(
+                             &ctl5, &rc, &expected,
+                             MW_KS_AUTO_RESUME_MAX + 1, &expected, 0, &out) ==
+                         MW_ERR_INVALID);
+                MW_CHECK(out.from == MW_KS_ARMED_OK &&
+                         out.to == MW_KS_ARMED_OK && out.changed == 0);
+                out.from = MW_KS_PAUSED_BY_USER;
+                out.to = MW_KS_PAUSED_BY_USER;
+                out.changed = 7;
+                MW_CHECK(mw_ksctl_reconfigure_observe(
+                             &ctl5, NULL, &expected, 0, &expected, 0, &out) ==
+                         MW_ERR_INVALID);
+                MW_CHECK(out.from == MW_KS_ARMED_OK &&
+                         out.to == MW_KS_ARMED_OK && out.changed == 0);
+                out.from = MW_KS_PAUSED_BY_USER;
+                out.to = MW_KS_PAUSED_BY_USER;
+                out.changed = 7;
+                MW_CHECK(mw_ksctl_reconfigure_observe(
+                             &ctl5, &rc, NULL, 0, &expected, 0, &out) ==
+                         MW_ERR_INVALID);
+                MW_CHECK(out.from == MW_KS_ARMED_OK &&
+                         out.to == MW_KS_ARMED_OK && out.changed == 0);
+                out.from = MW_KS_PAUSED_BY_USER;
+                out.to = MW_KS_PAUSED_BY_USER;
+                out.changed = 7;
+                MW_CHECK(mw_ksctl_reconfigure_observe(
+                             &nofw, &rc, &expected, 0, &expected, 0, &out) ==
+                         MW_ERR_INVALID);
+                MW_CHECK(out.from == MW_KS_INIT &&
+                         out.to == MW_KS_INIT && out.changed == 0);
+            }
+        }
+
+        /* Armed with user rules: mutate-then-fail new apply restores the old
+         * snapshot and controller fields, including a second restore apply. */
+        {
+            int applies_before;
+
+            MW_CHECK(mw_ksctl_set_user_rules(
+                         &ctl5,
+                         "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
+                     MW_OK);
+            MW_CHECK(mw_ksctl_rules_applied(&ctl5) == 1);
+            memcpy(rules_snapshot, rec.last, sizeof rules_snapshot);
+            applies_before = rec.applies;
+            rc.dns_takeover = 1;
+            rec.fail_applies = 1;
+            MW_CHECK(mw_ksctl_reconfigure(&ctl5, &rc, &expected2, 9) ==
+                     MW_ERR_IO);
+            MW_CHECK(rec.applies == applies_before + 2);
+            MW_CHECK(mw_ksctl_state(&ctl5) == MW_KS_ARMED_OK);
+            MW_CHECK(mw_ksctl_applied(&ctl5) == 0);
+            MW_CHECK(mw_ksctl_rules_applied(&ctl5) == 1);
+            MW_CHECK(ctl5.cfg.dns_takeover == 0);
+            MW_CHECK(ctl5.ks.auto_resume_secs == 5);
+            MW_CHECK_STR(mw_ksctl_expected(&ctl5)->address, "198.51.100.7");
+            MW_CHECK(strcmp(rec.last, rules_snapshot) == 0);
+            MW_CHECK(ctl5.resync_pending == 0);
+        }
+
+        /* Successful live reconfigure updates expected/config/auto_resume and
+         * keeps ARMED_OK; a later IP mismatch applies the new blocked cfg. */
+        MW_CHECK(mw_ksctl_reconfigure(&ctl5, &rc, &expected2, 9) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl5) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl5) == 1);
+        MW_CHECK(ctl5.cfg.dns_takeover == 1);
+        MW_CHECK(ctl5.ks.auto_resume_secs == 9);
+        MW_CHECK_STR(mw_ksctl_expected(&ctl5)->address, "203.0.113.9");
+        MW_CHECK(mw_ksctl_observe(&ctl5, &expected, 101, &r) == MW_OK &&
+                 r.to == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(strstr(rec.last, "udp dport 53 drop") != NULL);
+        memcpy(blocked_snapshot, rec.last, sizeof blocked_snapshot);
+
+        rc.dns_takeover = 0;
+        rec.fail_applies = 1;
+        MW_CHECK(mw_ksctl_reconfigure(&ctl5, &rc, &expected, 0) ==
+                 MW_ERR_IO);
+        MW_CHECK(mw_ksctl_state(&ctl5) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&ctl5) == 1);
+        MW_CHECK(ctl5.cfg.dns_takeover == 1);
+        MW_CHECK_STR(mw_ksctl_expected(&ctl5)->address, "203.0.113.9");
+        MW_CHECK(strcmp(rec.last, blocked_snapshot) == 0);
+        MW_CHECK(strstr(rec.last, "udp dport 53 drop") != NULL);
+        MW_CHECK(ctl5.resync_pending == 0);
+
+        MW_CHECK(mw_ksctl_reconfigure(&ctl5, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl5) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(ctl5.cfg.dns_takeover == 0);
+        MW_CHECK(strstr(rec.last, "udp dport 53 drop") == NULL);
+        MW_CHECK(mw_ksctl_applied(&ctl5) == 1);
+    }
+
+    /* Transactional reconfigure+observe, paused/empty-snapshot rollback,
+     * double-restore pending, and transactional init failure. */
+    {
+        struct rec_fw rec;
+        mw_fw_backend fwrec;
+        mw_nft_config rc = config();
+        mw_public_ip expected_old = ip_of("198.51.100.7");
+        mw_public_ip expected_new = ip_of("203.0.113.9");
+        mw_ksctl ctl = {0};
+        mw_ks_result obs;
+        int applies_before;
+
+        memset(&rec, 0, sizeof rec);
+        fwrec.ops = &rec_ops;
+        fwrec.ctx = &rec;
+        rc.dns_takeover = 0;
+
+        /* Reconstitute+observe from INIT succeeds and transitions ARMED_OK. */
+        MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected_old, 0) ==
+                 MW_OK);
+        MW_CHECK(mw_ksctl_reconfigure_observe(&ctl, &rc, &expected_old, 0,
+                                               &expected_old, 10, &obs) ==
+                 MW_OK);
+        MW_CHECK(obs.changed && obs.to == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(rec.last[0] == '\0');
+
+        /* Observation-stage apply failure after reconfigure clear rolls back
+         * old state/config/expected/backend and reports the error. */
+        rc.dns_takeover = 1;
+        rec.fail_applies = 1;
+        MW_CHECK(mw_ksctl_reconfigure_observe(&ctl, &rc, &expected_new, 5,
+                                               &expected_old, 20, &obs) ==
+                 MW_ERR_IO);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+        MW_CHECK(ctl.cfg.dns_takeover == 0);
+        MW_CHECK(ctl.ks.auto_resume_secs == 0);
+        MW_CHECK_STR(mw_ksctl_expected(&ctl)->address, "198.51.100.7");
+        MW_CHECK(rec.last[0] == '\0');
+        MW_CHECK(ctl.resync_pending == 0);
+
+        /* Successful reconfigure+observe with mismatching known IP transitions
+         * to BLOCKED_IP_CHANGED and applies the new blocked ruleset. */
+        MW_CHECK(mw_ksctl_reconfigure_observe(&ctl, &rc, &expected_new, 5,
+                                               &expected_old, 30, &obs) ==
+                 MW_OK);
+        MW_CHECK(obs.changed && obs.to == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+        MW_CHECK(ctl.cfg.dns_takeover == 1);
+        MW_CHECK(ctl.ks.auto_resume_secs == 5);
+        MW_CHECK_STR(mw_ksctl_expected(&ctl)->address, "203.0.113.9");
+        MW_CHECK(strstr(rec.last, "udp dport 53 drop") != NULL);
+
+        /* Changing expected to match the known IP from a blocked state sends
+         * CONNECTION_OK, but with auto-resume disabled it stays blocked. */
+        MW_CHECK(mw_ksctl_reconfigure(&ctl, &rc, &expected_new, 0) ==
+                 MW_OK);
+        MW_CHECK(mw_ksctl_reconfigure_observe(&ctl, &rc, &expected_old, 0,
+                                               &expected_old, 40, &obs) ==
+                 MW_OK);
+        MW_CHECK(!obs.changed);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+        MW_CHECK_STR(mw_ksctl_expected(&ctl)->address, "198.51.100.7");
+
+        /* Double restore failure clears flags and sets resync_pending; a
+         * later forced reconfigure recovers and clears pending. */
+        rc.dns_takeover = 0;
+        rec.fail_applies = 2;
+        MW_CHECK(mw_ksctl_reconfigure(&ctl, &rc, &expected_new, 0) ==
+                 MW_ERR_IO);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(ctl.cfg.dns_takeover == 1);
+        MW_CHECK_STR(mw_ksctl_expected(&ctl)->address, "198.51.100.7");
+        MW_CHECK(mw_ksctl_reconfigure(&ctl, &rc, &expected_new, 0) == MW_OK);
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+
+        /* PAUSED success/failure and clear-restore paths. */
+        memset(&rec, 0, sizeof rec);
+        rc.dns_takeover = 0;
+        MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected_old, 0) ==
+                 MW_OK);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected_old, 50, &obs) == MW_OK &&
+                 obs.to == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_pause(&ctl, 30, 51, &obs) == MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_PAUSED_BY_USER);
+        rc.dns_takeover = 1;
+        MW_CHECK(mw_ksctl_reconfigure_observe(&ctl, &rc, &expected_new, 2,
+                                               &expected_old, 52, &obs) ==
+                 MW_OK);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_PAUSED_BY_USER);
+        MW_CHECK(ctl.cfg.dns_takeover == 1);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(rec.last[0] == '\0');
+
+        /* New forced clear fails; rollback clear succeeds. */
+        applies_before = rec.clears;
+        rec.fail_clears = 1;
+        rc.dns_takeover = 0;
+        MW_CHECK(mw_ksctl_reconfigure(&ctl, &rc, &expected_new, 0) ==
+                 MW_ERR_IO);
+        MW_CHECK(rec.clears == applies_before + 1);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_PAUSED_BY_USER);
+        MW_CHECK(ctl.cfg.dns_takeover == 1);
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(rec.last[0] == '\0');
+
+        /* Both new clear and rollback clear fail -> pending retry state. */
+        rec.fail_clears = 2;
+        MW_CHECK(mw_ksctl_reconfigure(&ctl, &rc, &expected_new, 0) ==
+                 MW_ERR_IO);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_PAUSED_BY_USER);
+        MW_CHECK(ctl.cfg.dns_takeover == 1);
+        rec.fail_clears = 0;
+        MW_CHECK(mw_ksctl_reconfigure(&ctl, &rc, &expected_new, 0) == MW_OK);
+        MW_CHECK(ctl.resync_pending == 0);
+
+        /* Transactional init apply failure restores old controller/backend. */
+        memset(&rec, 0, sizeof rec);
+        rc.dns_takeover = 0;
+        MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected_old, 3) ==
+                 MW_OK);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected_old, 60, &obs) == MW_OK &&
+                 obs.to == MW_KS_ARMED_OK);
+        rc.dns_takeover = 1;
+        rec.fail_applies = 1;
+        MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected_new, 7) ==
+                 MW_ERR_IO);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(ctl.cfg.dns_takeover == 0);
+        MW_CHECK(ctl.ks.auto_resume_secs == 3);
+        MW_CHECK_STR(mw_ksctl_expected(&ctl)->address, "198.51.100.7");
+        MW_CHECK(rec.last[0] == '\0');
+        MW_CHECK(ctl.resync_pending == 0);
+    }
+
+    /* Fresh zero-initialized controller storage: failed first init clears the
+     * attempted backend; clear failure leaves fail-closed pending retry. */
+    {
+        struct rec_fw rec;
+        mw_fw_backend fwrec;
+        mw_nft_config rc = config();
+        mw_ksctl fresh = {0};
+        int applies_before;
+
+        memset(&rec, 0, sizeof rec);
+        fwrec.ops = &rec_ops;
+        fwrec.ctx = &rec;
+        rc.dns_takeover = 0;
+        MW_CHECK(mw_ksctl_retry_sync(NULL) == MW_ERR_INVALID);
+        MW_CHECK(mw_ksctl_retry_sync(&fresh) == MW_ERR_INVALID);
+        memset(&fresh, 0, sizeof fresh);
+        rec.fail_applies = 1;
+        MW_CHECK(mw_ksctl_init(&fresh, &fwrec, &rc, &expected, 0) ==
+                 MW_ERR_IO);
+        MW_CHECK(rec.clears == 1 && rec.last[0] == '\0');
+        MW_CHECK(mw_ksctl_state(&fresh) == MW_KS_INIT);
+        MW_CHECK(mw_ksctl_applied(&fresh) == 0);
+        MW_CHECK(fresh.resync_pending == 0);
+
+        memset(&rec, 0, sizeof rec);
+        memset(&fresh, 0, sizeof fresh);
+        rec.fail_applies = 1;
+        rec.fail_clears = 1;
+        MW_CHECK(mw_ksctl_init(&fresh, &fwrec, &rc, &expected, 0) ==
+                 MW_ERR_IO);
+        MW_CHECK(fresh.resync_pending == 1);
+        MW_CHECK(fresh.resync_target == MW_KS_RESYNC_BLOCKED);
+        MW_CHECK(mw_ksctl_applied(&fresh) == 0);
+        MW_CHECK(rec.last[0] != '\0');
+        rec.fail_applies = 0;
+        rec.fail_clears = 0;
+        MW_CHECK(mw_ksctl_retry_sync(&fresh) == MW_OK);
+        MW_CHECK(fresh.resync_pending == 0);
+        MW_CHECK(fresh.resync_target == MW_KS_RESYNC_NONE);
+        MW_CHECK(mw_ksctl_applied(&fresh) == 1);
+        MW_CHECK(strstr(rec.last, "policy drop") != NULL);
+
+        memset(&rec, 0, sizeof rec);
+        memset(&fresh, 0, sizeof fresh);
+        applies_before = rec.applies;
+        MW_CHECK(mw_ksctl_init(&fresh, &fwrec, &rc, &expected,
+                               MW_KS_AUTO_RESUME_MAX + 1) == MW_ERR_INVALID);
+        MW_CHECK(rec.applies == applies_before);
+    }
+
+    /* Failed re-enable from a disabled controller always retries clear, even
+     * when stale state is INIT, blocked, or ARMED_OK with user rules. */
+    {
+        struct rec_fw rec;
+        mw_fw_backend fwrec;
+        mw_nft_config rc = config();
+        mw_public_ip expected_new = ip_of("203.0.113.9");
+        int kind;
+
+        fwrec.ops = &rec_ops;
+        fwrec.ctx = &rec;
+        rc.dns_takeover = 0;
+        for (kind = 0; kind < 3; kind++) {
+            mw_ksctl ctl = {0};
+
+            memset(&rec, 0, sizeof rec);
+            MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) ==
+                     MW_OK);
+            if (kind == 1) {
+                MW_CHECK(mw_ksctl_observe(&ctl, &other, 10, &r) == MW_OK);
+                MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+            } else if (kind == 2) {
+                MW_CHECK(mw_ksctl_observe(&ctl, &expected, 11, &r) == MW_OK);
+                MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
+                MW_CHECK(mw_ksctl_set_user_rules(
+                             &ctl,
+                             "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
+                         MW_OK);
+            }
+            /* Simulate a successful disable: backend cleared, flags zeroed. */
+            MW_CHECK(mw_fw_clear(&fwrec) == MW_OK);
+            ctl.applied = 0;
+            ctl.rules_applied = 0;
+            ctl.resync_pending = 0;
+            ctl.resync_target = MW_KS_RESYNC_NONE;
+            MW_CHECK(rec.last[0] == '\0');
+
+            rec.fail_applies = 1;
+            rec.fail_clears = 1;
+            MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected_new, 0) ==
+                     MW_ERR_IO);
+            MW_CHECK(ctl.resync_pending == 1);
+            MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
+            MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+            MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+
+            rec.fail_applies = 0;
+            rec.fail_clears = 1;
+            MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_ERR_IO);
+            MW_CHECK(ctl.resync_pending == 1);
+            MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
+            rec.fail_clears = 0;
+            MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
+            MW_CHECK(ctl.resync_pending == 0);
+            MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+            MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+            MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+            MW_CHECK(rec.last[0] == '\0');
+        }
+    }
+
+    /* Non-transition calls honor a disabled controller's pending CLEAR
+     * target instead of deriving blocking/user tables from stale state. */
+    {
+        struct rec_fw rec;
+        mw_fw_backend fwrec;
+        mw_nft_config rc = config();
+        mw_nft_config cfg2;
+        mw_ksctl ctl;
+        mw_public_ip expected_new = ip_of("203.0.113.9");
+        mw_ks_result obs;
+        int kind;
+
+        cfg2 = rc;
+        cfg2.dns_takeover = 1;
+        for (kind = 0; kind < 3; kind++) {
+            make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected,
+                                        kind);
+            MW_CHECK(mw_ksctl_set_config(&ctl, &cfg2) == MW_OK);
+            MW_CHECK(ctl.resync_pending == 0);
+            MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+            MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+            MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+            MW_CHECK(rec.last[0] == '\0');
+
+            make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected,
+                                        kind);
+            rec.fail_clears = 2;
+            MW_CHECK(mw_ksctl_set_config(&ctl, &cfg2) == MW_ERR_IO);
+            MW_CHECK(ctl.resync_pending == 1);
+            MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
+            rec.fail_clears = 0;
+            MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
+            MW_CHECK(ctl.resync_pending == 0);
+            MW_CHECK(rec.last[0] == '\0');
+
+            make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected,
+                                        kind);
+            MW_CHECK(mw_ksctl_reconfigure(&ctl, &cfg2, &expected_new, 5) ==
+                     MW_OK);
+            MW_CHECK(ctl.resync_pending == 0);
+            MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+            MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+            MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+            MW_CHECK(rec.last[0] == '\0');
+
+            make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected,
+                                        kind);
+            rec.fail_clears = 2;
+            MW_CHECK(mw_ksctl_reconfigure(&ctl, &cfg2, &expected_new, 5) ==
+                     MW_ERR_IO);
+            MW_CHECK(ctl.resync_pending == 1);
+            MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
+            rec.fail_clears = 0;
+            MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
+            MW_CHECK(ctl.resync_pending == 0);
+            MW_CHECK(rec.last[0] == '\0');
+        }
+
+        /* Observe without a state change (stale blocked or stale armed). */
+        for (kind = 1; kind <= 2; kind++) {
+            make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected,
+                                        kind);
+            MW_CHECK(mw_ksctl_observe(&ctl, &expected, 20, &obs) == MW_OK);
+            MW_CHECK(!obs.changed);
+            MW_CHECK(ctl.resync_pending == 0);
+            MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+            MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+            MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+            MW_CHECK(rec.last[0] == '\0');
+
+            make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected,
+                                        kind);
+            rec.fail_clears = 1;
+            MW_CHECK(mw_ksctl_observe(&ctl, &expected, 20, &obs) ==
+                     MW_ERR_IO);
+            MW_CHECK(ctl.resync_pending == 1);
+            MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
+            rec.fail_clears = 0;
+            MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
+            MW_CHECK(rec.last[0] == '\0');
+        }
+
+        /* Reconfigure+unchanged observation keeps the pending CLEAR target
+         * through both internal syncs. */
+        for (kind = 1; kind <= 2; kind++) {
+            make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected,
+                                        kind);
+            MW_CHECK(mw_ksctl_reconfigure_observe(
+                         &ctl, &cfg2, &expected_new, 0, &expected_new, 20,
+                         &obs) == MW_OK);
+            MW_CHECK(!obs.changed);
+            MW_CHECK(ctl.resync_pending == 0);
+            MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+            MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+            MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+            MW_CHECK(rec.last[0] == '\0');
+        }
+
+        /* set_user_rules on stale ARMED must clear, not apply user rules. */
+        make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected, 2);
+        MW_CHECK(mw_ksctl_set_user_rules(&ctl, "") == MW_OK);
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+        MW_CHECK(rec.last[0] == '\0');
+
+        make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected, 2);
+        rec.fail_clears = 1;
+        MW_CHECK(mw_ksctl_set_user_rules(
+                     &ctl,
+                     "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
+                 MW_ERR_IO);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
+        rec.fail_clears = 0;
+        MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
+        MW_CHECK(rec.last[0] == '\0');
+
+        /* Panic without a state change on stale blocked-no-connection. */
+        make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected, 3);
+        MW_CHECK(mw_ksctl_panic(&ctl, 20, &obs) == MW_OK);
+        MW_CHECK(!obs.changed);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_NO_CONNECTION);
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(rec.last[0] == '\0');
+
+        make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected, 3);
+        rec.fail_clears = 1;
+        MW_CHECK(mw_ksctl_panic(&ctl, 20, &obs) == MW_ERR_IO);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_NO_CONNECTION);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_CLEAR);
+        rec.fail_clears = 0;
+        MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
+        MW_CHECK(rec.last[0] == '\0');
+    }
+
+    /* Explicit-target guards and non-pending transition failure behavior. */
+    {
+        struct rec_fw rec;
+        mw_fw_backend fwrec;
+        mw_nft_config rc = config();
+        mw_ksctl ctl = {0};
+        mw_public_ip expected_other = ip_of("198.51.100.8");
+        mw_ks_result obs;
+        int applies_before;
+        int clears_before;
+
+        memset(&rec, 0, sizeof rec);
+        fwrec.ops = &rec_ops;
+        fwrec.ctx = &rec;
+        rc.dns_takeover = 0;
+        MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        ctl.resync_pending = 1;
+        ctl.resync_target = MW_KS_RESYNC_NONE;
+        MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_ERR_INVALID);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+        ctl.resync_target = (mw_ks_resync_target)99;
+        MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_ERR_INVALID);
+        ctl.resync_target = MW_KS_RESYNC_CLEAR;
+        MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+        MW_CHECK(rec.last[0] == '\0');
+
+        /* Empty user-rules target normalizes to CLEAR instead of an empty
+         * policy-accept table. */
+        memset(&rec, 0, sizeof rec);
+        memset(&ctl, 0, sizeof ctl);
+        MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        ctl.resync_pending = 1;
+        ctl.resync_target = MW_KS_RESYNC_USER_RULES;
+        ctl.applied = 0;
+        ctl.rules_applied = 1;
+        ctl.rules[0] = '\0';
+        applies_before = rec.applies;
+        clears_before = rec.clears;
+        MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
+        MW_CHECK(rec.applies == applies_before);
+        MW_CHECK(rec.clears == clears_before + 1);
+        MW_CHECK(rec.last[0] == '\0');
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+
+        /* Transition failure with no prior pending leaves pending clear and
+         * lets the next observation retry. */
+        memset(&rec, 0, sizeof rec);
+        memset(&ctl, 0, sizeof ctl);
+        MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected, 10, &obs) == MW_OK &&
+                 obs.to == MW_KS_ARMED_OK);
+        rec.fail_applies = 1;
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected_other, 11, &obs) ==
+                 MW_ERR_IO);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_BLOCKED_IP_CHANGED);
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+        rec.fail_applies = 0;
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected_other, 12, &obs) == MW_OK);
+        MW_CHECK(mw_ksctl_applied(&ctl) == 1);
+    }
+
+    /* Observe-stage restore failure sets pending; pre-call out state is kept
+     * on failure and a pending retry recovers; aliased out/observed is safe. */
+    {
+        struct rec_fw rec;
+        mw_fw_backend fwrec;
+        mw_nft_config rc = config();
+        mw_public_ip expected_old = ip_of("198.51.100.7");
+        mw_public_ip expected_new = ip_of("203.0.113.9");
+        mw_ksctl ctl = {0};
+        mw_ks_result obs;
+
+        memset(&rec, 0, sizeof rec);
+        fwrec.ops = &rec_ops;
+        fwrec.ctx = &rec;
+        rc.dns_takeover = 0;
+        MW_CHECK(mw_ksctl_init(&ctl, &fwrec, &rc, &expected_old, 0) ==
+                 MW_OK);
+        MW_CHECK(mw_ksctl_observe(&ctl, &expected_old, 80, &obs) == MW_OK &&
+                 obs.to == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(
+                     &ctl,
+                     "        socket cgroupv2 level 2 \"a/b\" drop\n") ==
+                 MW_OK);
+        obs.from = MW_KS_PAUSED_BY_USER;
+        obs.to = MW_KS_PAUSED_BY_USER;
+        obs.changed = 7;
+        rec.ok_applies = 1;
+        rec.fail_applies = 2;
+        MW_CHECK(mw_ksctl_reconfigure_observe(&ctl, &rc, &expected_new, 5,
+                                               &expected_old, 90, &obs) ==
+                 MW_ERR_IO);
+        MW_CHECK(ctl.resync_pending == 1);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_USER_RULES);
+        MW_CHECK(mw_ksctl_state(&ctl) == MW_KS_ARMED_OK);
+        MW_CHECK(ctl.cfg.dns_takeover == 0);
+        MW_CHECK(ctl.ks.auto_resume_secs == 0);
+        MW_CHECK_STR(mw_ksctl_expected(&ctl)->address, "198.51.100.7");
+        MW_CHECK(mw_ksctl_applied(&ctl) == 0);
+        MW_CHECK(ctl.rules[0] != '\0');
+        MW_CHECK(obs.from == MW_KS_ARMED_OK && obs.to == MW_KS_ARMED_OK &&
+                 obs.changed == 0);
+        rec.ok_applies = 0;
+        rec.fail_applies = 0;
+        MW_CHECK(mw_ksctl_retry_sync(&ctl) == MW_OK);
+        MW_CHECK(ctl.resync_pending == 0);
+        MW_CHECK(ctl.resync_target == MW_KS_RESYNC_NONE);
+        MW_CHECK(mw_ksctl_rules_applied(&ctl) == 1);
+
+        /* out and observed may share storage: observed is copied first. */
+        {
+            union alias_buf {
+                mw_public_ip ip;
+                mw_ks_result res;
+            } alias;
+            mw_ksctl fresh = {0};
+
+            memset(&rec, 0, sizeof rec);
+            memset(&fresh, 0, sizeof fresh);
+            MW_CHECK(mw_ksctl_init(&fresh, &fwrec, &rc, &expected_old, 0) ==
+                     MW_OK);
+            memset(&alias, 0, sizeof alias);
+            alias.ip = expected_old;
+            MW_CHECK(mw_ksctl_reconfigure_observe(
+                         &fresh, &rc, &expected_old, 0, &alias.ip, 100,
+                         &alias.res) == MW_OK);
+            MW_CHECK(alias.res.changed == 1 &&
+                     alias.res.from == MW_KS_INIT &&
+                     alias.res.to == MW_KS_ARMED_OK);
+        }
+        {
+            union obs_alias_buf {
+                mw_public_ip ip;
+                mw_ks_result res;
+            } alias;
+            mw_ksctl fresh = {0};
+
+            memset(&rec, 0, sizeof rec);
+            memset(&fresh, 0, sizeof fresh);
+            MW_CHECK(mw_ksctl_init(&fresh, &fwrec, &rc, &expected_old, 0) ==
+                     MW_OK);
+            memset(&alias, 0, sizeof alias);
+            alias.ip = expected_old;
+            MW_CHECK(mw_ksctl_observe(&fresh, &alias.ip, 101, &alias.res) ==
+                     MW_OK);
+            MW_CHECK(alias.res.changed == 1 &&
+                     alias.res.from == MW_KS_INIT &&
+                     alias.res.to == MW_KS_ARMED_OK);
+        }
     }
 
     mw_fw_close(fw5);

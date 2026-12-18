@@ -3226,6 +3226,254 @@ int main(int argc, char **argv)
         (void)unlink(dur_err);
     }
 
+    /* Batch H: CLI flags override persisted kill-switch config (BUG-030);
+     * live settings updates preserve ARMED_OK and roll back failed reconfigure
+     * (BUG-029); failed disable keeps enabled/armed state and reports error
+     * while a later retry succeeds (BUG-028). */
+    {
+        char bh_sock[256], bh_log[256], bh_cfg[256], bh_fail[256];
+        char bh_state[256], statebuf[8192] = "", logbuf[16384];
+        const char *old_fail = getenv("MW_FW_MOCK_FAIL_FILE");
+        const char *old_state = getenv("MW_FW_MOCK_STATE_FILE");
+        char old_fail_val[256] = "", old_state_val[256] = "";
+        int had_fail = old_fail != NULL;
+        int had_state = old_state != NULL;
+        FILE *cf;
+        pid_t pid2 = 0;
+        int wst = 0;
+        uint64_t value = 0;
+        const char *stored = NULL;
+        long len = 0;
+
+        if (old_fail)
+            (void)snprintf(old_fail_val, sizeof old_fail_val, "%s", old_fail);
+        if (old_state)
+            (void)snprintf(old_state_val, sizeof old_state_val, "%s",
+                           old_state);
+        MW_CHECK(snprintf(bh_sock, sizeof bh_sock, "%s/bh.sock", dir) > 0);
+        MW_CHECK(snprintf(bh_log, sizeof bh_log, "%s/bh.log", dir) > 0);
+        MW_CHECK(snprintf(bh_cfg, sizeof bh_cfg, "%s/bh.conf", dir) > 0);
+        MW_CHECK(snprintf(bh_fail, sizeof bh_fail, "%s/bh.fail", dir) > 0);
+        MW_CHECK(snprintf(bh_state, sizeof bh_state, "%s/bh.state", dir) > 0);
+        (void)unlink(profiles_path);
+        (void)unlink(rules_path);
+        (void)unlink(apps_path);
+        (void)unlink(history_path);
+        (void)unlink(config_path);
+        (void)unlink(bh_sock);
+        (void)unlink(bh_log);
+        (void)unlink(bh_cfg);
+        (void)unlink(bh_fail);
+        (void)unlink(bh_state);
+        MW_CHECK(setenv("MW_FW_MOCK_FAIL_FILE", bh_fail, 1) == 0);
+        MW_CHECK(setenv("MW_FW_MOCK_STATE_FILE", bh_state, 1) == 0);
+
+        /* BUG-030: config tries to override every CLI kill-switch flag; the
+         * CLI values win while config-only exemptions still load. */
+        cf = fopen(bh_cfg, "w");
+        MW_CHECK(cf != NULL);
+        if (cf) {
+            MW_CHECK(fputs("ks_expected = 203.0.113.99\n"
+                           "ks_auto_resume = 5\n"
+                           "ks_allow_lan = 0\n"
+                           "ks_allow_ipv6_tunnel = 0\n"
+                           "ks_pin_count = 1\n"
+                           "ks_pin0 = 198.51.100.1:51820\n"
+                           "ks_exempt_count = 1\n"
+                           "ks_exempt0 = eth9\n",
+                           cf) >= 0);
+            MW_CHECK(fclose(cf) == 0);
+        }
+        pid2 = fork();
+        if (pid2 == 0) {
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", bh_sock,
+                  "--log", bh_log, "--profiles", profiles_path, "--rules",
+                  rules_path, "--apps", apps_path, "--history", history_path,
+                  "--config", bh_cfg, "--kill-switch", "--expect-ip",
+                  "198.51.100.7", "--auto-resume", "0", "--allow-lan",
+                  "--allow-ipv6-tunnel", "--pin", "192.0.2.9:1194",
+                  "--fw-backend", "mock", (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(pid2 > 0);
+        if (pid2 > 0) {
+            MW_CHECK(wait_listen(bh_sock));
+            MW_CHECK(send_json(bh_sock,
+                               "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                               6, &reply) == 1);
+            MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+            MW_CHECK_STR(mw_json_str(&reply, "expected"), "198.51.100.7");
+            MW_CHECK(mw_json_uint(&reply, "auto_resume", &value) &&
+                     value == 0);
+            MW_CHECK(mw_json_uint(&reply, "allow_lan", &value) && value == 1);
+            MW_CHECK(mw_json_uint(&reply, "allow_ipv6_tunnel", &value) &&
+                     value == 1);
+            MW_CHECK(mw_json_uint(&reply, "pin_count", &value) && value == 1);
+            MW_CHECK_STR(mw_json_str(&reply, "pin0"), "192.0.2.9:1194");
+            MW_CHECK(mw_json_uint(&reply, "exempt_count", &value) &&
+                     value == 1);
+            MW_CHECK_STR(mw_json_str(&reply, "exempt0"), "eth9");
+            (void)kill(pid2, SIGTERM);
+            MW_CHECK(waitpid(pid2, &wst, 0) == pid2);
+            MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+        }
+        (void)unlink(bh_sock);
+        (void)unlink(bh_log);
+        (void)unlink(bh_cfg);
+        (void)unlink(bh_state);
+
+        /* BUG-029 + BUG-028 daemon flows on a clean persisted state. */
+        pid = start_daemon_with_config(bh_sock, bh_log, profiles_path,
+                                       rules_path, apps_path, history_path,
+                                       bh_cfg);
+        MW_CHECK(pid > 0);
+        if (pid <= 0) {
+            (void)unlink(bh_sock);
+            (void)unlink(bh_log);
+            (void)unlink(bh_cfg);
+            (void)unlink(bh_fail);
+            (void)unlink(bh_state);
+            if (had_fail)
+                (void)setenv("MW_FW_MOCK_FAIL_FILE", old_fail_val, 1);
+            else
+                (void)unsetenv("MW_FW_MOCK_FAIL_FILE");
+            if (had_state)
+                (void)setenv("MW_FW_MOCK_STATE_FILE", old_state_val, 1);
+            else
+                (void)unsetenv("MW_FW_MOCK_STATE_FILE");
+            goto cleanup_outer;
+        }
+        MW_CHECK(wait_listen(bh_sock));
+        /* INIT -> blocked -> panic/resume arms it with no user rules. */
+        MW_CHECK(send_json(bh_sock, "{\"id\":2,\"cmd\":\"panic\"}",
+                           2, &reply) == 1);
+        MW_CHECK(send_json(bh_sock, "{\"id\":2,\"cmd\":\"resume\"}",
+                           2, &reply) == 1);
+        MW_CHECK(status(bh_sock, &reply) == 1);
+        MW_CHECK_STR(ks_state(&reply), "armed-ok");
+        len = read_file(bh_state, statebuf, sizeof statebuf);
+        MW_CHECK(len >= 0 && (len == 0 || statebuf[0] == '\0'));
+        MW_CHECK(strstr(statebuf, "policy drop") == NULL);
+
+        /* Saving identical settings keeps armed-ok and never applies blocking
+         * rules (pre-fix re-init dropped to init and installed block rules). */
+        MW_CHECK(send_json(bh_sock,
+                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":1,\"expected\":\"198.51.100.7\","
+                           "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                           "\"pin_count\":0,\"auto_resume\":30}",
+                           6, &reply) == 1);
+        MW_CHECK(status(bh_sock, &reply) == 1);
+        MW_CHECK_STR(ks_state(&reply), "armed-ok");
+        len = read_file(bh_state, statebuf, sizeof statebuf);
+        MW_CHECK(len >= 0);
+        MW_CHECK(strstr(statebuf, "policy drop") == NULL);
+
+        /* Failed live reconfigure: reply error, old settings/state/backend
+         * stay intact. */
+        cf = fopen(bh_fail, "w");
+        MW_CHECK(cf != NULL);
+        if (cf)
+            MW_CHECK(fclose(cf) == 0);
+        MW_CHECK(send_json(bh_sock,
+                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":1,\"expected\":\"203.0.113.7\","
+                           "\"allow_lan\":1,\"allow_ipv6_tunnel\":1,"
+                           "\"pin_count\":1,\"pin0\":\"198.51.100.1:51820\","
+                           "\"auto_resume\":45}", 6, &reply) == -1);
+        MW_CHECK(status(bh_sock, &reply) == 1);
+        MW_CHECK_STR(ks_state(&reply), "armed-ok");
+        MW_CHECK(send_json(bh_sock,
+                           "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                           6, &reply) == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "expected"), "198.51.100.7");
+        MW_CHECK(mw_json_uint(&reply, "auto_resume", &value) &&
+                 value == 30);
+        MW_CHECK(mw_json_uint(&reply, "pin_count", &value) && value == 0);
+        MW_CHECK(mw_json_uint(&reply, "allow_lan", &value) && value == 0);
+        len = read_file(bh_state, statebuf, sizeof statebuf);
+        MW_CHECK(len >= 0);
+        MW_CHECK(strstr(statebuf, "policy drop") == NULL);
+        (void)unlink(bh_fail);
+        MW_CHECK(send_json(bh_sock,
+                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":1,\"expected\":\"198.51.100.7\","
+                           "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                           "\"pin_count\":0,\"auto_resume\":30}",
+                           6, &reply) == 1);
+        MW_CHECK(status(bh_sock, &reply) == 1);
+        MW_CHECK_STR(ks_state(&reply), "armed-ok");
+
+        /* BUG-028: panic blocks and installs the ruleset; failed clear must
+         * reject the disable, keep enabled+state and leave rules installed. */
+        MW_CHECK(send_json(bh_sock, "{\"id\":2,\"cmd\":\"panic\"}",
+                           2, &reply) == 1);
+        MW_CHECK(status(bh_sock, &reply) == 1);
+        MW_CHECK_STR(ks_state(&reply), "blocked-no-connection");
+        len = read_file(bh_state, statebuf, sizeof statebuf);
+        MW_CHECK(len > 0 && strstr(statebuf, "policy drop") != NULL);
+        cf = fopen(bh_fail, "w");
+        MW_CHECK(cf != NULL);
+        if (cf)
+            MW_CHECK(fclose(cf) == 0);
+        MW_CHECK(send_json(bh_sock,
+                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":0,\"expected\":\"\","
+                           "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                           "\"pin_count\":0,\"auto_resume\":0}",
+                           6, &reply) == -1);
+        MW_CHECK(status(bh_sock, &reply) == 1);
+        stored = mw_json_str(&reply, "killswitch");
+        MW_CHECK(stored != NULL &&
+                 strcmp(stored, "blocked-no-connection") == 0);
+        MW_CHECK(send_json(bh_sock,
+                           "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                           6, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "expected"), "198.51.100.7");
+        len = read_file(bh_state, statebuf, sizeof statebuf);
+        MW_CHECK(len > 0 && strstr(statebuf, "policy drop") != NULL);
+        (void)unlink(bh_fail);
+        MW_CHECK(send_json(bh_sock,
+                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":0,\"expected\":\"\","
+                           "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                           "\"pin_count\":0,\"auto_resume\":0}",
+                           6, &reply) == 1);
+        MW_CHECK(send_json(bh_sock,
+                           "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                           6, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+        MW_CHECK(status(bh_sock, &reply) == 1);
+        MW_CHECK(mw_json_str(&reply, "killswitch") == NULL);
+        len = read_file(bh_state, statebuf, sizeof statebuf);
+        MW_CHECK(len >= 0 && strstr(statebuf, "policy drop") == NULL);
+        (void)kill(pid, SIGTERM);
+        MW_CHECK(waitpid(pid, &status_code, 0) == pid);
+        MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
+        len = read_file(bh_log, logbuf, sizeof logbuf);
+        MW_CHECK(len > 0);
+        if (len > 0) {
+            MW_CHECK(strstr(logbuf, "cannot remove firewall rules") != NULL);
+            MW_CHECK(strstr(logbuf, "cannot update kill switch") != NULL);
+        }
+
+        (void)unlink(bh_sock);
+        (void)unlink(bh_log);
+        (void)unlink(bh_cfg);
+        (void)unlink(bh_fail);
+        (void)unlink(bh_state);
+        if (had_fail)
+            MW_CHECK(setenv("MW_FW_MOCK_FAIL_FILE", old_fail_val, 1) == 0);
+        else
+            MW_CHECK(unsetenv("MW_FW_MOCK_FAIL_FILE") == 0);
+        if (had_state)
+            MW_CHECK(setenv("MW_FW_MOCK_STATE_FILE", old_state_val, 1) == 0);
+        else
+            MW_CHECK(unsetenv("MW_FW_MOCK_STATE_FILE") == 0);
+    }
+
+cleanup_outer:
     (void)unlink(socket_path);
     (void)unlink(log_path);
     (void)unlink(profiles_path);
