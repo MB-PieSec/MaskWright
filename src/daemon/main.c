@@ -1393,6 +1393,43 @@ static int url_host(const char *text, char *out, size_t cap)
     return 1;
 }
 
+/* The daemon's own endpoint hosts: the resolver's exempt set and the
+ * extension site-visit path must agree exactly so neither records nor blocks
+ * the daemon's own lookups. During a failed rollback the active listener can
+ * differ from requested settings; its upstream host must stay exempt too. */
+static size_t collect_exempt_hosts(
+    const struct daemon *d,
+    char buf[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX])
+{
+    size_t count = 0, i;
+
+    for (i = 0; i < d->endpoint_count && count < MW_DNS_EXEMPT_MAX; i++) {
+        if (url_host(d->endpoints[i], buf[count], MW_DNS_HOST_MAX))
+            count++;
+    }
+    if (d->geo_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
+        url_host(d->geo_url_text, buf[count], MW_DNS_HOST_MAX))
+        count++;
+    for (i = 0; d->reputation_enabled && i < d->reputation_count &&
+                count < MW_DNS_EXEMPT_MAX; i++) {
+        if (url_host(d->reputation_urls[i], buf[count], MW_DNS_HOST_MAX))
+            count++;
+    }
+    if (d->dns_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
+        url_host(d->dns_doh_text, buf[count], MW_DNS_HOST_MAX))
+        count++;
+    if (d->dns_mode == 2 && count < MW_DNS_EXEMPT_MAX &&
+        url_host(d->dns_dot_text, buf[count], MW_DNS_HOST_MAX))
+        count++;
+    if (d->dns_active_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
+        url_host(d->dns_active_doh_text, buf[count], MW_DNS_HOST_MAX))
+        count++;
+    if (d->dns_active_mode == 2 && count < MW_DNS_EXEMPT_MAX &&
+        url_host(d->dns_active_dot_text, buf[count], MW_DNS_HOST_MAX))
+        count++;
+    return count;
+}
+
 /* The daemon resolves its own endpoints through its own resolver under DNS
  * takeover, so the site check must never store nor block them: otherwise the
  * IP check (and with it the kill switch) would deadlock the moment the
@@ -1401,48 +1438,10 @@ static void sync_dns_exempt(struct daemon *d)
 {
     const char *hosts[MW_DNS_EXEMPT_MAX];
     char buf[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
-    size_t count = 0, i;
+    size_t count = collect_exempt_hosts(d, buf), i;
 
-    for (i = 0; i < d->endpoint_count && count < MW_DNS_EXEMPT_MAX; i++) {
-        if (url_host(d->endpoints[i], buf[count], MW_DNS_HOST_MAX)) {
-            hosts[count] = buf[count];
-            count++;
-        }
-    }
-    if (d->geo_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
-        url_host(d->geo_url_text, buf[count], MW_DNS_HOST_MAX)) {
-        hosts[count] = buf[count];
-        count++;
-    }
-    for (i = 0; d->reputation_enabled && i < d->reputation_count &&
-                count < MW_DNS_EXEMPT_MAX; i++) {
-        if (url_host(d->reputation_urls[i], buf[count], MW_DNS_HOST_MAX)) {
-            hosts[count] = buf[count];
-            count++;
-        }
-    }
-    if (d->dns_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
-        url_host(d->dns_doh_text, buf[count], MW_DNS_HOST_MAX)) {
-        hosts[count] = buf[count];
-        count++;
-    }
-    if (d->dns_mode == 2 && count < MW_DNS_EXEMPT_MAX &&
-        url_host(d->dns_dot_text, buf[count], MW_DNS_HOST_MAX)) {
-        hosts[count] = buf[count];
-        count++;
-    }
-    /* During a failed rollback the active listener can differ from requested
-     * settings; its upstream host must stay exempt too. */
-    if (d->dns_active_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
-        url_host(d->dns_active_doh_text, buf[count], MW_DNS_HOST_MAX)) {
-        hosts[count] = buf[count];
-        count++;
-    }
-    if (d->dns_active_mode == 2 && count < MW_DNS_EXEMPT_MAX &&
-        url_host(d->dns_active_dot_text, buf[count], MW_DNS_HOST_MAX)) {
-        hosts[count] = buf[count];
-        count++;
-    }
+    for (i = 0; i < count; i++)
+        hosts[i] = buf[i];
     if (mw_dns_set_exempt(d->dns, hosts, count) != MW_OK)
         log_line(d, MW_LOG_WARN, "site check: cannot set exempt hosts");
 }
@@ -1469,9 +1468,7 @@ static void on_site(void *user, const char *site, const char *seen_ip,
     struct daemon *d = user;
 
     if (!seen_ip) {
-        mw_err rc = mw_history_put(&d->history, site, now_ip) == MW_OK
-                        ? mw_history_save(&d->history)
-                        : MW_ERR_IO;
+        mw_err rc = mw_history_put_save(&d->history, site, now_ip);
 
         if (!mw_err_committed(rc)) {
             /* Full (MW_HISTORY_MAX) or unwritable: say it once, without the
@@ -1487,8 +1484,10 @@ static void on_site(void *user, const char *site, const char *seen_ip,
         }
         return;
     }
-    if (strcmp(site, d->mismatch_site) == 0)
-        return; /* already reported; the browser may retry the same name */
+    if (strcmp(site, d->mismatch_site) == 0 &&
+        strcmp(seen_ip, d->mismatch_seen_ip) == 0 &&
+        strcmp(now_ip, d->mismatch_now_ip) == 0)
+        return; /* exact same mismatch already reported */
     d->mismatch_seq++;
     (void)snprintf(d->mismatch_site, sizeof d->mismatch_site, "%s", site);
     (void)snprintf(d->mismatch_seen_ip, sizeof d->mismatch_seen_ip, "%s",
@@ -2012,27 +2011,18 @@ static void handle_browser_context(struct daemon *d, mw_ipc_conn *conn,
 static int site_visit_exempt(struct daemon *d, const char *host,
                              const char *site)
 {
-    char buf[MW_DNS_HOST_MAX];
-    size_t i;
+    char buf[MW_DNS_EXEMPT_MAX][MW_DNS_HOST_MAX];
+    size_t count, i;
 
     for (i = 0; i < d->allow_count; i++) {
         if (strcmp(site, d->allow_sites[i]) == 0)
             return 1;
     }
-    for (i = 0; i < d->endpoint_count; i++) {
-        if (url_host(d->endpoints[i], buf, sizeof buf) &&
-            strcmp(host, buf) == 0)
+    count = collect_exempt_hosts(d, buf);
+    for (i = 0; i < count; i++) {
+        if (strcmp(host, buf[i]) == 0)
             return 1;
     }
-    if (d->geo_mode == 1 && url_host(d->geo_url_text, buf, sizeof buf) &&
-        strcmp(host, buf) == 0)
-        return 1;
-    if (d->dns_mode == 1 && url_host(d->dns_doh_text, buf, sizeof buf) &&
-        strcmp(host, buf) == 0)
-        return 1;
-    if (d->dns_mode == 2 && url_host(d->dns_dot_text, buf, sizeof buf) &&
-        strcmp(host, buf) == 0)
-        return 1;
     return 0;
 }
 
@@ -2770,20 +2760,19 @@ static void handle_history_lock(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(d, conn, id);
 }
 
-/* Drops one site (M7.4). The store keeps the change only when the save after
- * it succeeds; on a write error the record is already gone from memory, which
- * the next successful save makes consistent. */
+/* Drops one site (M7.4). The transactional history helper leaves both memory
+ * and the encrypted file unchanged when the pre-commit save fails. */
 static void handle_forget(struct daemon *d, mw_ipc_conn *conn,
                           const mw_json_obj *req, uint64_t id)
 {
     const char *host = mw_json_str(req, "host");
     mw_err rc;
 
-    if (!host || mw_history_forget(&d->history, host) != MW_OK) {
+    if (!host) {
         reply_error(d, conn, id, "cannot forget site");
         return;
     }
-    rc = mw_history_save(&d->history);
+    rc = mw_history_forget_save(&d->history, host);
     if (!mw_err_committed(rc)) {
         reply_error(d, conn, id, "cannot forget site");
         return;
@@ -2796,13 +2785,8 @@ static void handle_forget(struct daemon *d, mw_ipc_conn *conn,
 static void handle_history_wipe(struct daemon *d, mw_ipc_conn *conn,
                                 uint64_t id)
 {
-    mw_err rc;
+    mw_err rc = mw_history_wipe_save(&d->history);
 
-    if (mw_history_wipe(&d->history) != MW_OK) {
-        reply_error(d, conn, id, "cannot wipe history");
-        return;
-    }
-    rc = mw_history_save(&d->history);
     if (!mw_err_committed(rc)) {
         reply_error(d, conn, id, "cannot wipe history");
         return;
@@ -2815,6 +2799,34 @@ static void handle_history_wipe(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(d, conn, id);
 }
 
+/* A site-action key is the registrable domain stored in history; reject
+ * empty, public-suffix-only, non-lowercase or otherwise malformed values
+ * before comparing them with the empty "no mismatch" sentinel. */
+static int site_key_valid(const char *site)
+{
+    char canonical[MW_HISTORY_HOST_MAX];
+
+    if (!site || site[0] == '\0' || strlen(site) >= sizeof canonical)
+        return 0;
+    return mw_psl_registrable(site, canonical, sizeof canonical) == MW_PSL_OK &&
+           strcmp(canonical, site) == 0;
+}
+
+/* True only while the "newest mismatch" still describes the current identity
+ * and remembered record; a stale mismatch cannot drive a site action. */
+static int mismatch_is_current(const struct daemon *d)
+{
+    const mw_history_site *seen;
+
+    if (d->mismatch_site[0] == '\0' || d->mismatch_now_ip[0] == '\0' ||
+        (d->state.flags & MW_IPSTATE_VALID) == 0 ||
+        strcmp(d->state.ip.address, d->mismatch_now_ip) != 0)
+        return 0;
+    seen = mw_history_find(&d->history, d->mismatch_site);
+    return seen != NULL && seen->ip[0] != '\0' &&
+           strcmp(seen->ip, d->mismatch_now_ip) != 0;
+}
+
 /* The mismatch actions (M7.4). Only the site the daemon just reported can be
  * acted on: a client cannot use this to edit the store or the rule list for an
  * arbitrary host. mode 0 allows this visit, 1 remembers the current IP, 2 adds
@@ -2825,7 +2837,8 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
     const char *site = mw_json_str(req, "site");
     uint64_t mode;
 
-    if (!site || !mw_json_uint(req, "mode", &mode) || mode > 2) {
+    if (!mw_json_uint(req, "mode", &mode) || mode > 2 ||
+        !site_key_valid(site)) {
         reply_error(d, conn, id, "invalid site action");
         return;
     }
@@ -2833,7 +2846,7 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "history locked");
         return;
     }
-    if (strcmp(site, d->mismatch_site) != 0) {
+    if (!mismatch_is_current(d) || strcmp(site, d->mismatch_site) != 0) {
         /* Already resolved (e.g. a stale interstitial tab clicked after
          * the IP returned to the remembered one): allow/remember are
          * idempotent no-ops then, answered ok so the tab can proceed.
@@ -2869,12 +2882,11 @@ static void handle_site_action(struct daemon *d, mw_ipc_conn *conn,
     } else if (mode == 1) {
         mw_err rc;
 
-        if (d->mismatch_now_ip[0] == '\0' ||
-            mw_history_put(&d->history, site, d->mismatch_now_ip) != MW_OK) {
+        if (d->mismatch_now_ip[0] == '\0') {
             reply_error(d, conn, id, "cannot remember site");
             return;
         }
-        rc = mw_history_save(&d->history);
+        rc = mw_history_put_save(&d->history, site, d->mismatch_now_ip);
         if (!mw_err_committed(rc)) {
             reply_error(d, conn, id, "cannot remember site");
             return;
@@ -3967,30 +3979,31 @@ static void load_config(struct daemon *d, int flags_interval,
             long parsed = strtol(mode, &end, 10);
             int m = (end != mode && *end == '\0') ? (int)parsed : -1;
 
-            if (m < 0 || m > 2 ||
-                (m == 0 && !upstream) || (m == 1 && !doh) ||
-                (m == 2 && !dot))
-                goto done;
-            (void)snprintf(d->dns_listen_text, sizeof d->dns_listen_text, "%s",
-                           value);
-            (void)snprintf(d->dns_upstream_text,
-                           sizeof d->dns_upstream_text, "%s",
-                           upstream ? upstream : "");
-            (void)snprintf(d->dns_doh_text, sizeof d->dns_doh_text, "%s",
-                           doh ? doh : "");
-            (void)snprintf(d->dns_dot_text, sizeof d->dns_dot_text, "%s",
-                           dot ? dot : "");
-            d->dns_mode = m;
-            d->dns_listen = d->dns_listen_text;
-            /* Only the chosen upstream is set, so the startup block below
-             * (which picks the mode from which pointer is non-NULL) agrees. */
-            d->dns_upstream = m == 0 ? d->dns_upstream_text : NULL;
-            d->dns_doh = m == 1 ? d->dns_doh_text : NULL;
-            d->dns_dot = m == 2 ? d->dns_dot_text : NULL;
-            value = mw_config_get(cfg, "dns_takeover");
-            if (value && strcmp(value, "1") == 0) {
-                d->dns_takeover = 1;
-                d->nft_cfg.dns_takeover = 1;
+            if (m >= 0 && m <= 2 &&
+                !((m == 0 && !upstream) || (m == 1 && !doh) ||
+                  (m == 2 && !dot))) {
+                (void)snprintf(d->dns_listen_text, sizeof d->dns_listen_text,
+                               "%s", value);
+                (void)snprintf(d->dns_upstream_text,
+                               sizeof d->dns_upstream_text, "%s",
+                               upstream ? upstream : "");
+                (void)snprintf(d->dns_doh_text, sizeof d->dns_doh_text, "%s",
+                               doh ? doh : "");
+                (void)snprintf(d->dns_dot_text, sizeof d->dns_dot_text, "%s",
+                               dot ? dot : "");
+                d->dns_mode = m;
+                d->dns_listen = d->dns_listen_text;
+                /* Only the chosen upstream is set, so the startup block below
+                 * (which picks the mode from which pointer is non-NULL)
+                 * agrees. */
+                d->dns_upstream = m == 0 ? d->dns_upstream_text : NULL;
+                d->dns_doh = m == 1 ? d->dns_doh_text : NULL;
+                d->dns_dot = m == 2 ? d->dns_dot_text : NULL;
+                value = mw_config_get(cfg, "dns_takeover");
+                if (value && strcmp(value, "1") == 0) {
+                    d->dns_takeover = 1;
+                    d->nft_cfg.dns_takeover = 1;
+                }
             }
         }
     }
@@ -4025,7 +4038,6 @@ static void load_config(struct daemon *d, int flags_interval,
                          d->config_path);
         }
     }
-done:
     if (d->ks_enabled) {
         value = mw_config_get(cfg, "ks_expected");
         if (!*expected_set && value &&

@@ -187,6 +187,20 @@ message with the disarm hint and exits nonzero (the fork-failure fallback
 checks its clear result too). Quiet `nft` probes (`nft_armed`, `fw status`,
 daemon selftest) redirect stdout as well as stderr to `/dev/null`.
 
+Updated 2026-12-19 for Batch J (awaiting confirmation):
+Invalid `dns_mode` skips only the DNS block, so valid reconnect command keys
+later in the same settings file still load. History put/forget/wipe operations
+now have transactional `mw_history_put_save`, `mw_history_forget_save` and
+`mw_history_wipe_save` variants: changes are made to a copy and adopted only
+after the encrypted file save commits (`MW_OK` or `MW_ERR_DURABILITY`), while a
+pre-commit failure leaves memory and disk unchanged. `site-action` rejects
+empty, malformed or non-canonical site keys and requires the mismatch to still
+match the current IP and remembered differing record; a fresh same-site report
+other than the exact previous mismatch refreshes the stored seen/now IPs and
+sequence number, while allow/remember late no-ops are preserved. The resolver exempt-host list and extension `site-visit`
+exemption now share one collector, including configured reputation source hosts
+when enabled plus requested and active DNS DoH/DoT hosts.
+
 Contents:
 
 1. Screenshot baseline

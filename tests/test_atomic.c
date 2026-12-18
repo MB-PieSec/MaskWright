@@ -631,6 +631,49 @@ int main(void)
         MW_CHECK(!has_temp_entry(scratch));
     }
 
+    /* Transactional history helpers commit on post-rename durability failure:
+     * return MW_ERR_DURABILITY, adopt records/exists, leak no fd, leave empty
+     * disk state after wipe. */
+    {
+        char txpath[600];
+        mw_history tx;
+        int before = count_fds();
+        int ti;
+
+        n = snprintf(txpath, sizeof txpath, "%s/history-tx.bin", scratch);
+        MW_CHECK(n > 0 && (size_t)n < sizeof txpath);
+        MW_CHECK(before >= 0);
+        MW_CHECK(mw_history_open(&tx, txpath) == MW_OK);
+        MW_CHECK(mw_history_create(&tx, "correct horse battery staple") ==
+                 MW_OK);
+        fail_dir_fsync = 1;
+        for (ti = 0; ti < 5; ti++) {
+            MW_CHECK(mw_history_put_save(&tx, "dur.example",
+                                          "203.0.113.9") ==
+                     MW_ERR_DURABILITY);
+            MW_CHECK(tx.exists == 1 &&
+                     mw_history_find(&tx, "dur.example") != NULL);
+            MW_CHECK(mw_history_forget_save(&tx, "dur.example") ==
+                     MW_ERR_DURABILITY);
+            MW_CHECK(mw_history_find(&tx, "dur.example") == NULL);
+            MW_CHECK(mw_history_put_save(&tx, "dur.example",
+                                          "203.0.113.9") ==
+                     MW_ERR_DURABILITY);
+            MW_CHECK(mw_history_wipe_save(&tx) == MW_ERR_DURABILITY);
+            MW_CHECK(tx.exists == 1 && mw_history_count(&tx) == 0);
+        }
+        fail_dir_fsync = 0;
+        MW_CHECK(count_fds() == before);
+        MW_CHECK(mw_history_lock(&tx) == MW_OK);
+        MW_CHECK(mw_history_open(&tx, txpath) == MW_OK);
+        MW_CHECK(mw_history_unlock(&tx, "correct horse battery staple") ==
+                 MW_OK);
+        MW_CHECK(mw_history_count(&tx) == 0);
+        MW_CHECK(mw_history_lock(&tx) == MW_OK);
+        (void)unlink(txpath);
+        MW_CHECK(!has_temp_entry(scratch));
+    }
+
     MW_CHECK(dir_entry_count(scratch) == 0);
     MW_CHECK(rmdir(scratch) == 0);
 

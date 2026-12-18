@@ -2736,7 +2736,11 @@ int main(int argc, char **argv)
                            "dns_listen = 127.0.0.1:0\n"
                            "dns_upstream = 127.0.0.1:9\n"
                            "dns_mode = 1junk\n"
-                           "ks_auto_resume = 12junk\n",
+                           "ks_auto_resume = 12junk\n"
+                           "reconnect_enabled = 1\n"
+                           "reconnect_argc = 2\n"
+                           "reconnect_arg0 = /bin/true\n"
+                           "reconnect_arg1 = --ok\n",
                            cf) >= 0);
             MW_CHECK(fclose(cf) == 0);
         }
@@ -2752,6 +2756,15 @@ int main(int argc, char **argv)
                            "{\"id\":7,\"cmd\":\"dns-settings\"}",
                            7, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "mode", &value2) && value2 == 0);
+        /* BUG-031: an invalid dns_mode skips only the DNS block; the later
+         * reconnect command still loads from the same file. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":36,\"cmd\":\"reconnect-settings\"}",
+                           36, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value2) && value2 == 1);
+        MW_CHECK(mw_json_uint(&reply, "argc", &value2) && value2 == 2);
+        MW_CHECK_STR(mw_json_str(&reply, "arg0"), "/bin/true");
+        MW_CHECK_STR(mw_json_str(&reply, "arg1"), "--ok");
         MW_CHECK(send_json(socket_path,
                            "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
                            6, &reply) == 1);

@@ -416,6 +416,55 @@ mw_err mw_history_save(mw_history *h)
     return rc;
 }
 
+/* Copies the record list so a mutator can work on it without touching the
+ * live store until the encrypted file write commits. */
+static mw_err clone_record_list(const mw_history *h, mw_history *copy)
+{
+    *copy = *h;
+    copy->sites = NULL;
+    copy->count = 0;
+    copy->capacity = 0;
+    if (h->capacity > 0) {
+        copy->sites = mw_calloc(h->capacity, sizeof copy->sites[0]);
+        if (!copy->sites) {
+            mw_memzero(copy, sizeof *copy);
+            return MW_ERR_NOMEM;
+        }
+        if (h->count > 0)
+            memcpy(copy->sites, h->sites, h->count * sizeof copy->sites[0]);
+        copy->count = h->count;
+        copy->capacity = h->capacity;
+    }
+    return MW_OK;
+}
+
+/* Moves a successfully saved record list from the working copy into h. */
+static void adopt_record_list(mw_history *h, mw_history *copy)
+{
+    free_sites(h);
+    h->sites = copy->sites;
+    h->count = copy->count;
+    h->capacity = copy->capacity;
+    h->exists = copy->exists;
+    copy->sites = NULL;
+    copy->count = 0;
+    copy->capacity = 0;
+    mw_memzero(copy, sizeof *copy);
+}
+
+static mw_err save_updated_copy(mw_history *h, mw_history *copy)
+{
+    mw_err rc = mw_history_save(copy);
+
+    if (!mw_err_committed(rc)) {
+        free_sites(copy);
+        mw_memzero(copy, sizeof *copy);
+        return rc;
+    }
+    adopt_record_list(h, copy);
+    return rc;
+}
+
 mw_err mw_history_put(mw_history *h, const char *host, const char *ip)
 {
     mw_history_site *grown;
@@ -489,6 +538,66 @@ mw_err mw_history_wipe(mw_history *h)
         return MW_ERR_INVALID;
     free_sites(h); /* zeroes the records before freeing them */
     return MW_OK;
+}
+
+mw_err mw_history_put_save(mw_history *h, const char *host, const char *ip)
+{
+    mw_history copy;
+    mw_err rc;
+
+    if (!h || !host || !ip || h->locked || !site_valid(host, ip))
+        return MW_ERR_INVALID;
+    rc = clone_record_list(h, &copy);
+    if (rc != MW_OK)
+        return rc;
+    rc = mw_history_put(&copy, host, ip);
+    if (rc != MW_OK) {
+        free_sites(&copy);
+        mw_memzero(&copy, sizeof copy);
+        return rc;
+    }
+    return save_updated_copy(h, &copy);
+}
+
+mw_err mw_history_forget_save(mw_history *h, const char *host)
+{
+    mw_history copy;
+    mw_err rc;
+
+    if (!h || !host || h->locked)
+        return MW_ERR_INVALID;
+    rc = clone_record_list(h, &copy);
+    if (rc != MW_OK)
+        return rc;
+    rc = mw_history_forget(&copy, host);
+    if (rc != MW_OK) {
+        free_sites(&copy);
+        mw_memzero(&copy, sizeof copy);
+        return rc;
+    }
+    return save_updated_copy(h, &copy);
+}
+
+mw_err mw_history_wipe_save(mw_history *h)
+{
+    mw_history copy;
+    mw_err rc;
+
+    if (!h || h->locked)
+        return MW_ERR_INVALID;
+    copy = *h;
+    copy.sites = NULL;
+    copy.count = 0;
+    copy.capacity = 0;
+    rc = mw_history_save(&copy);
+    if (!mw_err_committed(rc)) {
+        mw_memzero(&copy, sizeof copy);
+        return rc;
+    }
+    free_sites(h);
+    h->exists = copy.exists;
+    mw_memzero(&copy, sizeof copy);
+    return rc;
 }
 
 int mw_history_unlocked(const mw_history *h)

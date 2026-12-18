@@ -202,6 +202,73 @@ int main(void)
     MW_CHECK(mw_history_create(&h, passphrase) == MW_ERR_IO);
     MW_CHECK(!mw_history_unlocked(&h));
 
+    /* Transactional put/forget/wipe helpers (Batch J, BUG-037): success
+     * updates memory and disk together; a pre-commit save failure leaves the
+     * in-memory records and the on-disk file unchanged. */
+    {
+        char txdir[256], txold[512], txpath[1024], txoldpath[1024];
+        mw_history tx;
+        const mw_history_site *txsite;
+        int fd;
+
+        (void)snprintf(txdir, sizeof txdir, "%s.tx", TEST_FILE);
+        (void)snprintf(txold, sizeof txold, "%s.old", TEST_FILE);
+        (void)snprintf(txpath, sizeof txpath, "%s/hist.bin", txdir);
+        (void)snprintf(txoldpath, sizeof txoldpath, "%s/hist.bin", txold);
+        (void)rmdir(txdir);
+        (void)unlink(txdir);
+        (void)unlink(txpath);
+        (void)unlink(txoldpath);
+        (void)rmdir(txold);
+        MW_CHECK(mkdir(txdir, 0700) == 0);
+        (void)unlink(txpath);
+        MW_CHECK(mw_history_open(&tx, txpath) == MW_OK);
+        MW_CHECK(mw_history_create(&tx, passphrase) == MW_OK);
+        MW_CHECK(mw_history_put_save(&tx, "a.example", "203.0.113.7") ==
+                 MW_OK);
+        MW_CHECK(mw_history_put_save(&tx, "b.example", "203.0.113.7") ==
+                 MW_OK);
+        MW_CHECK(mw_history_count(&tx) == 2);
+        MW_CHECK(mw_history_forget_save(&tx, "missing.example") ==
+                 MW_ERR_NOTFOUND);
+        MW_CHECK(mw_history_count(&tx) == 2);
+
+        /* Swap the parent directory with a regular file so atomic temp
+         * creation fails before rename, regardless of test privileges. */
+        MW_CHECK(rename(txdir, txold) == 0);
+        fd = open(txdir, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+        MW_CHECK(fd >= 0);
+        if (fd >= 0)
+            (void)close(fd);
+        MW_CHECK(mw_history_put_save(&tx, "a.example", "198.51.100.4") ==
+                 MW_ERR_IO);
+        txsite = mw_history_find(&tx, "a.example");
+        MW_CHECK(txsite != NULL && strcmp(txsite->ip, "203.0.113.7") == 0);
+        MW_CHECK(mw_history_forget_save(&tx, "a.example") == MW_ERR_IO);
+        MW_CHECK(mw_history_count(&tx) == 2);
+        MW_CHECK(mw_history_wipe_save(&tx) == MW_ERR_IO);
+        MW_CHECK(mw_history_count(&tx) == 2);
+        (void)unlink(txdir);
+        MW_CHECK(rename(txold, txdir) == 0);
+
+        MW_CHECK(mw_history_forget_save(&tx, "a.example") == MW_OK);
+        MW_CHECK(mw_history_count(&tx) == 1);
+        MW_CHECK(mw_history_lock(&tx) == MW_OK);
+        MW_CHECK(mw_history_open(&tx, txpath) == MW_OK);
+        MW_CHECK(mw_history_unlock(&tx, passphrase) == MW_OK);
+        MW_CHECK(mw_history_count(&tx) == 1);
+        MW_CHECK(mw_history_find(&tx, "a.example") == NULL);
+        MW_CHECK(mw_history_wipe_save(&tx) == MW_OK);
+        MW_CHECK(mw_history_count(&tx) == 0);
+        MW_CHECK(mw_history_lock(&tx) == MW_OK);
+        MW_CHECK(mw_history_open(&tx, txpath) == MW_OK);
+        MW_CHECK(mw_history_unlock(&tx, passphrase) == MW_OK);
+        MW_CHECK(mw_history_count(&tx) == 0);
+        MW_CHECK(mw_history_lock(&tx) == MW_OK);
+        (void)unlink(txpath);
+        MW_CHECK(rmdir(txdir) == 0);
+    }
+
     (void)unlink(TEST_FILE);
     if (mw_test_failures)
         fprintf(stderr, "%d failure(s)\n", mw_test_failures);

@@ -93,6 +93,17 @@ mw_err mw_history_forget(mw_history *h, const char *host);
  * saved over the old file. MW_ERR_INVALID while locked. */
 mw_err mw_history_wipe(mw_history *h);
 
+/* Transactional variants of put/forget/wipe: first apply the same validation
+ * and limit checks as the non-save counterpart, then work on a copy and adopt
+ * the new record list only when the save committed (MW_OK or MW_ERR_DURABILITY,
+ * with exists set). put_save can return MW_ERR_INVALID/MW_ERR_RANGE/NOMEM,
+ * forget_save returns MW_ERR_NOTFOUND when absent, and all return
+ * MW_ERR_INVALID while locked; a pre-commit save failure leaves both memory
+ * and disk unchanged and returns the save error. */
+mw_err mw_history_put_save(mw_history *h, const char *host, const char *ip);
+mw_err mw_history_forget_save(mw_history *h, const char *host);
+mw_err mw_history_wipe_save(mw_history *h);
+
 int mw_history_unlocked(const mw_history *h);
 size_t mw_history_count(const mw_history *h);
 
