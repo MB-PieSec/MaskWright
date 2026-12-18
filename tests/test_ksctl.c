@@ -37,7 +37,8 @@ struct rec_fw {
     int clears;
     int ok_applies; /* let this many applies succeed before fail_applies */
     int fail_applies; /* mutate last then fail this many applies */
-    int fail_clears; /* fail this many clears without mutating */
+    int fail_clears; /* fail this many clears; mutate first if requested */
+    int mutate_clear_fail; /* clear last before returning a failed clear */
 };
 
 static mw_err rec_apply(void *ctx, const char *ruleset)
@@ -67,6 +68,8 @@ static mw_err rec_clear(void *ctx)
 
     if (r->fail_clears > 0) {
         r->fail_clears--;
+        if (r->mutate_clear_fail)
+            r->last[0] = '\0';
         return MW_ERR_IO;
     }
     r->last[0] = '\0';
@@ -339,6 +342,125 @@ int main(void)
     MW_CHECK(mw_ksctl_panic(&ctl, 735, &r) == MW_OK);
     MW_CHECK(mw_ksctl_applied(&ctl) == 1);
     MW_CHECK(mw_ksctl_rules_applied(&ctl) == 0);
+
+    /* Failed user-rules apply/clear preserves the installed-table state and
+     * an empty update clears the old table instead of leaving it stale
+     * (BUG-049). */
+    {
+        struct rec_fw rec;
+        mw_fw_backend fwrec;
+        mw_nft_config rc = config();
+        mw_ksctl uctl = {0};
+        const char *rules_a =
+            "        socket cgroupv2 level 2 \"a/old\" drop\n";
+        const char *rules_b =
+            "        socket cgroupv2 level 2 \"b/new\" drop\n";
+
+        fwrec.ops = &rec_ops;
+        fwrec.ctx = &rec;
+        rc.dns_takeover = 0;
+
+        memset(&rec, 0, sizeof rec);
+        memset(&uctl, 0, sizeof uctl);
+        MW_CHECK(mw_ksctl_init(&uctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&uctl, &expected, 10, &r) == MW_OK &&
+                 r.to == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
+        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
+        rec.fail_applies = 1;
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_b) == MW_ERR_IO);
+        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
+        MW_CHECK(mw_ksctl_applied(&uctl) == 0);
+        MW_CHECK_STR(uctl.rules, rules_a);
+        MW_CHECK(strstr(rec.last, "a/old") != NULL);
+        MW_CHECK(strstr(rec.last, "b/new") == NULL);
+        rec.fail_applies = 0;
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, "") == MW_OK);
+        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 0);
+        MW_CHECK(mw_ksctl_applied(&uctl) == 0);
+        MW_CHECK(uctl.rules[0] == '\0');
+        MW_CHECK(rec.last[0] == '\0');
+        MW_CHECK(fw_armed(&fwrec) == 0);
+
+        /* A failed first user-rules apply that mutated the backend clears it
+         * back to the old empty snapshot. */
+        memset(&rec, 0, sizeof rec);
+        memset(&uctl, 0, sizeof uctl);
+        MW_CHECK(mw_ksctl_init(&uctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&uctl, &expected, 10, &r) == MW_OK &&
+                 r.to == MW_KS_ARMED_OK);
+        rec.fail_applies = 1;
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_ERR_IO);
+        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 0);
+        MW_CHECK(uctl.rules[0] == '\0');
+        MW_CHECK(rec.last[0] == '\0');
+        MW_CHECK(fw_armed(&fwrec) == 0);
+
+        /* A failed empty-update clear that mutated the backend restores the
+         * old rules and state. */
+        memset(&rec, 0, sizeof rec);
+        memset(&uctl, 0, sizeof uctl);
+        MW_CHECK(mw_ksctl_init(&uctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&uctl, &expected, 11, &r) == MW_OK &&
+                 r.to == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
+        rec.fail_clears = 1;
+        rec.mutate_clear_fail = 1;
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, "") == MW_ERR_IO);
+        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
+        MW_CHECK_STR(uctl.rules, rules_a);
+        MW_CHECK(strstr(rec.last, "a/old") != NULL);
+        rec.fail_clears = 0;
+        rec.mutate_clear_fail = 0;
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, "") == MW_OK);
+        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 0);
+        MW_CHECK(rec.last[0] == '\0');
+
+        /* Retrying a previously failed replacement commits the new rules. */
+        memset(&rec, 0, sizeof rec);
+        memset(&uctl, 0, sizeof uctl);
+        MW_CHECK(mw_ksctl_init(&uctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&uctl, &expected, 12, &r) == MW_OK &&
+                 r.to == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
+        rec.fail_applies = 1;
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_b) == MW_ERR_IO);
+        MW_CHECK_STR(uctl.rules, rules_a);
+        MW_CHECK(strstr(rec.last, "a/old") != NULL);
+        MW_CHECK(strstr(rec.last, "b/new") == NULL);
+        rec.fail_applies = 0;
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_b) == MW_OK);
+        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
+        MW_CHECK_STR(uctl.rules, rules_b);
+        MW_CHECK(strstr(rec.last, "b/new") != NULL);
+
+        /* Double restore failure keeps explicit USER_RULES pending target;
+         * retry reapplies the old user-rules snapshot. */
+        memset(&rec, 0, sizeof rec);
+        memset(&uctl, 0, sizeof uctl);
+        MW_CHECK(mw_ksctl_init(&uctl, &fwrec, &rc, &expected, 0) == MW_OK);
+        MW_CHECK(mw_ksctl_observe(&uctl, &expected, 13, &r) == MW_OK &&
+                 r.to == MW_KS_ARMED_OK);
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, rules_a) == MW_OK);
+        rec.fail_clears = 1;
+        rec.mutate_clear_fail = 1;
+        rec.fail_applies = 1;
+        MW_CHECK(mw_ksctl_set_user_rules(&uctl, "") == MW_ERR_IO);
+        MW_CHECK(mw_ksctl_state(&uctl) == MW_KS_ARMED_OK);
+        MW_CHECK(uctl.resync_pending == 1);
+        MW_CHECK(uctl.resync_target == MW_KS_RESYNC_USER_RULES);
+        MW_CHECK(mw_ksctl_applied(&uctl) == 0);
+        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 0);
+        MW_CHECK_STR(uctl.rules, rules_a);
+        rec.fail_clears = 0;
+        rec.mutate_clear_fail = 0;
+        rec.fail_applies = 0;
+        MW_CHECK(mw_ksctl_retry_sync(&uctl) == MW_OK);
+        MW_CHECK(uctl.resync_pending == 0);
+        MW_CHECK(uctl.resync_target == MW_KS_RESYNC_NONE);
+        MW_CHECK(mw_ksctl_rules_applied(&uctl) == 1);
+        MW_CHECK(strstr(rec.last, "a/old") != NULL);
+    }
 
     /* Runtime firewall config updates resynchronize the active blocked
      * ruleset so enabling/disabling DNS takeover changes 53/853 drops. */
@@ -1241,7 +1363,7 @@ int main(void)
         MW_CHECK(rec.last[0] == '\0');
 
         make_disabled_pending_clear(&ctl, &fwrec, &rec, &rc, &expected, 2);
-        rec.fail_clears = 1;
+        rec.fail_clears = 2;
         MW_CHECK(mw_ksctl_set_user_rules(
                      &ctl,
                      "        socket cgroupv2 level 2 \"a/b\" drop\n") ==

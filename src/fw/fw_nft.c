@@ -29,10 +29,13 @@ static mw_err run_nft(char *const argv[], int quiet)
         if (quiet) {
             int nul = open("/dev/null", O_WRONLY);
 
-            if (nul >= 0) {
-                dup2(nul, STDERR_FILENO);
-                close(nul);
+            if (nul < 0 || dup2(nul, STDOUT_FILENO) < 0 ||
+                dup2(nul, STDERR_FILENO) < 0) {
+                if (nul >= 0)
+                    close(nul);
+                _exit(126);
             }
+            close(nul);
         }
         execvp("nft", argv);
         _exit(127);

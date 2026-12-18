@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# CLI firewall reporting/failure regressions (BUG-050, BUG-051).
+# Runs in a private user+net namespace as namespace root, with a fake nft on
+# PATH so no host firewall state is touched.
+set -u
+
+if [ "${1:-}" != "--inside" ]; then
+    if [ "$#" -ne 1 ]; then
+        echo "usage: test_cli_fw.sh /path/to/steadipiectl" >&2
+        exit 2
+    fi
+    ctl=$1
+    [ -x "$ctl" ] || {
+        echo "test_cli_fw: missing executable $ctl" >&2
+        exit 1
+    }
+    for tool in unshare timeout; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            echo "test_cli_fw: $tool unavailable; skipping" >&2
+            exit 77
+        fi
+    done
+    if ! unshare --user --map-root-user --net true >/dev/null 2>&1; then
+        echo "test_cli_fw: user/net namespace unavailable; skipping" >&2
+        exit 77
+    fi
+    exec unshare --user --map-root-user --net \
+        bash "$0" --inside "$ctl"
+fi
+shift
+
+if [ "$#" -ne 1 ]; then
+    echo "usage: test_cli_fw.sh --inside /path/to/steadipiectl" >&2
+    exit 2
+fi
+ctl=$1
+if [ ! -x "$ctl" ]; then
+    echo "test_cli_fw: missing executable $ctl" >&2
+    exit 1
+fi
+if [ "$(id -u)" -ne 0 ]; then
+    echo "test_cli_fw: namespace did not map uid 0" >&2
+    exit 1
+fi
+
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/cli-fw-XXXXXX") || exit 1
+cleanup() {
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+mkdir -p "$tmp/bin"
+cat > "$tmp/bin/nft" <<'EOF'
+#!/bin/sh
+count_file=${MW_FAKE_NFT_COUNT:?}
+count=$(cat "$count_file" 2>/dev/null || echo 0)
+count=$((count + 1))
+printf '%s\n' "$count" > "$count_file"
+if [ "${1:-}" = "list" ]; then
+    printf 'FAKE_NFT_TABLE_OUTPUT\n'
+    exit "${MW_FAKE_LIST_EXIT:-1}"
+fi
+if [ "${MW_FAKE_CLEAR_FAIL:-0}" = "1" ] && [ "$count" -ge 2 ]; then
+    exit 1
+fi
+exit "${MW_FAKE_APPLY_EXIT:-0}"
+EOF
+chmod 0755 "$tmp/bin/nft"
+export PATH="$tmp/bin:$PATH"
+export MW_FAKE_NFT_COUNT="$tmp/count"
+
+fail() {
+    echo "test_cli_fw: $*" >&2
+    exit 1
+}
+
+# BUG-050: a failed revert clear must not report success or exit 0.
+rm -f "$MW_FAKE_NFT_COUNT"
+MW_FAKE_CLEAR_FAIL=1 timeout 15 "$ctl" fw apply --dev-revert-after=1 \
+    >"$tmp/apply_fail.out" 2>"$tmp/apply_fail.err" </dev/null
+rc=$?
+[ "$rc" -ne 0 ] || fail "failed revert clear exited zero"
+grep -Fq "COULD NOT REMOVE rules: revert timer failed; run 'steadipiectl disarm'" \
+    "$tmp/apply_fail.err" ||
+    fail "failed revert clear omitted exact failure/disarm message"
+if grep -Fq "rules removed again" "$tmp/apply_fail.err"; then
+    fail "failed revert clear claimed rules removed again"
+fi
+if grep -Fq "timer expired, rules removed" "$tmp/apply_fail.err"; then
+    fail "failed revert clear reported timer expiry success"
+fi
+[ "$(cat "$MW_FAKE_NFT_COUNT")" = "2" ] ||
+    fail "failed revert scenario did not run apply and clear"
+
+# Clean revert still reports success and exits zero.
+rm -f "$MW_FAKE_NFT_COUNT"
+MW_FAKE_CLEAR_FAIL=0 timeout 15 "$ctl" fw apply --dev-revert-after=1 \
+    >"$tmp/apply_ok.out" 2>"$tmp/apply_ok.err" </dev/null
+rc=$?
+[ "$rc" -eq 0 ] || fail "clean revert exited $rc"
+grep -Fq "timer expired, rules removed" "$tmp/apply_ok.err" ||
+    fail "clean revert did not report rules removed"
+if grep -Eq "COULD NOT REMOVE|cannot start revert timer|revert timer failed" \
+    "$tmp/apply_ok.err"; then
+    fail "clean revert emitted error text"
+fi
+[ "$(cat "$MW_FAKE_NFT_COUNT")" = "2" ] ||
+    fail "clean revert scenario did not run apply and clear"
+
+# BUG-051: quiet nft probe must suppress nft stdout in fw status.
+rm -f "$MW_FAKE_NFT_COUNT"
+MW_FAKE_LIST_EXIT=0 timeout 15 "$ctl" fw status >"$tmp/status_yes.out" \
+    2>"$tmp/status_yes.err"
+rc=$?
+[ "$rc" -eq 0 ] || fail "armed status exited $rc"
+[ "$(cat "$tmp/status_yes.out")" = "armed: yes" ] ||
+    fail "armed status output was $(cat "$tmp/status_yes.out")"
+if grep -Fq "FAKE_NFT_TABLE_OUTPUT" "$tmp/status_yes.out"; then
+    fail "armed status leaked nft table stdout"
+fi
+[ ! -s "$tmp/status_yes.err" ] ||
+    fail "armed status wrote unexpected stderr"
+
+rm -f "$MW_FAKE_NFT_COUNT"
+MW_FAKE_LIST_EXIT=1 timeout 15 "$ctl" fw status >"$tmp/status_no.out" \
+    2>"$tmp/status_no.err"
+rc=$?
+[ "$rc" -eq 0 ] || fail "unarmed status exited $rc"
+[ "$(cat "$tmp/status_no.out")" = "armed: no" ] ||
+    fail "unarmed status output was $(cat "$tmp/status_no.out")"
+if grep -Fq "FAKE_NFT_TABLE_OUTPUT" "$tmp/status_no.out"; then
+    fail "unarmed status leaked nft table stdout"
+fi
+[ ! -s "$tmp/status_no.err" ] ||
+    fail "unarmed status wrote unexpected stderr"
+
+echo "test_cli_fw: all checks passed"
+exit 0

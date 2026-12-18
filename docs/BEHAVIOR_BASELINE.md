@@ -168,6 +168,25 @@ exemptions still load. Re-pausing keeps the later of the existing deadline and
 `now+seconds`; shorter/equal re-pauses leave the deadline unchanged rather than
 shortening it.
 
+
+Updated 2026-12-18 for Batch I (awaiting confirmation):
+`mw_nft_ruleset` emits the first-match chain with explicit exception accepts
+before the blanket drops they exempt: pins precede the DNS-takeover 53/853
+drops and the IPv6 drop, IPv6 tunnel and allow-LAN accepts precede the IPv6
+drop, and DNS-takeover drops remain before allow-LAN so direct LAN DNS stays
+blocked. `mw_ksctl_set_user_rules` snapshots the whole controller and logical backend
+flags before an ARMED_OK update; on apply/clear failure it restores the previous
+controller snapshot and explicitly restores the old backend ruleset (or clears
+the table when the old snapshot was empty), setting an explicit pending restore
+target if that backend restore also fails; an empty update clears any
+previously installed user-rules table instead of leaving it stale, and an empty
+old user-rules snapshot normalizes to clear rather than a bogus user-rules
+target. `steadipiectl fw apply --dev-revert-after` propagates a
+failed timer clear through the child exit status, prints a COULD NOT REMOVE
+message with the disarm hint and exits nonzero (the fork-failure fallback
+checks its clear result too). Quiet `nft` probes (`nft_armed`, `fw status`,
+daemon selftest) redirect stdout as well as stderr to `/dev/null`.
+
 Contents:
 
 1. Screenshot baseline

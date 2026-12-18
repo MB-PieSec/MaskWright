@@ -124,11 +124,19 @@ static int run_revert_timer(mw_fw_backend *fw, long seconds)
 
     reverter = fork();
     if (reverter < 0) {
+        mw_err clear_rc;
+
         /* Never leave rules behind because the safety timer failed to start. */
         fprintf(stderr, "%sctl: cannot start revert timer: %s\n",
                 MW_PRODUCT_SLUG, strerror(errno));
-        (void)mw_fw_clear(fw);
-        fprintf(stderr, "%sctl: rules removed again\n", MW_PRODUCT_SLUG);
+        clear_rc = mw_fw_clear(fw);
+        if (clear_rc == MW_OK) {
+            fprintf(stderr, "%sctl: rules removed again\n", MW_PRODUCT_SLUG);
+        } else {
+            fprintf(stderr,
+                    "%sctl: COULD NOT REMOVE rules: %s; run '%sctl disarm'\n",
+                    MW_PRODUCT_SLUG, mw_strerror(clear_rc), MW_PRODUCT_SLUG);
+        }
         mw_fw_close(fw);
         return 1;
     }
@@ -138,8 +146,7 @@ static int run_revert_timer(mw_fw_backend *fw, long seconds)
         signal(SIGTERM, SIG_IGN);
         signal(SIGHUP, SIG_IGN);
         sleep((unsigned)seconds);
-        (void)mw_fw_clear(fw);
-        _exit(0);
+        _exit(mw_fw_clear(fw) == MW_OK ? 0 : 1);
     }
 
     fprintf(stderr,
@@ -184,7 +191,27 @@ static int run_revert_timer(mw_fw_backend *fw, long seconds)
         }
     }
 
-    waitpid(reverter, &status, 0);
+    {
+        pid_t waited;
+
+        do {
+            waited = waitpid(reverter, &status, 0);
+        } while (waited < 0 && errno == EINTR);
+        if (waited != reverter) {
+            fprintf(stderr,
+                    "%sctl: cannot wait for revert timer; run '%sctl disarm'"
+                    " if rules remain\n", MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
+            mw_fw_close(fw);
+            return 1;
+        }
+    }
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        fprintf(stderr,
+                "%sctl: COULD NOT REMOVE rules: revert timer failed; run"
+                " '%sctl disarm'\n", MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
+        mw_fw_close(fw);
+        return 1;
+    }
     if (failed)
         fprintf(stderr, "%sctl: wait failed; the timer still removes them\n",
                 MW_PRODUCT_SLUG);

@@ -193,6 +193,17 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
         put(&o, " } accept\n");
     }
 
+    /* First-match chain: explicit accepts (pins and LAN) must precede the
+     * blanket IPv6 drop; pins must precede the DNS-takeover drops so a
+     * pinned endpoint on 53/853 stays reachable. DNS drops stay before
+     * allow-LAN so direct DNS to a LAN resolver remains blocked. */
+    for (i = 0; i < cfg->pin_count; i++) {
+        mw_err rc = put_pin(&o, &cfg->pins[i]);
+
+        if (rc != MW_OK)
+            return rc;
+    }
+
     if (cfg->dns_takeover) {
         put(&o, "        udp dport 53 drop\n");
         put(&o, "        tcp dport 53 drop\n");
@@ -206,19 +217,12 @@ mw_err mw_nft_ruleset(const mw_nft_config *cfg, char *out, size_t cap)
                 " \"sit*\", \"nordlynx*\", \"tailscale*\", \"utun*\","
                 " \"zt*\" } accept\n");
 
-    put(&o, "        meta nfproto ipv6 drop\n");
-
-    for (i = 0; i < cfg->pin_count; i++) {
-        mw_err rc = put_pin(&o, &cfg->pins[i]);
-
-        if (rc != MW_OK)
-            return rc;
-    }
-
     if (cfg->allow_lan)
         put(&o, "        ip daddr { 10.0.0.0/8, 172.16.0.0/12,"
                 " 192.168.0.0/16 } accept\n"
                 "        ip6 daddr { fc00::/7, fe80::/10 } accept\n");
+
+    put(&o, "        meta nfproto ipv6 drop\n");
 
     put(&o, "    }\n}\n");
 

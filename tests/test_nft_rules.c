@@ -9,6 +9,17 @@ static void expect(const char *text, const char *needle)
     MW_CHECK(strstr(text, needle) != NULL);
 }
 
+static void expect_order(const char *text, const char *first, const char *second)
+{
+    const char *a = strstr(text, first);
+    const char *b = strstr(text, second);
+
+    MW_CHECK(a != NULL);
+    MW_CHECK(b != NULL);
+    if (a && b)
+        MW_CHECK(a < b);
+}
+
 int main(void)
 {
     mw_nft_config cfg;
@@ -116,6 +127,71 @@ int main(void)
     MW_CHECK(mw_nft_ruleset_rules("x", NULL, 10) == MW_ERR_INVALID);
     MW_CHECK(mw_nft_ruleset_rules("x", out, 0) == MW_ERR_INVALID);
     MW_CHECK(mw_nft_ruleset_rules("x", out, 16) == MW_ERR_RANGE);
+
+    /* First-match ordering: exception accepts must precede the blanket
+     * drops they exempt, while DNS drops still precede allow-LAN. */
+    memset(&cfg, 0, sizeof cfg);
+    cfg.dns_takeover = 1;
+    cfg.ipv6_allow_tunnel = 1;
+    cfg.allow_lan = 1;
+    cfg.pin_count = 4;
+    snprintf(cfg.pins[0].addr, sizeof cfg.pins[0].addr, "%s", "10.10.0.2");
+    cfg.pins[0].port = 53;
+    snprintf(cfg.pins[1].addr, sizeof cfg.pins[1].addr, "%s",
+             "2001:db8::2");
+    cfg.pins[1].port = 443;
+    snprintf(cfg.pins[2].addr, sizeof cfg.pins[2].addr, "%s", "10.10.0.4");
+    cfg.pins[2].port = 853;
+    snprintf(cfg.pins[3].addr, sizeof cfg.pins[3].addr, "%s",
+             "2001:db8::3");
+    cfg.pins[3].port = 53;
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_OK);
+    expect_order(out, "ip daddr 10.10.0.2 tcp dport 53 accept",
+                 "udp dport 53 drop");
+    expect_order(out, "ip daddr 10.10.0.2 udp dport 53 accept",
+                 "tcp dport 53 drop");
+    expect_order(out, "ip6 daddr 2001:db8::2 tcp dport 443 accept",
+                 "meta nfproto ipv6 drop");
+    expect_order(out, "ip6 daddr 2001:db8::3 tcp dport 53 accept",
+                 "udp dport 53 drop");
+    expect_order(out, "ip6 daddr 2001:db8::3 udp dport 53 accept",
+                 "tcp dport 53 drop");
+    expect_order(out, "ip daddr 10.10.0.4 tcp dport 853 accept",
+                 "udp dport 853 drop");
+    expect_order(out, "ip daddr 10.10.0.4 udp dport 853 accept",
+                 "tcp dport 853 drop");
+    expect_order(out, "ip6 daddr { fc00::/7, fe80::/10 } accept",
+                 "meta nfproto ipv6 drop");
+    expect_order(out, "meta nfproto ipv6 oifname { \"tun*\"",
+                 "meta nfproto ipv6 drop");
+    expect_order(out, "udp dport 53 drop",
+                 "ip daddr { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16 }"
+                 " accept");
+    expect_order(out, "tcp dport 853 drop",
+                 "ip6 daddr { fc00::/7, fe80::/10 } accept");
+    {
+        const char *pin_lines[] = {
+            "ip daddr 10.10.0.2 tcp dport 53 accept",
+            "ip daddr 10.10.0.2 udp dport 53 accept",
+            "ip6 daddr 2001:db8::2 tcp dport 443 accept",
+            "ip6 daddr 2001:db8::2 udp dport 443 accept",
+            "ip daddr 10.10.0.4 tcp dport 853 accept",
+            "ip daddr 10.10.0.4 udp dport 853 accept",
+            "ip6 daddr 2001:db8::3 tcp dport 53 accept",
+            "ip6 daddr 2001:db8::3 udp dport 53 accept"
+        };
+        const char *first_drop = strstr(out, "udp dport 53 drop");
+        size_t pi;
+
+        MW_CHECK(first_drop != NULL);
+        for (pi = 0; pi < sizeof pin_lines / sizeof pin_lines[0]; pi++) {
+            const char *line = strstr(out, pin_lines[pi]);
+
+            MW_CHECK(line != NULL);
+            if (line && first_drop)
+                MW_CHECK(line < first_drop);
+        }
+    }
 
     /* Bad arguments. */
     MW_CHECK(mw_nft_ruleset(NULL, out, sizeof out) == MW_ERR_INVALID);

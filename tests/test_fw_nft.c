@@ -31,7 +31,10 @@ static const char fake_nft[] =
     "    done < \"$2\"\n"
     "  fi\n"
     "} >> \"$MW_FAKE_NFT_LOG\"\n"
-    "if [ \"$1\" = \"list\" ]; then exit \"${MW_FAKE_LIST_EXIT:-1}\"; fi\n"
+    "if [ \"$1\" = \"list\" ]; then\n"
+    "  printf 'FAKE_NFT_TABLE_OUTPUT\\n'\n"
+    "  exit \"${MW_FAKE_LIST_EXIT:-1}\"\n"
+    "fi\n"
     "exit \"${MW_FAKE_APPLY_EXIT:-0}\"\n";
 
 static int write_script(void)
@@ -87,6 +90,50 @@ static int logged_temp_path(char *out, size_t cap)
     return n > 0 ? 0 : -1;
 }
 
+static void capture_is_armed(mw_fw_backend *fw, mw_err *rc, int *armed,
+                             char *out, size_t cap)
+{
+    char path[] = MW_TEST_TMP_DIR "/test_fw_nft_stdout_XXXXXX";
+    int fd = -1;
+    int saved = -1;
+    ssize_t n = 0;
+
+    out[0] = '\0';
+    *rc = MW_ERR_IO;
+    *armed = 0;
+    fd = mkstemp(path);
+    MW_CHECK(fd >= 0);
+    if (fd < 0)
+        return;
+    saved = dup(STDOUT_FILENO);
+    MW_CHECK(saved >= 0);
+    if (saved < 0)
+        goto cleanup;
+    if (dup2(fd, STDOUT_FILENO) != STDOUT_FILENO) {
+        MW_CHECK(0);
+        goto cleanup;
+    }
+    *rc = mw_fw_is_armed(fw, armed);
+    if (dup2(saved, STDOUT_FILENO) != STDOUT_FILENO)
+        MW_CHECK(0);
+    (void)close(saved);
+    saved = -1;
+    if (lseek(fd, 0, SEEK_SET) < 0)
+        MW_CHECK(0);
+    else {
+        n = read(fd, out, cap - 1);
+        if (n < 0)
+            n = 0;
+        out[n] = '\0';
+    }
+cleanup:
+    if (saved >= 0)
+        (void)close(saved);
+    if (fd >= 0)
+        (void)close(fd);
+    (void)unlink(path);
+}
+
 int main(void)
 {
     mw_fw_backend *fw = NULL;
@@ -130,11 +177,21 @@ int main(void)
     MW_CHECK(access(tmp, F_OK) != 0);
     MW_CHECK(setenv("MW_FAKE_APPLY_EXIT", "0", 1) == 0);
 
-    /* Armed is read from nft's list exit status. */
-    MW_CHECK(setenv("MW_FAKE_LIST_EXIT", "0", 1) == 0);
-    MW_CHECK(mw_fw_is_armed(fw, &armed) == MW_OK && armed == 1);
-    MW_CHECK(setenv("MW_FAKE_LIST_EXIT", "1", 1) == 0);
-    MW_CHECK(mw_fw_is_armed(fw, &armed) == MW_OK && armed == 0);
+    /* Armed is read from nft's list exit status, and the quiet probe must
+     * suppress nft stdout (BUG-051). */
+    {
+        char captured[128];
+        mw_err rc;
+
+        MW_CHECK(setenv("MW_FAKE_LIST_EXIT", "0", 1) == 0);
+        capture_is_armed(fw, &rc, &armed, captured, sizeof captured);
+        MW_CHECK(rc == MW_OK && armed == 1);
+        MW_CHECK_STR(captured, "");
+        MW_CHECK(setenv("MW_FAKE_LIST_EXIT", "1", 1) == 0);
+        capture_is_armed(fw, &rc, &armed, captured, sizeof captured);
+        MW_CHECK(rc == MW_OK && armed == 0);
+        MW_CHECK_STR(captured, "");
+    }
 
     /* No nft on PATH is reported, not silently treated as success. */
     MW_CHECK(mkdir(EMPTY_DIR, 0700) == 0 || errno == EEXIST);

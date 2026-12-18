@@ -133,6 +133,11 @@ add_test(NAME daemon_startup_cleanup
     COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_daemon_startup.sh
             $<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>)
 
+add_test(NAME cli_fw
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/test_cli_fw.sh
+            $<TARGET_FILE:${MW_PRODUCT_SLUG}ctl>)
+set_tests_properties(cli_fw PROPERTIES SKIP_RETURN_CODE 77)
+
 add_library(mw_test_fail_dir_fsync SHARED fail_dir_fsync_preload.c)
 set_target_properties(mw_test_fail_dir_fsync PROPERTIES
     PREFIX "" OUTPUT_NAME "mw_test_fail_dir_fsync")
@@ -352,6 +357,12 @@ add_test(NAME integration_killswitch
 set_tests_properties(integration_killswitch PROPERTIES
     SKIP_RETURN_CODE 77
     ENVIRONMENT "MW_BIN_DIR=${CMAKE_BINARY_DIR}")
+
+add_test(NAME integration_firewall_order
+    COMMAND bash ${CMAKE_SOURCE_DIR}/tests/integration/firewall_order.sh
+            $<TARGET_FILE:${MW_PRODUCT_SLUG}ctl>)
+set_tests_properties(integration_firewall_order PROPERTIES
+    SKIP_RETURN_CODE 77)
 
 # libFuzzer harnesses (M1.3/M1.4). Clang-only and opt-in, so plain gcc builds
 # and the normal ctest run stay clean.

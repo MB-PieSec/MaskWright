@@ -114,7 +114,11 @@ mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
 
 /* Replaces the user-rule statements and re-syncs the firewall: applied at
  * once while ARMED_OK, cleared otherwise, and remembered so the next
- * transition to ARMED_OK installs them. */
+ * transition to ARMED_OK installs them. ARMED_OK apply/clear failure is
+ * transactional: the previous controller snapshot and backend ruleset are
+ * restored (or the table cleared when the old snapshot was empty); if that
+ * restore also fails, resync_pending is set with an explicit restore target.
+ * An empty update explicitly clears any previously installed user table. */
 mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled);
 
 /* Replaces the active firewall configuration (pins, LAN/IPv6, DNS takeover)

@@ -72,7 +72,9 @@ steadipiectl disarm
 detached child, so it still fires if the CLI is killed or its terminal closes.
 On a terminal you may type `keep` to cancel the revert and retain the rules;
 remove them later with `disarm`. Ctrl-C kills only the CLI; the timer still
-removes the rules.
+removes the rules. If the timer cannot remove the rules, the CLI prints a
+`COULD NOT REMOVE rules` error with the `disarm` recovery hint and exits
+nonzero.
 
 `steadipiectl disarm` never talks to the daemon, so it works when the daemon is
 dead or was never started. It is the emergency recovery command.

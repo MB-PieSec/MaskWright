@@ -345,6 +345,10 @@ mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
 
 mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled)
 {
+    mw_ksctl old;
+    int old_applied;
+    int old_rules;
+    mw_err rc;
     size_t len;
 
     if (!c || !compiled)
@@ -352,17 +356,26 @@ mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled)
     len = strlen(compiled);
     if (len >= sizeof c->rules)
         return MW_ERR_RANGE; /* keep the previous statements */
+    old = *c;
+    logical_snapshot_flags(c, &old_applied, &old_rules);
     memcpy(c->rules, compiled, len + 1);
-    /* Force the next sync_fw to reinstall the user rules. An empty set must
-     * NOT clear rules_applied first, or sync_fw would think no table of ours
-     * is installed and leave the stale one in place. While blocked the
-     * blocked ruleset stays (applied is untouched, so nothing is re-applied
-     * and no "direct" rule can leak through); while paused the table stays
-     * clear and the statements wait for ARMED_OK. */
+    /* Force the next sync_fw to reinstall non-empty user rules. An empty set
+     * keeps the previous rules_applied flag so sync_fw sees the installed
+     * table and explicitly clears it; only commit the new rules after that
+     * succeeds. On failure roll back both the controller snapshot and the
+     * backend ruleset (or set a pending restore target if that also fails).
+     * While blocked the blocked ruleset stays (applied is untouched, so
+     * nothing is re-applied and no "direct" rule can leak through); while
+     * paused the table stays clear and the statements wait for ARMED_OK. */
     if (len > 0)
         c->rules_applied = 0;
-    if (c->ks.state == MW_KS_ARMED_OK)
-        return sync_fw(c, 0);
+    if (c->ks.state == MW_KS_ARMED_OK) {
+        rc = sync_fw(c, 0);
+        if (rc != MW_OK) {
+            rollback_snapshot(c, &old, old_applied, old_rules);
+            return rc;
+        }
+    }
     return MW_OK;
 }
 
@@ -387,6 +400,8 @@ static mw_err apply_backend_snapshot(mw_fw_backend *fw,
         return mw_fw_apply(fw, text);
     }
     if (rules_applied) {
+        if (rules[0] == '\0')
+            return mw_fw_clear(fw);
         rc = mw_nft_ruleset_rules(rules, text, sizeof text);
         if (rc != MW_OK)
             return rc;
@@ -406,7 +421,8 @@ static void logical_snapshot_flags(const mw_ksctl *c, int *applied,
     *rules_applied = c->rules_applied;
     if (c->resync_pending) {
         *applied = c->resync_target == MW_KS_RESYNC_BLOCKED;
-        *rules_applied = c->resync_target == MW_KS_RESYNC_USER_RULES;
+        *rules_applied = c->resync_target == MW_KS_RESYNC_USER_RULES &&
+                         c->rules[0] != '\0';
     }
 }
 
