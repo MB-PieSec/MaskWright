@@ -95,6 +95,7 @@ add_library(mw_common STATIC
     src/common/json.c
     src/common/eventlog.c
     src/common/http.c
+    src/common/tls.c
     src/daemon/ipc_linux.c
     src/net/netmon_linux.c
     src/net/ipcheck.c

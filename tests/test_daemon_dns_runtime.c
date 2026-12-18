@@ -146,20 +146,67 @@ static int dns_settings(const char *socket_path, mw_json_obj *reply)
                      reply);
 }
 
-static int set_dns(const char *socket_path, int enabled, int takeover,
-                   const char *listen, const char *upstream)
+struct dns_error_reply {
+    int parsed;
+    uint64_t rollback_failed;
+    uint64_t listener_active;
+    uint64_t takeover_active;
+    uint64_t requested_takeover;
+    char takeover_state[32];
+    char last_error[256];
+};
+
+static void copy_text(char *dst, size_t cap, const char *src)
+{
+    size_t n = strlen(src);
+
+    if (n >= cap)
+        n = cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static int set_dns_ex(const char *socket_path, int enabled, int takeover,
+                      const char *listen, const char *upstream,
+                      struct dns_error_reply *err)
 {
     char req[1024];
     mw_json_obj reply;
+    const char *state, *last;
+    int result;
     int n = snprintf(req, sizeof req,
                      "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":%d,"
                      "\"mode\":0,\"takeover\":%d,\"listen\":\"%s\","
                      "\"upstream\":\"%s\",\"doh\":\"\",\"dot\":\"\"}",
                      enabled, takeover, listen, upstream);
 
+    if (err)
+        memset(err, 0, sizeof *err);
     if (n <= 0 || (size_t)n >= sizeof req)
         return 0;
-    return send_json(socket_path, req, 7, &reply);
+    result = send_json(socket_path, req, 7, &reply);
+    if (err && result == -1) {
+        state = mw_json_str(&reply, "takeover_state");
+        last = mw_json_str(&reply, "last_error");
+        err->parsed =
+            mw_json_uint(&reply, "rollback_failed", &err->rollback_failed) &&
+            mw_json_uint(&reply, "listener_active", &err->listener_active) &&
+            mw_json_uint(&reply, "takeover_active", &err->takeover_active) &&
+            mw_json_uint(&reply, "requested_takeover",
+                         &err->requested_takeover) &&
+            state != NULL && last != NULL;
+        if (err->parsed) {
+            copy_text(err->takeover_state, sizeof err->takeover_state, state);
+            copy_text(err->last_error, sizeof err->last_error, last);
+        }
+    }
+    return result;
+}
+
+static int set_dns(const char *socket_path, int enabled, int takeover,
+                   const char *listen, const char *upstream)
+{
+    return set_dns_ex(socket_path, enabled, takeover, listen, upstream, NULL);
 }
 
 static pid_t start_dns_daemon(const char *socket_path, const char *log_path,
@@ -236,6 +283,8 @@ int main(int argc, char **argv)
     char bin_dir[256], nmcli_path[300], nmcli_log[300], resolvectl_log[300];
     char original_resolv[512], path_env[512];
     mw_json_obj reply;
+    struct dns_error_reply err;
+    const char *text;
     uint64_t value;
     pid_t pid;
     int status = 0;
@@ -306,6 +355,15 @@ int main(int argc, char **argv)
     MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
     MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 1);
     MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:9");
+    MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 4);
+    MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
+    MW_CHECK_STR(mw_json_str(&reply, "active_config"),
+                 "0\n127.0.0.1:53\n127.0.0.1:9\n\n");
+    MW_CHECK_STR(mw_json_str(&reply, "last_error"), "");
     MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
     MW_CHECK(!file_contains(resolv_path, "192.0.2.53"));
     MW_CHECK(access(resolv_backup, F_OK) == 0);
@@ -318,8 +376,18 @@ int main(int argc, char **argv)
                      "127.0.0.1:10") == 1);
     MW_CHECK(dns_settings(socket_path, &reply) == 1);
     MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
     MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 1);
     MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:10");
+    MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 4);
+    MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
+    MW_CHECK_STR(mw_json_str(&reply, "active_config"),
+                 "0\n127.0.0.1:53\n127.0.0.1:10\n\n");
+    MW_CHECK_STR(mw_json_str(&reply, "last_error"), "");
     MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
     MW_CHECK(file_contains(nm_path, "dns=none"));
     MW_CHECK(file_contains(config_path, "dns_takeover = 1"));
@@ -345,8 +413,18 @@ int main(int argc, char **argv)
     MW_CHECK(wait_listen(socket_path));
     MW_CHECK(dns_settings(socket_path, &reply) == 1);
     MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
     MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 1);
     MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:10");
+    MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 4);
+    MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
+    MW_CHECK_STR(mw_json_str(&reply, "active_config"),
+                 "0\n127.0.0.1:53\n127.0.0.1:10\n\n");
+    MW_CHECK_STR(mw_json_str(&reply, "last_error"), "");
     MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
     MW_CHECK(file_contains(nm_path, "dns=none"));
     MW_CHECK(file_contains(nmcli_log, "general reload"));
@@ -357,6 +435,14 @@ int main(int argc, char **argv)
     MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
     MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 0);
     MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) && value == 0);
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
+    MW_CHECK_STR(mw_json_str(&reply, "active_config"), "");
+    MW_CHECK_STR(mw_json_str(&reply, "last_error"), "");
     MW_CHECK(file_contains(resolv_path, "192.0.2.53"));
     MW_CHECK(!file_contains(resolv_path, "DNS takeover"));
     MW_CHECK(file_contains(nm_path, "original nm"));
@@ -370,18 +456,45 @@ int main(int argc, char **argv)
                      "127.0.0.1:11") == 1);
     MW_CHECK(dns_settings(socket_path, &reply) == 1);
     MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
     MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 0);
     MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:11");
+    MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) && value == 0);
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
+    MW_CHECK_STR(mw_json_str(&reply, "active_config"),
+                 "0\n127.0.0.1:53\n127.0.0.1:11\n\n");
+    MW_CHECK_STR(mw_json_str(&reply, "last_error"), "");
     MW_CHECK(unlink(resolv_path) == 0);
     MW_CHECK(mkdir(resolv_path, 0700) == 0);
-    MW_CHECK(set_dns(socket_path, 1, 1, "127.0.0.1:53",
-                     "127.0.0.1:12") == -1);
+    MW_CHECK(set_dns_ex(socket_path, 1, 1, "127.0.0.1:53",
+                        "127.0.0.1:12", &err) == -1);
+    MW_CHECK(err.parsed);
+    MW_CHECK(err.rollback_failed == 0);
+    MW_CHECK(err.listener_active == 1);
+    MW_CHECK(err.takeover_active == 0);
+    MW_CHECK(err.requested_takeover == 0);
+    MW_CHECK_STR(err.takeover_state, "ok");
+    MW_CHECK(err.last_error[0] != '\0');
     MW_CHECK(dns_settings(socket_path, &reply) == 1);
     MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
     MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
     MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 0);
     MW_CHECK_STR(mw_json_str(&reply, "listen"), "127.0.0.1:53");
     MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:11");
+    MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) && value == 0);
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
+    MW_CHECK_STR(mw_json_str(&reply, "active_config"),
+                 "0\n127.0.0.1:53\n127.0.0.1:11\n\n");
+    text = mw_json_str(&reply, "last_error");
+    MW_CHECK(text != NULL && text[0] != '\0');
     MW_CHECK(file_contains(config_path, "dns_takeover = 0"));
     MW_CHECK(file_contains(config_path, "dns_upstream = 127.0.0.1:11"));
     MW_CHECK(!file_contains(config_path, "dns_upstream = 127.0.0.1:12"));
@@ -395,16 +508,43 @@ int main(int argc, char **argv)
      * after the path is usable restores the file and clears the saved flag. */
     MW_CHECK(set_dns(socket_path, 1, 1, "127.0.0.1:53",
                      "127.0.0.1:13") == 1);
+    MW_CHECK(dns_settings(socket_path, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 4);
+    MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
+    MW_CHECK_STR(mw_json_str(&reply, "active_config"),
+                 "0\n127.0.0.1:53\n127.0.0.1:13\n\n");
+    MW_CHECK_STR(mw_json_str(&reply, "last_error"), "");
     MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
     MW_CHECK(file_contains(nm_path, "dns=none"));
     MW_CHECK(unlink(resolv_path) == 0);
     MW_CHECK(mkdir(resolv_path, 0700) == 0);
-    MW_CHECK(set_dns(socket_path, 0, 0, "", "") == -1);
+    MW_CHECK(set_dns_ex(socket_path, 0, 0, "", "", &err) == -1);
+    MW_CHECK(err.parsed);
+    MW_CHECK(err.rollback_failed == 0);
+    MW_CHECK(err.listener_active == 1);
+    MW_CHECK(err.takeover_active == 1);
+    MW_CHECK(err.requested_takeover == 1);
+    MW_CHECK_STR(err.takeover_state, "partial");
+    MW_CHECK(err.last_error[0] != '\0');
     MW_CHECK(dns_settings(socket_path, &reply) == 1);
     MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
     MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
     MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 1);
     MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:13");
+    MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 2);
+    MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "partial");
+    MW_CHECK_STR(mw_json_str(&reply, "active_config"),
+                 "0\n127.0.0.1:53\n127.0.0.1:13\n\n");
+    text = mw_json_str(&reply, "last_error");
+    MW_CHECK(text != NULL && strstr(text, "resolv.conf") != NULL);
     MW_CHECK(file_contains(config_path, "dns_takeover = 1"));
     MW_CHECK(file_contains(config_path, "dns_upstream = 127.0.0.1:13"));
     MW_CHECK(access(resolv_backup, F_OK) == 0);
@@ -413,6 +553,14 @@ int main(int argc, char **argv)
     MW_CHECK(dns_settings(socket_path, &reply) == 1);
     MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
     MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) && value == 0);
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
+    MW_CHECK_STR(mw_json_str(&reply, "active_config"), "");
+    MW_CHECK_STR(mw_json_str(&reply, "last_error"), "");
     MW_CHECK(file_contains(resolv_path, "192.0.2.53"));
     MW_CHECK(file_contains(nm_path, "original nm"));
     MW_CHECK(access(resolv_backup, F_OK) != 0);
@@ -434,14 +582,33 @@ int main(int argc, char **argv)
         sa.sin_port = htons(5353);
         sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
         MW_CHECK(bind(hold, (struct sockaddr *)&sa, sizeof sa) == 0);
-        MW_CHECK(set_dns(socket_path, 1, 1, "127.0.0.1:5353",
-                         "127.0.0.1:15") == -1);
+        MW_CHECK(set_dns_ex(socket_path, 1, 1, "127.0.0.1:5353",
+                            "127.0.0.1:15", &err) == -1);
+        MW_CHECK(err.parsed);
+        MW_CHECK(err.rollback_failed == 0);
+        MW_CHECK(err.listener_active == 1);
+        MW_CHECK(err.takeover_active == 1);
+        MW_CHECK(err.requested_takeover == 1);
+        MW_CHECK_STR(err.takeover_state, "ok");
+        MW_CHECK(err.last_error[0] != '\0');
         MW_CHECK(dns_settings(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
         MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
         MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 1);
         MW_CHECK_STR(mw_json_str(&reply, "listen"), "127.0.0.1:53");
         MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:14");
+        MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) &&
+                 value == 1);
+        MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 1);
+        MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 4);
+        MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) &&
+                 value == 1);
+        MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
+        MW_CHECK_STR(mw_json_str(&reply, "active_config"),
+                     "0\n127.0.0.1:53\n127.0.0.1:14\n\n");
+        text = mw_json_str(&reply, "last_error");
+        MW_CHECK(text != NULL && text[0] != '\0');
         MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
         MW_CHECK(file_contains(nm_path, "dns=none"));
         MW_CHECK(file_contains(config_path, "dns_upstream = 127.0.0.1:14"));
@@ -454,11 +621,28 @@ int main(int argc, char **argv)
      * restore and clears the saved takeover flag. */
     if (!write_text_file(nmcli_fail, "x\n", 0644))
         return 1;
-    MW_CHECK(set_dns(socket_path, 0, 0, "", "") == -1);
+    MW_CHECK(set_dns_ex(socket_path, 0, 0, "", "", &err) == -1);
+    MW_CHECK(err.parsed);
+    MW_CHECK(err.rollback_failed == 0);
+    MW_CHECK(err.listener_active == 1);
+    MW_CHECK(err.takeover_active == 1);
+    MW_CHECK(err.requested_takeover == 1);
+    MW_CHECK_STR(err.takeover_state, "partial");
+    MW_CHECK(err.last_error[0] != '\0');
     MW_CHECK(dns_settings(socket_path, &reply) == 1);
     MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
     MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
     MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:14");
+    MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 3);
+    MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "partial");
+    MW_CHECK_STR(mw_json_str(&reply, "active_config"),
+                 "0\n127.0.0.1:53\n127.0.0.1:14\n\n");
+    text = mw_json_str(&reply, "last_error");
+    MW_CHECK(text != NULL && text[0] != '\0');
     MW_CHECK(file_contains(config_path, "dns_takeover = 1"));
     MW_CHECK(file_contains(config_path, "dns_upstream = 127.0.0.1:14"));
     MW_CHECK(file_contains(nm_path, "original nm"));
@@ -467,7 +651,16 @@ int main(int argc, char **argv)
     MW_CHECK(set_dns(socket_path, 0, 0, "", "") == 1);
     MW_CHECK(dns_settings(socket_path, &reply) == 1);
     MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 0);
     MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 0);
+    MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) && value == 0);
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
+    MW_CHECK_STR(mw_json_str(&reply, "active_config"), "");
+    MW_CHECK_STR(mw_json_str(&reply, "last_error"), "");
     MW_CHECK(file_contains(config_path, "dns_takeover = 0"));
     MW_CHECK(file_contains(resolv_path, "192.0.2.53"));
     MW_CHECK(file_contains(nm_path, "original nm"));
@@ -492,8 +685,18 @@ int main(int argc, char **argv)
     MW_CHECK(wait_listen(socket_path));
     MW_CHECK(dns_settings(socket_path, &reply) == 1);
     MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "listening", &value) && value == 1);
     MW_CHECK(mw_json_uint(&reply, "takeover", &value) && value == 1);
     MW_CHECK_STR(mw_json_str(&reply, "upstream"), "127.0.0.1:15");
+    MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "resolvconf_state", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "nm_state", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "resolved_state", &value) && value == 4);
+    MW_CHECK(mw_json_uint(&reply, "takeover_active", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "takeover_state"), "ok");
+    MW_CHECK_STR(mw_json_str(&reply, "active_config"),
+                 "0\n127.0.0.1:53\n127.0.0.1:15\n\n");
+    MW_CHECK_STR(mw_json_str(&reply, "last_error"), "");
     MW_CHECK(file_contains(resolv_path, "nameserver 127.0.0.1"));
     /* The new backup holds the recovered original, not the old marker. */
     {

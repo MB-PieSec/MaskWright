@@ -182,13 +182,16 @@ static inline void mw_test_sandbox_enter(int argc, char **argv)
     }
     (void)close(fd);
 
-    /* Preserve only CAP_NET_BIND_SERVICE across the re-exec so the sandboxed
-     * tests can bind 127.0.0.1:53 for DNS takeover checks; other caps are
-     * left unraised so DAC/permission tests still behave as an unprivileged
-     * user. */
+    /* Preserve only CAP_NET_BIND_SERVICE (bind 127.0.0.1:53 for DNS takeover
+     * checks) and CAP_NET_ADMIN (create a private dummy default-route link for
+     * resolved tests) across the re-exec; both are scoped to this private
+     * user/network namespace, and other filesystem capabilities stay dropped
+     * so DAC/permission tests still behave as an unprivileged user. */
     {
         struct __user_cap_header_struct hdr;
         struct __user_cap_data_struct data[2];
+        static const int keep[] = { CAP_NET_BIND_SERVICE, CAP_NET_ADMIN };
+        size_t ki;
 
         memset(&hdr, 0, sizeof hdr);
         memset(data, 0, sizeof data);
@@ -196,13 +199,15 @@ static inline void mw_test_sandbox_enter(int argc, char **argv)
         hdr.pid = 0;
         if (syscall(SYS_capget, &hdr, data) != 0)
             mw_test_sandbox_fail("capget");
-        data[CAP_NET_BIND_SERVICE / 32].inheritable |=
-            (uint32_t)1u << (CAP_NET_BIND_SERVICE % 32);
+        for (ki = 0; ki < sizeof keep / sizeof keep[0]; ki++)
+            data[keep[ki] / 32].inheritable |=
+                (uint32_t)1u << (keep[ki] % 32);
         if (syscall(SYS_capset, &hdr, data) != 0)
             mw_test_sandbox_fail("capset");
-        if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE,
-                  CAP_NET_BIND_SERVICE, 0, 0) != 0)
-            mw_test_sandbox_fail("ambient cap");
+        for (ki = 0; ki < sizeof keep / sizeof keep[0]; ki++)
+            if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, keep[ki], 0,
+                      0) != 0)
+                mw_test_sandbox_fail("ambient cap");
     }
 
     if (setenv("MW_TEST_SANDBOXED", "1", 1) != 0)

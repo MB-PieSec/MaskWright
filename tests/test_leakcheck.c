@@ -82,7 +82,8 @@ int main(void)
     MW_CHECK(c && c->status == MW_LEAK_PASS);
     healthy_input(&in);
 
-    /* DNS: requested but not active fails; off is a skip. */
+    /* DNS: requested but not active fails; requested with no listener also
+     * fails instead of hiding behind SKIP; off is a skip. */
     in.dns_takeover_requested = 1;
     in.dns_takeover_active = 0;
     mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
@@ -91,7 +92,22 @@ int main(void)
     in.dns_up = 0;
     mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
     c = find(checks, count, "dns");
+    MW_CHECK(c && c->status == MW_LEAK_FAIL);
+    in.dns_takeover_requested = 0;
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
+    c = find(checks, count, "dns");
     MW_CHECK(c && c->status == MW_LEAK_SKIP);
+    healthy_input(&in);
+
+    /* Degraded/partial takeover reports FAIL with the state detail, even if
+     * one component is active. */
+    in.dns_degraded = 1;
+    (void)snprintf(in.dns_state, sizeof in.dns_state,
+                   "resolv.conf=2 NetworkManager=3 resolved=0");
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
+    c = find(checks, count, "dns");
+    MW_CHECK(c && c->status == MW_LEAK_FAIL);
+    MW_CHECK(c && strstr(c->detail, "resolv.conf=2") != NULL);
     healthy_input(&in);
 
     /* Timezone: a profile expectation that does not hold fails. */

@@ -141,6 +141,25 @@ int main(void)
     frames(ui, &d, 3);
     click(ui, &d, text.dns_save);
     CHECK(d.dns.notice == NULL); /* clean DNS form must not save either */
+    /* Partial/rollback DNS status renders the component state, last error
+     * and active listener snapshot without touching the form. */
+    d.dns.requested_takeover = 1;
+    d.dns.listening = 1;
+    d.dns.resolvconf_state = 2;
+    d.dns.nm_state = 3;
+    d.dns.resolved_state = 2;
+    (void)snprintf(d.dns.takeover_state, sizeof d.dns.takeover_state, "%s",
+                   "rollback_failed");
+    (void)snprintf(d.dns.active_config, sizeof d.dns.active_config, "%s",
+                   "0\n127.0.0.1:53\n10.0.0.2:53\n\n");
+    (void)snprintf(d.dns.last_error, sizeof d.dns.last_error, "%s",
+                   "NetworkManager restore incomplete");
+    frames(ui, &d, 3);
+    CHECK(d.dns.notice == NULL && d.dns.dirty == 0);
+    (void)snprintf(d.dns.takeover_state, sizeof d.dns.takeover_state, "%s",
+                   "ok");
+    d.dns.last_error[0] = '\0';
+    d.dns.active_config[0] = '\0';
 
     /* Network tab: one Apply covers IP checks and the geo source. A clean
      * form saves nothing; each dirty group reports its own failure inline. */

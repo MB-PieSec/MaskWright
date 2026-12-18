@@ -643,6 +643,7 @@ int read_dns_settings(const char *socket_path, dns_settings_state *s,
     static const char request[] = "{\"id\":7,\"cmd\":\"dns-settings\"}";
     mw_json_obj parsed;
     uint64_t enabled, mode, listening, takeover;
+    uint64_t num;
     const char *value;
 
     if (!s)
@@ -655,11 +656,34 @@ int read_dns_settings(const char *socket_path, dns_settings_state *s,
         !mw_json_uint(&parsed, "takeover", &takeover) || takeover > 1)
         return 0;
     s->ok = 1;
+    s->listening = (int)listening;
+    if (mw_json_uint(&parsed, "resolvconf_state", &num) && num <= 2)
+        s->resolvconf_state = (int)num;
+    if (mw_json_uint(&parsed, "nm_state", &num) && num <= 4)
+        s->nm_state = (int)num;
+    if (mw_json_uint(&parsed, "resolved_state", &num) && num <= 4)
+        s->resolved_state = (int)num;
+    if (mw_json_uint(&parsed, "takeover_active", &num) && num <= 1)
+        s->takeover_active = (int)num;
+    value = mw_json_str(&parsed, "takeover_state");
+    if (!value)
+        value = "ok";
+    (void)snprintf(s->takeover_state, sizeof s->takeover_state, "%s", value);
+    value = mw_json_str(&parsed, "active_config");
+    (void)snprintf(s->active_config, sizeof s->active_config, "%s",
+                   value ? value : "");
+    value = mw_json_str(&parsed, "last_error");
+    (void)snprintf(s->last_error, sizeof s->last_error, "%s",
+                   value ? value : "");
     if (!load_form)
         return 1;
     s->enabled = (int)enabled;
     s->mode = (int)mode;
     s->takeover = (int)takeover;
+    if (mw_json_uint(&parsed, "requested_takeover", &num) && num <= 1)
+        s->requested_takeover = (int)num;
+    else
+        s->requested_takeover = (int)takeover;
     value = mw_json_str(&parsed, "listen");
     if (!value || snprintf(s->listen, sizeof s->listen, "%s", value) < 0)
         return 0;
@@ -675,22 +699,36 @@ int read_dns_settings(const char *socket_path, dns_settings_state *s,
     return 1;
 }
 
+static int dns_field_unsafe(const char *text)
+{
+    const unsigned char *p = (const unsigned char *)text;
+
+    if (!p)
+        return 1;
+    for (; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f || *p == '"' || *p == '\\')
+            return 1;
+    }
+    return 0;
+}
+
 int write_dns_settings(const char *socket_path,
                        const dns_settings_state *s)
 {
     char request[1200];
     int n;
 
-    /* The daemon validates too; this only keeps JSON metacharacters out. */
-    if (strchr(s->listen, '"') || strchr(s->upstream, '"') ||
-        strchr(s->doh, '"') || strchr(s->dot, '"'))
+    /* The daemon validates too; this keeps JSON metacharacters and controls
+     * out before building the request string. */
+    if (dns_field_unsafe(s->listen) || dns_field_unsafe(s->upstream) ||
+        dns_field_unsafe(s->doh) || dns_field_unsafe(s->dot))
         return -1;
     n = snprintf(request, sizeof request,
                  "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":%d,\"mode\":%d,"
                  "\"takeover\":%d,\"listen\":\"%s\",\"upstream\":\"%s\","
                  "\"doh\":\"%s\",\"dot\":\"%s\"}",
-                 s->enabled, s->mode, s->takeover, s->listen, s->upstream,
-                 s->doh, s->dot);
+                 s->enabled, s->mode, s->requested_takeover, s->listen,
+                 s->upstream, s->doh, s->dot);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
     return send_control(socket_path, request, 7);

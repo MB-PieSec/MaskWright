@@ -57,6 +57,8 @@ typedef struct mw_leak_input {
     int dns_up;
     int dns_takeover_requested;
     int dns_takeover_active;
+    int dns_degraded;
+    char dns_state[192];
     char dns_upstream[256];
 
     char tz_current[MW_TZ_ID_MAX];

@@ -41,11 +41,28 @@ public IP. It does not change the IP; it aligns everything around it.
   socket with that mark (root or CAP_NET_ADMIN) can bypass the block by
   definition; such a process could also edit the table directly.
 - DNS answers for the daemon's endpoint hostnames are untrusted. They are used
-  only to pick an address; TLS still verifies the hostname, so a forged answer
-  makes the check fail rather than trusting the wrong server. Certificate
-  verification uses the system trust store, or `SSL_CERT_FILE` when set in the
-  daemon's environment (a standard CA-bundle override used by packaged test
-  runs; the environment is controlled by the service/operator).
+  only to pick an address; TLS still verifies the peer and hostname, so a
+  forged answer makes the check fail rather than trusting the wrong server.
+  Certificate verification uses the system trust store, or `SSL_CERT_FILE`
+  when set in the daemon's environment (a standard CA-bundle override used by
+  packaged test runs; the environment is controlled by the service/operator).
+  The override is validated before use: it must be an absolute, readable,
+  regular, non-symlink, non-empty file owned by root or the effective uid and
+  not group/world writable; it is opened `O_NOFOLLOW` and passed as
+  `/proc/self/fd/N` while the descriptor stays open, so the path cannot be
+  swapped during a request. An empty or invalid `SSL_CERT_FILE` fails closed
+  with `MW_ERR_IO` instead of falling back to the system store. Any presence of
+  `SSL_CERT_DIR` (even empty) also fails closed because directory trust
+  anchors are not validated. The override replaces (not augments) the trust
+  store: libcurl gets `CURLOPT_CAINFO` with `CURLOPT_CAPATH` set to NULL so
+  its build-time CApath is not consulted (`test_http` has a conditional strace
+  assertion for common existing system CA dirs when strace/ptrace is
+  available; it is not unconditional proof), and OpenSSL loads the override
+  for DNS-over-TLS. DoH validates the same override at startup just like DoT.
+  The same policy covers HTTPS GET, HTTPS POST/DoH, and DNS-over-TLS. What
+  this does not cover: a caller who controls the daemon environment can still
+  install a valid CA file and intercept these connections; the environment is
+  trusted operator configuration.
 - The DNS forwarder (M4.1) answers whoever can reach its listen address and
   forwards verbatim. It is off unless configured, the intended address is
   loopback, and the daemon makes no policy decision there yet: anything that
@@ -55,46 +72,142 @@ public IP. It does not change the IP; it aligns everything around it.
   NetworkManager drop-in, and `resolvectl` per-link DNS through helpers that
   return errors and retain undo state. `/etc/resolv.conf` is written only when
   asked for (`--dns-takeover` or a runtime `set-dns`) and keeps the original
-  in a `0600` backup beside it. The backup contains the nameservers that were
-  configured, not secrets, but it does confirm what DNS was in use, so
-  `dns-restore` removes it. A failed marker write puts the captured original
-  back before dropping the backup; if that restore fails, the backup and
-  captured state stay for the next start or `dns-restore`. A crash leaves the
-  system pointed at a dead forwarder: DNS stops rather than falling back to a
-  resolver outside the tunnel, which is the fail-closed choice and is fixed
-  by the next start or `dns-restore`.
+  in a `0600` backup beside it. All resolver/backup/temp operations are
+  descriptor-relative under a parent directory fd kept in the handle
+  (`openat`/`O_NOFOLLOW`/`O_DIRECTORY` component walk); resolver, backup,
+  temp, and parent symlinks are never followed. Marker writing opens an
+  existing target once with `O_NOFOLLOW` and classifies it on that same fd
+  (no `fstatat`-to-`open` race): regular targets require `nlink == 1` and are
+  rewritten in place (preserving bind-mounted `resolv.conf`; hardlinked
+  targets are refused), while symlink/missing targets use temp file +
+  `renameat`. Capture also rejects hardlinked regular resolver targets.
+  Paths are accepted up to `MW_RC_PATH_MAX - strlen(slug) - 9` bytes (`494`
+  for the current slug), and symlink targets are bounded at `511` bytes
+  consistently. Temp names use a 128-bit random suffix; stale files carrying
+  the product temp prefix from other pids are swept when a temp write/replace
+  starts and during standalone recovery with a backup, while the current
+  pid's temp files are skipped. Error codes preserve
+  the specific `NOTFOUND`/`INVALID`/`RANGE`/`NOMEM`/`IO` cause rather than
+  collapsing. Backup loading validates regular file type, `0600` mode,
+  root-or-effective-uid ownership (gid is ignored), `nlink == 1`, header
+  magic/reserved bytes, kind, and payload bounds; over-long symlink targets
+  are rejected, not truncated. File/directory `fsync`, unlink, rename and
+  file-close errors are returned explicitly. After restore or recovery the
+  target is restored, the backup is unlinked, then the directory is fsynced;
+  if that directory `fsync` fails after the unlink, the backup is recreated
+  from retained state and `MW_ERR_IO` is returned so it remains for a retry.
+  The backup contains the nameservers that were configured, not secrets, but
+  it does confirm what DNS was in use; `mw_rc_recover`/`dns-restore` creates
+  or opens the product lock file (and a missing 0750 runtime directory) and
+  holds it for the recovery, fails closed with `MW_ERR_IO` if the runtime
+  directory or lock cannot be created, opened, validated or acquired (no
+  unlocked fallback), refuses with `MW_ERR_BUSY` while the lock is held by a
+  live daemon, is a no-op without a backup, and `dns-restore --help|-h`
+  prints usage and exits 2. A failed marker write puts the captured original back before dropping the
+  backup; if that restore fails, the backup and captured state stay for the
+  next start or `dns-restore`. A crash leaves the system pointed at a dead
+  forwarder: DNS stops rather than falling back to a resolver outside the
+  tunnel, which is the fail-closed choice and is fixed by the next start or
+  `dns-restore`.
 - NetworkManager suppression uses one drop-in plus `nmcli general reload`,
   never a shell; a capture/write/reload failure attempts to put the original
   back, and if that rollback fails it retains the captured state and backup.
-  Restore keeps the drop-in active until both the original file is back and
-  the reload succeeds, so a later cleanup or retry can finish it.
+  Missing NetworkManager (absent `nmcli`, exec exit 127) or a missing drop-in
+  parent directory returns `MW_ERR_NOTFOUND` and is reported as cleanly
+  skipped (`nm_state=4`) rather than an error; a present `nmcli` that refuses
+  reload returns `MW_ERR_IO` and is an error/partial takeover (`nm_state=2`),
+  never skipped. Restore keeps the drop-in active until both the original
+  file is back and the reload succeeds. Once the file restore succeeds a
+  reload-only retry does not rewrite the restored drop-in (`file_restored`);
+  if that reload fails, a durable `<nm-conf>.<slug>-reload-pending` marker is
+  created beside the drop-in (with a resolvconf backup recording the marker's
+  absence) and survives process exit. The next apply/restore retries the
+  reload first and clears the marker only after it succeeds; the restored
+  drop-in backup is not the reload retry handle.
   The resolved takeover (M4.2b) runs `resolvectl` with an argument vector
   (never a shell) and reads nothing from its output. It changes transient
   per-link DNS on default-route interfaces only, puts it back with
-  `resolvectl revert`, and re-applies on link/route events. At
+  `resolvectl revert`, and re-applies on link/route events, except that
+  re-apply is skipped while a revert retry is pending. At
   `MW_RESOLVED_MAX_LINKS`, an unknown link is left untouched rather than
   changed without revert state; every link modified by apply is represented
-  in the revert state. A link whose `resolvectl revert` fails stays in the
-  revert set for a later retry rather than being treated as inactive. It
-  cannot stop a manager from re-applying its own DNS afterwards (M4.2c), and
-  a resolvectl that hangs would stall the daemon, so there is no timeout yet.
-- Runtime DNS changes (`set-dns`) are transactional at the daemon level. An
-  enable that fails to open the new listener restores the previous listener,
-  settings, and takeover and replies `cannot change dns settings`. If opening
-  succeeds but takeover fails, the new listener is closed and the previous
-  listener/settings/takeover restored; if undoing that partial takeover itself
-  fails, the new listener stays up so DNS still answers and the error is
-  logged while retry state is retained. A disable restores system DNS first
-  and only then clears the listener and DNS fields, sets `dns_takeover` to 0,
-  and saves; if restore fails it replies `cannot change dns settings` and
-  leaves the previous listener/config/takeover and retry state in place. A
-  successful enable updates `dns_takeover` (and the firewall DNS-block
-  configuration) to the requested value in memory before saving the settings
-  file. Restore/reload failures retain captured/backup/retry state as above;
-  no takeover, NetworkManager, or resolved state is marked inactive or freed
-  while its restore remains unresolved. Startup takeover reuses the same
-  transactional helper, and startup cleanup attempts and logs any restore
-  with retry state retained. This is rollback and retry state, not magic
+  in the revert state (`mw_resolved_link_count` reports the retained count). A
+  link whose `resolvectl revert` fails stays in the revert set for a later
+  retry rather than being treated as inactive. It cannot stop a manager from
+  re-applying its own DNS afterwards (M4.2c), and a resolvectl that hangs
+  would stall the daemon, so there is no timeout yet.
+- Runtime DNS changes (`set-dns`) are transactional at the daemon level.
+  Requested/persisted fields and the active listener snapshot are separate:
+  an active snapshot is recorded only when the listener opens, and rollback
+  reopens that snapshot rather than the possibly-changed requested fields. An
+  enable stops the old takeover first, swaps listeners, starts the new
+  takeover, then updates and resynchronizes the active kill-switch ruleset
+  config (`mw_ksctl_set_config`) before committing requested fields and
+  `dns_takeover`; after commit it calls `apply_rules`/`sync_dns_exempt` so the
+  exempt list sees the new DoH/DoT host. `sync_dns_exempt` also includes the
+  active listener's DoH/DoT host during failed-rollback fallback. On a new
+  listener open failure, the previous listener/takeover is restored; if the
+  previous listener cannot be reopened, the fallback new listener stays active
+  with `rollback_failed`, retries the persisted/requested takeover when still
+  enabled (walking back a partial takeover on failure), reconciles
+  `nft_cfg.dns_takeover` to the requested snapshot via `sync_fw_config`
+  (reconcile failure restores the pre-call `d->nft_cfg` snapshot matching the
+  controller/backend and sets `rollback_failed`), and status reports the exact
+  active config. On
+  takeover failure after the new listener opened, a failed undo of that
+  partial takeover leaves the new listener active so DNS still answers with
+  `rollback_failed` and retry state; with a successful undo, the new listener
+  is closed and the previous active snapshot/takeover restored. If reopening
+  the previous listener fails, it uses the same fallback path; if the previous
+  listener reopens but restarting its takeover fails, it cleans up that
+  partial previous takeover and keeps the previous listener with
+  `rollback_failed`. A firewall-config update failure follows the same
+  rollback path (undo the new takeover and restore the previous state, or
+  report residual `rollback_failed` if undo fails). `mw_ksctl_set_config`
+  reapplies the previous backend ruleset snapshot after a failed new-config
+  sync (clearing our table when the old snapshot was no product table); when
+  `resync_pending` was already set it restores the logical old blocked or
+  user-rules snapshot instead of treating cleared 0/0 flags as no table. A
+  successful exact restore sets those logical flags and clears
+  `resync_pending`; if that restore also fails it clears applied/rules flags
+  and keeps `resync_pending`, which forces a later non-forced sync to retry
+  even in PAUSED/ARMED-empty states and clears only on successful sync. The daemon
+  sets `rollback_failed` on any firewall config sync failure. A disable
+  removes firewall takeover rules BEFORE `stop_takeover`: firewall update
+  failure leaves takeover/listener untouched, returns the error and sets
+  `rollback_failed`; if `stop_takeover` fails, old firewall takeover config is
+  restored, and if that restore sync also fails the daemon updates
+  `d->nft_cfg` to the actual pre-restore snapshot (matching the controller and
+  backend), sets `rollback_failed`, and preserves the original error. Only
+  full success closes the listener,
+  clears DNS fields, sets `dns_takeover` to 0, and saves. A successful enable commits the requested fields,
+  `dns_takeover`, and firewall config only after the full change succeeds,
+  then saves the settings file. Restore/reload failures retain
+  captured/backup/retry state as above; no takeover, NetworkManager, or
+  resolved state is marked inactive or freed while its restore remains
+  unresolved in a running daemon. Error replies include `rollback_failed`,
+  `listener_active`, `takeover_active`, `requested_takeover`, `takeover_state`,
+  and `last_error` so callers can see actual residual/listener state.
+  `last_error` preserves the first/specific backend cause instead of being
+  overwritten by a generic wrapper, and is cleared at the start of a new
+  operation and on success. `dns-settings` reports legacy fields plus
+  `requested_takeover`, per-backend states (`resolvconf_state`, `nm_state`,
+  `resolved_state`), aggregate `takeover_active`, `takeover_state`
+  (`ok`/`degraded`/`partial`/`rollback_failed`), the active config snapshot,
+  and `last_error`; legacy `enabled` means requested forwarder configured and
+  legacy `takeover` means resolv.conf active/retained.
+- Startup takeover reuses the same helper. A startup failure is not fatal:
+  the daemon continues with explicit degraded/partial state instead of
+  exiting with fail-closed firewall rules but no control plane, immediately
+  attempts cleanup rollback, and if rollback fails retains all handles and
+  backups and exposes residual component state over IPC/selftest. An off-port
+  listen address leaves resolv.conf untouched and logs `dns takeover
+  incomplete` followed by `dns startup takeover rolled back`. On process exit
+  unresolved restore handles are logged and freed to stay leak-free while the
+  on-disk `resolv.conf` backup and any durable NetworkManager reload-pending
+  marker remain for the next start or `dns-restore`. With persisted
+  `dns_takeover=1`, simply restarting re-applies takeover; the safe recovery
+  order is in `docs/RECOVERY.md`. This is rollback and retry state, not magic
   atomicity across independent OS components: if `/etc/resolv.conf`,
   NetworkManager, or `resolvectl` refuses a write or reload, the daemon logs
   the failure and recovery command (for example `dns-restore` and the
@@ -107,18 +220,56 @@ public IP. It does not change the IP; it aligns everything around it.
   `--socket` value while the first is alive is rejected before changing
   firewall, DNS, timezone, or socket state. The runtime directory
   `/run/<slug>` is created by the service's `RuntimeDirectory` or, in tests,
-  by the test's private `/run` namespace, and a direct/manual startup safely
-  creates it (`mkdir` mode 0750) when missing. An existing directory is
-  opened with `O_DIRECTORY|O_NOFOLLOW` and must be owned by root or the
-  daemon user and not group/world writable; otherwise startup fails before
-  any lock state with a recovery hint. The lock file is opened with
-  `O_NOFOLLOW` and must be a regular file. The lock is held for the daemon
-  lifetime. Every post-lock startup failure releases DNS, firewall, geodb,
-  event log, signal fd, IPC server, and lock, and attempts to revert any
-  system DNS/timezone state already applied (logging restore failures and
-  retaining retry state). The lock file may remain after clean exit: the
-  kernel lock, not file existence, represents ownership; it lives in the
-  protected runtime directory.
+  by the test's private `/run` namespace; a direct/manual startup creates it
+  relative to `/run` via `mkdirat` under a temporary `umask(0)` (mode
+  exactly 0750) when missing. An existing directory is opened with
+  `O_DIRECTORY|O_NOFOLLOW` and must be owned by root or the daemon user and
+  have no special bits; an owned `0755` directory is migrated to `0750` with
+  `fchmod`, and group write or any access for others is then rejected;
+  otherwise startup fails before any lock state with a recovery hint. The
+  lock file is opened with `openat` relative to that validated directory fd
+  with `O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK` under a temporary
+  `umask(0)` so creation mode is exactly `0600`. It must be a regular
+  single-link file owned by root or the daemon effective uid with no special
+  bits; existing locks matching legacy/restrictive modes `0640`, `0660`,
+  `0400` or `0200` are migrated to `0600` via `fchmod`, and other modes are
+  rejected. `flock(LOCK_EX|LOCK_NB)` is held for the daemon lifetime; only
+  `EWOULDBLOCK`/`EAGAIN` is reported as an existing instance. The validated
+  default IPC socket setup is descriptor-relative through the validated
+  runtime dir fd (`mw_ipc_server_open_at`): it binds a private temp socket in
+  the directory (`/proc/self/fd/N/.<slug>-sock-<pid>-<random>`), captures the
+  temp path inode with `fstatat` immediately after bind (not the socket fd's
+  sockfs inode) behind a `have_ours` guard so failure cleanup never compares
+  uninitialized identity, `fchmod` 0660, listens, then publishes atomically
+  with `renameat2(RENAME_NOREPLACE)` when absent or `RENAME_EXCHANGE` over a
+  stale socket; cooperating calls serialize on a nonblocking exclusive
+  directory flock. Temp and published paths are re-verified against the
+  captured `ours` socket dev/ino before rename/unlink. After exchange it
+  verifies the displaced temp inode and published-name inode; swap-back
+  happens only when the published name and displaced inode match, and cleanup
+  only unlinks a temp or published entry whose socket inode it verified. Only
+  `ENOSYS`/`EINVAL` falls back to the legacy path-based bind/unlink helper;
+  custom `--socket` paths remain legacy. The server retains its runtime dir fd
+  via `F_DUPFD_CLOEXEC` until close; dirfd close unlinks only when its
+  nonblocking directory flock was acquired, and legacy close takes a
+  nonblocking parent-directory flock and verifies the recorded parent-dir
+  dev/ino plus the published socket dev/ino before unlinking. The daemon
+  closes its copy after open. The lock fd stays open until shutdown
+  and the lock file is never unlinked. `mw_rc_recover`/`steadipiectl
+  dns-restore` creates/opens and holds that lock for the recovery, keeping the
+  runtime dir fd open through acquisition, re-anchoring the lock path with
+  `fstatat` after `flock` (type/dev/ino/nlink/owner/mode against the locked
+  fd), performing full metadata checks after `fchmod`, and migrating legacy
+  0755 dirs and 0640/0660/0400/0200 locks; it fails closed with `MW_ERR_IO`
+  when the runtime dir/lock cannot be created, opened, validated or acquired
+  (no unlocked fallback), and refuses with `MW_ERR_BUSY` while a live daemon
+  holds it. Every
+  post-lock startup failure releases DNS, firewall, geodb, event log, signal
+  fd, IPC server, runtime dir fd (if still open), and lock, and attempts to
+  revert any system DNS/timezone state already applied (logging restore
+  failures and retaining retry state). The lock file may remain after clean
+  exit: the kernel lock, not file existence, represents ownership; it lives
+  in the protected runtime directory.
 
 - IPC uses one absolute monotonic deadline for each framed message, for both
   receive and send. Accepted daemon clients are nonblocking and serviced by

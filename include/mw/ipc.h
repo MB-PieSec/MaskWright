@@ -35,6 +35,14 @@ mw_err mw_ipc_default_path(char *buf, size_t len);
  * mode 0660, and listens, or creates a named pipe with an explicit ACL on
  * Windows. The caller owns the containing directory. */
 mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out);
+#ifndef _WIN32
+/* Linux descriptor-relative variant for the default runtime-directory
+ * socket: lstat/unlink/bind and close cleanup are anchored to dir_fd (bind
+ * uses /proc/self/fd/N/name), so a path swap cannot redirect them. name must
+ * be a single component; display_path is used only in diagnostics. */
+mw_err mw_ipc_server_open_at(int dir_fd, const char *name,
+                             const char *display_path, mw_ipc_server **out);
+#endif
 /* Pollable descriptor on Linux; -1 on Windows (use accept_timeout there). */
 int mw_ipc_server_fd(const mw_ipc_server *server);
 mw_err mw_ipc_server_accept(mw_ipc_server *server, mw_ipc_conn **out);

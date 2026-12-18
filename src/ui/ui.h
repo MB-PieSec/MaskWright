@@ -402,6 +402,13 @@ typedef struct ui_strings {
     const char *hotkey_running_format;
     const char *hotkey_not_running;
     const char *hotkey_failed;
+    const char *dns_state_ok;
+    const char *dns_state_degraded;
+    const char *dns_state_partial;
+    const char *dns_state_rollback_failed;
+    const char *dns_status_format;
+    const char *dns_last_error_format;
+    const char *dns_active_config_format;
 } ui_strings;
 
 extern const ui_strings text;

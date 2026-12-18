@@ -168,12 +168,27 @@ struct daemon {
     int dns_failing; /* only the first failure in a row is logged */
     const char *resolvconf_path; /* --resolvconf, only with --dns-takeover */
     const char *nm_conf_path;    /* --nm-conf, only with --dns-takeover */
-    int dns_takeover;
+    int dns_takeover; /* requested/persisted takeover setting */
     mw_resolvconf resolvconf;
-    int takeover_active;
+    int resolvconf_active; /* marker written; cleared only after full restore */
+    int resolvconf_error;  /* capture/point/restore error or retained handle */
     mw_resolved *resolved;
     int resolved_warned;
+    int resolved_error;         /* apply/partial/revert error */
+    int resolved_restore_pending; /* revert failed; links retained for retry */
     mw_nm nm;
+    int nm_skipped;         /* NM absent/refused cleanly; not an error */
+    int nm_error;           /* apply/restore error or retained handle */
+    int nm_restore_pending; /* restore reload failed; retry pending */
+    int dns_rollback_failed; /* last runtime rollback left residual state */
+    char dns_last_error[160];
+    /* Active listener snapshot, separate from requested persisted fields. */
+    char dns_active_listen_text[64];
+    char dns_active_upstream_text[256];
+    char dns_active_doh_text[MW_ENDPOINT_URL_MAX];
+    char dns_active_dot_text[256];
+    int dns_active_mode;
+    int runtime_dir_fd; /* validated /run/<slug> fd until socket setup */
     mw_profile_set profiles;
     const char *profiles_path;
     mw_rule_set rules;
@@ -265,6 +280,86 @@ struct daemon {
     unsigned long long unsafe_start;
     unsigned unsafe_cause; /* 0 = protection up, 1 paused, 2 unarmed */
 };
+
+struct dns_status_view {
+    int resolvconf_state; /* 0 off, 1 active, 2 error/retained */
+    int nm_state;         /* 0 off, 1 active, 2 error, 3 restore pending,
+                            4 skipped/absent */
+    int resolved_state;   /* 0 off, 1 active, 2 error/partial, 3 restore
+                            pending, 4 active/no default-route links */
+    unsigned resolved_links;
+    int any_active;
+    int complete;
+    int partial;
+    int degraded;
+    int rollback_failed;
+    int legacy_takeover;
+};
+
+static void dns_status_view(const struct daemon *d, struct dns_status_view *v)
+{
+    size_t links = d->resolved ? mw_resolved_link_count(d->resolved) : 0;
+
+    memset(v, 0, sizeof *v);
+    if (d->resolvconf_active && !d->resolvconf_error)
+        v->resolvconf_state = 1;
+    else if (d->resolvconf.dir_open || d->resolvconf_error)
+        v->resolvconf_state = 2;
+    if (d->nm.active)
+        v->nm_state = d->nm_restore_pending ? 3 : (d->nm_error ? 2 : 1);
+    else if (d->nm_error)
+        v->nm_state = 2;
+    else if (d->nm_skipped)
+        v->nm_state = 4;
+    if (!d->resolved)
+        v->resolved_state = d->resolved_error ? 2 : 0;
+    else if (d->resolved_restore_pending)
+        v->resolved_state = 3;
+    else if (d->resolved_error)
+        v->resolved_state = 2;
+    else if (links == 0)
+        v->resolved_state = 4;
+    else
+        v->resolved_state = 1;
+    v->resolved_links = (unsigned)links;
+    v->any_active = d->resolvconf_active || d->resolvconf.dir_open ||
+                    d->nm.active || d->resolved != NULL;
+    v->legacy_takeover = d->resolvconf_active || d->resolvconf.dir_open;
+    v->rollback_failed = d->dns_rollback_failed;
+    if (d->dns_takeover) {
+        int rc_ok = d->resolvconf_active && !d->resolvconf_error;
+        int nm_ok = d->nm_skipped ||
+                    (d->nm.active && !d->nm_error && !d->nm_restore_pending);
+        int res_ok = d->resolved != NULL && !d->resolved_error &&
+                     !d->resolved_restore_pending;
+
+        v->complete = rc_ok && nm_ok && res_ok && !d->dns_rollback_failed;
+    } else {
+        v->complete = !v->any_active && !d->resolvconf_error &&
+                      !d->nm_skipped && !d->nm_error &&
+                      !d->nm_restore_pending && !d->resolved_error &&
+                      !d->resolved_restore_pending && !d->dns_rollback_failed;
+    }
+    v->degraded = !v->complete;
+    v->partial = v->degraded &&
+                 (v->any_active || v->resolvconf_state == 2 ||
+                  v->nm_state == 2 || v->nm_state == 3 ||
+                  v->resolved_state == 2 || v->resolved_state == 3);
+}
+
+static void dns_set_error(struct daemon *d, const char *fmt, ...)
+{
+    va_list ap;
+
+    /* Keep the first/specific backend cause instead of overwriting it with a
+     * generic wrapper later in the transaction. Callers clear on success or
+     * at the start of a new operation. */
+    if (d->dns_last_error[0] != '\0')
+        return;
+    va_start(ap, fmt);
+    (void)vsnprintf(d->dns_last_error, sizeof d->dns_last_error, fmt, ap);
+    va_end(ap);
+}
 
 static void usage(void)
 {
@@ -1005,6 +1100,7 @@ static void handle_settings(struct daemon *d, mw_ipc_conn *conn,
 }
 
 static void apply_rules(struct daemon *d);
+static mw_err sync_fw_config(struct daemon *d);
 
 static void handle_kill_switch_settings(struct daemon *d, mw_ipc_conn *conn,
                                         const mw_json_obj *req, uint64_t id)
@@ -1250,6 +1346,18 @@ static void sync_dns_exempt(struct daemon *d)
     }
     if (d->dns_mode == 2 && count < MW_DNS_EXEMPT_MAX &&
         url_host(d->dns_dot_text, buf[count], MW_DNS_HOST_MAX)) {
+        hosts[count] = buf[count];
+        count++;
+    }
+    /* During a failed rollback the active listener can differ from requested
+     * settings; its upstream host must stay exempt too. */
+    if (d->dns_active_mode == 1 && count < MW_DNS_EXEMPT_MAX &&
+        url_host(d->dns_active_doh_text, buf[count], MW_DNS_HOST_MAX)) {
+        hosts[count] = buf[count];
+        count++;
+    }
+    if (d->dns_active_mode == 2 && count < MW_DNS_EXEMPT_MAX &&
+        url_host(d->dns_active_dot_text, buf[count], MW_DNS_HOST_MAX)) {
         hosts[count] = buf[count];
         count++;
     }
@@ -2026,12 +2134,23 @@ static void reply_selftest(struct daemon *d, mw_ipc_conn *conn,
             in.fw_armed = armed;
     }
 
-    in.dns_up = d->dns != NULL;
-    in.dns_takeover_requested = d->dns_takeover;
-    in.dns_takeover_active = d->takeover_active;
-    upstream = d->dns_mode == 1 ? d->dns_doh_text
-               : d->dns_mode == 2 ? d->dns_dot_text
-                                  : d->dns_upstream_text;
+    {
+        struct dns_status_view dv;
+
+        dns_status_view(d, &dv);
+        in.dns_up = d->dns != NULL;
+        in.dns_takeover_requested = d->dns_takeover;
+        in.dns_takeover_active = dv.any_active;
+        in.dns_degraded = dv.degraded;
+        (void)snprintf(in.dns_state, sizeof in.dns_state,
+                       "resolv.conf=%d NetworkManager=%d resolved=%d%s%.130s",
+                       dv.resolvconf_state, dv.nm_state, dv.resolved_state,
+                       d->dns_last_error[0] ? "; " : "",
+                       d->dns_last_error);
+    }
+    upstream = d->dns_active_mode == 1 ? d->dns_active_doh_text
+               : d->dns_active_mode == 2 ? d->dns_active_dot_text
+                                         : d->dns_active_upstream_text;
     (void)snprintf(in.dns_upstream, sizeof in.dns_upstream, "%s", upstream);
 
     if (d->tz.backend && d->tz.backend->get)
@@ -3358,24 +3477,42 @@ static mw_err takeover_resolvconf(struct daemon *d, const char *ns)
                                           : MW_RC_DEFAULT_PATH;
     mw_err rc = mw_rc_capture(&d->resolvconf, path);
 
+    d->resolvconf_active = 0;
     if (rc != MW_OK) {
+        d->resolvconf_error = 1;
         log_line(d, MW_LOG_ERROR, "dns takeover skipped: cannot read %s: %s",
                  path, mw_strerror(rc));
-        mw_rc_free(&d->resolvconf);
+        dns_set_error(d, "resolv.conf capture failed: %s", mw_strerror(rc));
         return rc;
     }
-    /* From here on the original is captured: mark it so a failed write still
-     * gets its restore attempted instead of losing the backup. */
-    d->takeover_active = 1;
+    d->resolvconf_error = 0;
     if (d->resolvconf.recovered)
         log_line(d, MW_LOG_WARN, "dns: restored %s, left behind by a previous run",
                  path);
     rc = mw_rc_point(&d->resolvconf, ns);
     if (rc != MW_OK) {
+        mw_err restore;
+
         log_line(d, MW_LOG_ERROR, "dns takeover failed: cannot write %s: %s",
                  path, mw_strerror(rc));
+        d->resolvconf_error = 1;
+        restore = mw_rc_restore(&d->resolvconf);
+        if (restore == MW_OK) {
+            mw_rc_free(&d->resolvconf);
+            d->resolvconf_error = 0;
+            log_line(d, MW_LOG_INFO,
+                     "dns takeover failed; original %s restored", path);
+        } else {
+            log_line(d, MW_LOG_ERROR,
+                     "dns takeover failed and rolling %s back failed; backup"
+                     " kept for retry", path);
+            dns_set_error(d, "resolv.conf rollback failed: %s",
+                          mw_strerror(restore));
+        }
         return rc;
     }
+    d->resolvconf_active = 1;
+    d->resolvconf_error = 0;
     log_line(d, MW_LOG_INFO,
              "dns takeover: %s now says nameserver %s (restored on exit;"
              " '%sctl dns-restore' recovers a crash)", path, ns,
@@ -3392,6 +3529,9 @@ static mw_err apply_nm(struct daemon *d, const char *path)
 
     if (strlen(path) >= sizeof d->nm.path) {
         log_line(d, MW_LOG_ERROR, "nm: drop-in path is too long, skipped");
+        d->nm_skipped = 0;
+        d->nm_error = 1;
+        dns_set_error(d, "NetworkManager drop-in path is too long");
         return MW_ERR_RANGE;
     }
     (void)snprintf(d->nm.path, sizeof d->nm.path, "%s", path);
@@ -3400,38 +3540,115 @@ static mw_err apply_nm(struct daemon *d, const char *path)
         log_line(d, MW_LOG_INFO,
                  "nm: NetworkManager not running (or nmcli missing); its DNS"
                  " settings are left alone");
+        d->nm_skipped = 1;
+        d->nm_error = 0;
+        d->nm_restore_pending = 0;
         return MW_OK;
     }
     if (rc != MW_OK) {
         log_line(d, MW_LOG_WARN,
                  "nm: cannot make NetworkManager leave DNS alone: %s",
                  mw_strerror(rc));
+        d->nm_skipped = 0;
+        d->nm_error = 1;
+        dns_set_error(d, "NetworkManager takeover failed: %s",
+                      mw_strerror(rc));
         return rc;
     }
     if (d->nm.conf.recovered)
         log_line(d, MW_LOG_WARN,
                  "nm: removed a drop-in left behind by a previous run");
+    d->nm_skipped = 0;
+    d->nm_error = 0;
+    d->nm_restore_pending = 0;
     log_line(d, MW_LOG_INFO,
              "nm: NetworkManager no longer manages DNS while the takeover"
              " is active");
     return MW_OK;
 }
 
-/* Points systemd-resolved's default-route links at the forwarder. Called at
- * startup and again after link/route events: at boot the default route usually
- * does not exist yet, and DHCP or NetworkManager re-applies its own DNS later. */
-/* Opens the forwarder from the runtime DNS fields. The listener comes first,
- * so a bad upstream can never leave the machine blocked by a daemon that then
- * refuses to start (or a half-applied runtime change). */
-static mw_err apply_resolved(struct daemon *d, const char *when);
+/* Opens the forwarder from explicit values and records the listener snapshot
+ * separately from the requested/persisted DNS settings. */
+static void dns_active_clear(struct daemon *d)
+{
+    d->dns_active_listen_text[0] = '\0';
+    d->dns_active_upstream_text[0] = '\0';
+    d->dns_active_doh_text[0] = '\0';
+    d->dns_active_dot_text[0] = '\0';
+    d->dns_active_mode = 0;
+}
+
+static void dns_active_fill(struct daemon *d, const char *listen, int mode,
+                            const char *upstream, const char *doh,
+                            const char *dot)
+{
+    (void)snprintf(d->dns_active_listen_text,
+                   sizeof d->dns_active_listen_text, "%s", listen ? listen : "");
+    (void)snprintf(d->dns_active_upstream_text,
+                   sizeof d->dns_active_upstream_text, "%s",
+                   upstream ? upstream : "");
+    (void)snprintf(d->dns_active_doh_text, sizeof d->dns_active_doh_text, "%s",
+                   doh ? doh : "");
+    (void)snprintf(d->dns_active_dot_text, sizeof d->dns_active_dot_text, "%s",
+                   dot ? dot : "");
+    d->dns_active_mode = mode;
+}
+
+static mw_err open_dns_values(struct daemon *d, const char *listen, int mode,
+                              const char *upstream, const char *doh,
+                              const char *dot)
+{
+    mw_dns *nd = NULL;
+    mw_err rc;
+
+    if (mode == 1)
+        rc = mw_dns_open_doh(listen, doh, &nd);
+    else if (mode == 2)
+        rc = mw_dns_open_dot(listen, dot, &nd);
+    else
+        rc = mw_dns_open(listen, upstream, &nd);
+    if (rc != MW_OK)
+        return rc;
+    d->dns = nd;
+    dns_active_fill(d, listen, mode, upstream, doh, dot);
+    return MW_OK;
+}
 
 static mw_err open_dns(struct daemon *d)
 {
-    if (d->dns_mode == 1)
-        return mw_dns_open_doh(d->dns_listen_text, d->dns_doh_text, &d->dns);
-    if (d->dns_mode == 2)
-        return mw_dns_open_dot(d->dns_listen_text, d->dns_dot_text, &d->dns);
-    return mw_dns_open(d->dns_listen_text, d->dns_upstream_text, &d->dns);
+    return open_dns_values(d, d->dns_listen_text, d->dns_mode,
+                           d->dns_upstream_text, d->dns_doh_text,
+                           d->dns_dot_text);
+}
+
+/* Points systemd-resolved's default-route links at the forwarder. Called at
+ * startup and again after link/route events: at boot the default route usually
+ * does not exist yet, and DHCP or NetworkManager re-applies its own DNS later. */
+static mw_err apply_resolved(struct daemon *d, const char *when)
+{
+    unsigned changed = 0;
+    mw_err rc;
+
+    if (!d->resolved)
+        return MW_OK;
+    rc = mw_resolved_apply(d->resolved, &changed);
+    if (rc != MW_OK) {
+        d->resolved_error = 1;
+        if (!d->resolved_warned)
+            log_line(d, MW_LOG_WARN,
+                     "resolved: resolvectl could not make the forwarder its DNS"
+                     " server (resolved absent, or the call refused)");
+        d->resolved_warned = 1;
+        dns_set_error(d, "resolved apply failed: %s", mw_strerror(rc));
+        return rc;
+    }
+    d->resolved_error = 0;
+    d->resolved_warned = 0;
+    if (changed > 0)
+        log_line(d, MW_LOG_INFO,
+                 "resolved: %u interface(s) now use the forwarder (%s)",
+                 changed, when);
+    return MW_OK;
 }
 
 /* ---------------- Settings persistence (M5.9) ----------------
@@ -3870,10 +4087,22 @@ static mw_err start_takeover(struct daemon *d)
     char nm_path[MW_RC_PATH_MAX];
     mw_err rc = mw_dns_nameserver(d->dns, ns, sizeof ns);
 
-    if (rc != MW_OK)
+    d->resolvconf_error = 0;
+    d->nm_error = 0;
+    d->nm_restore_pending = 0;
+    d->nm_skipped = 0;
+    d->resolved_error = 0;
+    d->resolved_restore_pending = 0;
+    if (rc != MW_OK) {
+        dns_set_error(d, "forwarder has no usable nameserver: %s",
+                      mw_strerror(rc));
         return MW_ERR_INVALID;
-    if (d->resolved || d->takeover_active || d->nm.active)
-        return MW_ERR_INVALID; /* already taken over */
+    }
+    if (d->resolved || d->resolvconf_active || d->resolvconf.dir_open ||
+        d->nm.active) {
+        dns_set_error(d, "a takeover is already active");
+        return MW_ERR_INVALID;
+    }
     if (!nmp && mw_nm_default_path(nm_path, sizeof nm_path) == MW_OK)
         nmp = nm_path;
     if (nmp) {
@@ -3885,14 +4114,18 @@ static mw_err start_takeover(struct daemon *d)
     if (rc != MW_OK)
         return rc; /* the captured resolv.conf state is kept */
     rc = mw_resolved_open(ns, &d->resolved);
-    if (rc != MW_OK)
+    if (rc != MW_OK) {
+        d->resolved_error = 1;
+        dns_set_error(d, "resolved open failed: %s", mw_strerror(rc));
         return rc;
+    }
     return apply_resolved(d, "startup");
 }
 
 /* Gives the system DNS back, in the reverse order of start_takeover. Every
  * step is attempted; a failed one keeps its handle so a later call can retry
- * instead of losing track of the unresolved change. */
+ * instead of losing track of the unresolved change. On success all per-
+ * component state is cleared. */
 static mw_err stop_takeover(struct daemon *d)
 {
     mw_err err = MW_OK;
@@ -3901,157 +4134,345 @@ static mw_err stop_takeover(struct daemon *d)
         mw_err rc = mw_resolved_revert(d->resolved);
 
         if (rc != MW_OK) {
+            d->resolved_error = 1;
+            d->resolved_restore_pending = 1;
             log_line(d, MW_LOG_WARN,
                      "resolved: could not revert every interface; check"
                      " 'resolvectl status'");
+            dns_set_error(d, "resolved revert incomplete");
             err = rc;
         } else {
             mw_resolved_close(d->resolved);
             d->resolved = NULL;
+            d->resolved_error = 0;
+            d->resolved_restore_pending = 0;
         }
+    } else {
+        d->resolved_error = 0;
+        d->resolved_restore_pending = 0;
     }
     if (d->nm.active) {
         mw_err rc = mw_nm_restore(&d->nm);
 
         if (rc != MW_OK) {
+            d->nm_error = 1;
+            d->nm_restore_pending = 1;
             log_line(d, MW_LOG_WARN,
                      "nm: could not restore NetworkManager's DNS settings");
+            dns_set_error(d, "NetworkManager restore incomplete");
             err = rc;
         } else {
             log_line(d, MW_LOG_INFO,
                      "nm: DNS management returned to NetworkManager");
             mw_nm_free(&d->nm);
+            d->nm_error = 0;
+            d->nm_restore_pending = 0;
+            d->nm_skipped = 0;
         }
     } else {
         mw_nm_free(&d->nm);
+        d->nm_error = 0;
+        d->nm_restore_pending = 0;
+        d->nm_skipped = 0;
     }
-    if (d->takeover_active) {
+    if (d->resolvconf.dir_open) {
         mw_err rc = mw_rc_restore(&d->resolvconf);
 
         if (rc != MW_OK) {
+            d->resolvconf_error = 1;
             log_line(d, MW_LOG_ERROR,
                      "dns: cannot restore resolv.conf; run '%sctl"
                      " dns-restore'", MW_PRODUCT_SLUG);
+            dns_set_error(d, "resolv.conf restore incomplete: %s",
+                          mw_strerror(rc));
             err = rc;
         } else {
             log_line(d, MW_LOG_INFO, "dns takeover: resolv.conf restored");
             mw_rc_free(&d->resolvconf);
-            d->takeover_active = 0;
+            d->resolvconf_active = 0;
+            d->resolvconf_error = 0;
         }
+    } else if (!d->resolvconf_active) {
+        d->resolvconf_error = 0;
     }
     return err;
 }
 
-/* Applies a runtime DNS change transactionally. Order matters: the old takeover
- * goes first (it points at the old listener), then the listener is swapped,
- * then the new takeover. Any failure puts the previous listener and takeover
- * back, and the requested flags are only committed after everything worked. */
-static mw_err set_dns_runtime(struct daemon *d, const char *listen,
-                             int mode, const char *upstream, const char *doh,
-                             const char *dot, int takeover)
+/* Reopens/enables the previous listener and takeover after a failed runtime
+ * change, using the active snapshot (not the requested fields, which may already
+ * differ after an earlier partial state). Caller clears rollout fields. */
+static mw_err restore_previous_listener(struct daemon *d, const char *listen,
+                                        int mode, const char *upstream,
+                                        const char *doh, const char *dot,
+                                        int had_listener, int had_takeover)
 {
-    char old_listen[sizeof d->dns_listen_text];
-    char old_up[sizeof d->dns_upstream_text];
-    char old_doh[sizeof d->dns_doh_text];
-    char old_dot[sizeof d->dns_dot_text];
-    int old_mode = d->dns_mode;
-    int old_takeover = d->takeover_active || d->resolved || d->nm.active;
-    int old_had_listener = d->dns != NULL;
-    mw_dns *old = d->dns;
     mw_err rc;
 
-    (void)snprintf(old_listen, sizeof old_listen, "%s", d->dns_listen_text);
-    (void)snprintf(old_up, sizeof old_up, "%s", d->dns_upstream_text);
-    (void)snprintf(old_doh, sizeof old_doh, "%s", d->dns_doh_text);
-    (void)snprintf(old_dot, sizeof old_dot, "%s", d->dns_dot_text);
+    if (!had_listener) {
+        if (had_takeover) {
+            d->dns_rollback_failed = 1;
+            dns_set_error(d, "previous takeover has no listener to restore");
+            return MW_ERR_IO;
+        }
+        return MW_OK;
+    }
+    rc = open_dns_values(d, listen, mode, upstream, doh, dot);
+    if (rc != MW_OK) {
+        d->dns = NULL;
+        dns_active_clear(d);
+        log_line(d, MW_LOG_ERROR, "dns: cannot reopen the previous listener");
+        dns_set_error(d, "previous listener reopen failed: %s",
+                      mw_strerror(rc));
+        return rc;
+    }
+    apply_rules(d);
+    if (had_takeover) {
+        rc = start_takeover(d);
+        if (rc != MW_OK) {
+            mw_err cleanup;
 
-    if (old_takeover) {
+            log_line(d, MW_LOG_ERROR,
+                     "dns: previous listener restored but its takeover could"
+                     " not be restarted: %s", mw_strerror(rc));
+            dns_set_error(d, "previous takeover restart failed: %s",
+                          mw_strerror(rc));
+            d->dns_rollback_failed = 1;
+            cleanup = stop_takeover(d);
+            if (cleanup != MW_OK) {
+                log_line(d, MW_LOG_ERROR,
+                         "dns: partial previous takeover could not be cleaned"
+                         " up; state retained for retry");
+            }
+            return rc;
+        }
+    }
+    return MW_OK;
+}
+
+static mw_err sync_fw_config(struct daemon *d)
+{
+    if (!d->ks_enabled || !d->ksctl.fw)
+        return MW_OK;
+    return mw_ksctl_set_config(&d->ksctl, &d->nft_cfg);
+}
+
+/* Last-resort rollback when restoring the previous listener failed after the
+ * new one was opened: reopen the new listener so DNS still answers, reconcile
+ * the requested takeover/firewall snapshot with that live listener, and report
+ * the exact active snapshot. */
+static void fallback_new_listener(struct daemon *d, const char *listen,
+                                  int mode, const char *upstream,
+                                  const char *doh, const char *dot)
+{
+    mw_err rc;
+
+    if (d->dns)
+        return;
+    rc = open_dns_values(d, listen, mode, upstream, doh, dot);
+    if (rc != MW_OK) {
+        d->dns = NULL;
+        dns_active_clear(d);
+        log_line(d, MW_LOG_ERROR,
+                 "dns: neither the previous nor the new listener is active");
+        dns_set_error(d, "new listener fallback failed: %s", mw_strerror(rc));
+        return;
+    }
+    apply_rules(d);
+    log_line(d, MW_LOG_WARN,
+             "dns: previous listener could not be restored; the new"
+             " listener stays active");
+    /* Rollback stopped the old/new takeover. If the persisted/requested
+     * setting still asks for takeover, retry it against the live fallback
+     * listener so system DNS and firewall policy match that snapshot. */
+    if (d->dns_takeover) {
+        mw_err trc = start_takeover(d);
+
+        if (trc != MW_OK) {
+            log_line(d, MW_LOG_ERROR,
+                     "dns: fallback listener could not restart the requested"
+                     " takeover: %s", mw_strerror(trc));
+            dns_set_error(d, "fallback takeover failed: %s",
+                          mw_strerror(trc));
+            d->dns_rollback_failed = 1;
+            if (stop_takeover(d) != MW_OK) {
+                log_line(d, MW_LOG_ERROR,
+                         "dns: fallback partial takeover retained for retry");
+                d->dns_rollback_failed = 1;
+            }
+        } else {
+            log_line(d, MW_LOG_INFO,
+                     "dns: requested takeover restarted on the fallback"
+                     " listener");
+        }
+    }
+    /* The active kill-switch ruleset must match the requested takeover
+     * snapshot, not the abandoned request that failed to commit. On failure
+     * keep d->nft_cfg equal to the snapshot mw_ksctl_set_config restored so
+     * daemon fields, controller config and backend rules agree. */
+    {
+        int prev_nft = d->nft_cfg.dns_takeover;
+
+        d->nft_cfg.dns_takeover = d->dns_takeover ? 1 : 0;
+        rc = sync_fw_config(d);
+        if (rc != MW_OK)
+            d->nft_cfg.dns_takeover = prev_nft;
+    }
+    if (rc != MW_OK) {
+        log_line(d, MW_LOG_ERROR,
+                 "dns: cannot reconcile firewall takeover rules for the"
+                 " fallback listener: %s", mw_strerror(rc));
+        dns_set_error(d, "fallback firewall reconcile failed: %s",
+                      mw_strerror(rc));
+        d->dns_rollback_failed = 1;
+    } else if (d->ks_enabled) {
+        log_line(d, MW_LOG_INFO,
+                 "dns: firewall takeover config reconciled to %d",
+                 d->nft_cfg.dns_takeover);
+    }
+}
+
+/* Applies a runtime DNS change transactionally. Order matters: the old takeover
+ * goes first (it points at the old listener), then the listener is swapped,
+ * then the new takeover, then firewall config, then requested/persisted fields
+ * and resolver policy. The active listener snapshot always reports reality. */
+static mw_err set_dns_runtime(struct daemon *d, const char *listen, int mode,
+                              const char *upstream, const char *doh,
+                              const char *dot, int takeover)
+{
+    char old_listen[sizeof d->dns_active_listen_text];
+    char old_up[sizeof d->dns_active_upstream_text];
+    char old_doh[sizeof d->dns_active_doh_text];
+    char old_dot[sizeof d->dns_active_dot_text];
+    int old_mode = d->dns_active_mode;
+    int old_had_takeover = d->resolvconf_active || d->resolvconf.dir_open ||
+                           d->nm.active || d->resolved != NULL;
+    int old_had_listener = d->dns != NULL;
+    int old_nft_takeover = d->nft_cfg.dns_takeover;
+    mw_err rc;
+
+    d->dns_last_error[0] = '\0';
+    (void)snprintf(old_listen, sizeof old_listen, "%s",
+                   d->dns_active_listen_text);
+    (void)snprintf(old_up, sizeof old_up, "%s", d->dns_active_upstream_text);
+    (void)snprintf(old_doh, sizeof old_doh, "%s", d->dns_active_doh_text);
+    (void)snprintf(old_dot, sizeof old_dot, "%s", d->dns_active_dot_text);
+
+    if (old_had_takeover) {
         rc = stop_takeover(d);
         if (rc != MW_OK) {
             log_line(d, MW_LOG_ERROR,
                      "dns: cannot release the old takeover; settings unchanged");
+            dns_set_error(d, "old takeover release failed: %s",
+                          mw_strerror(rc));
             return rc;
         }
     }
     /* The old listener is closed first so the new settings may reuse the same
-     * address and port; on failure it is reopened from the saved fields. */
-    d->dns = NULL;
-    mw_dns_close(old);
-    (void)snprintf(d->dns_listen_text, sizeof d->dns_listen_text, "%s", listen);
-    (void)snprintf(d->dns_upstream_text, sizeof d->dns_upstream_text, "%s",
-                   upstream ? upstream : "");
-    (void)snprintf(d->dns_doh_text, sizeof d->dns_doh_text, "%s",
-                   doh ? doh : "");
-    (void)snprintf(d->dns_dot_text, sizeof d->dns_dot_text, "%s", dot ? dot : "");
-    d->dns_mode = mode;
-    rc = open_dns(d);
+     * address and port; on failure the previous active snapshot is reopened. */
+    if (d->dns) {
+        mw_dns_close(d->dns);
+        d->dns = NULL;
+    }
+    dns_active_clear(d);
+    rc = open_dns_values(d, listen, mode, upstream, doh, dot);
     if (rc != MW_OK) {
-        (void)snprintf(d->dns_listen_text, sizeof d->dns_listen_text, "%s",
-                       old_listen);
-        (void)snprintf(d->dns_upstream_text, sizeof d->dns_upstream_text, "%s",
-                       old_up);
-        (void)snprintf(d->dns_doh_text, sizeof d->dns_doh_text, "%s", old_doh);
-        (void)snprintf(d->dns_dot_text, sizeof d->dns_dot_text, "%s", old_dot);
-        d->dns_mode = old_mode;
-        if (old_had_listener) {
-            if (open_dns(d) != MW_OK) {
-                log_line(d, MW_LOG_ERROR,
-                         "dns: cannot reopen the previous listener");
-                d->dns = NULL;
-                return rc;
-            }
-            apply_rules(d);
-            if (old_takeover && start_takeover(d) != MW_OK)
-                log_line(d, MW_LOG_ERROR,
-                         "dns: previous listener restored but its takeover"
-                         " could not be restarted");
+        log_line(d, MW_LOG_ERROR, "dns: cannot open the new listener: %s",
+                 mw_strerror(rc));
+        dns_set_error(d, "new listener open failed: %s", mw_strerror(rc));
+        if (restore_previous_listener(d, old_listen, old_mode, old_up, old_doh,
+                                      old_dot, old_had_listener,
+                                      old_had_takeover) != MW_OK) {
+            d->dns_rollback_failed = 1;
+            fallback_new_listener(d, listen, mode, upstream, doh, dot);
         }
         return rc;
     }
-    apply_rules(d); /* the new listener starts with no policy until pushed */
     if (takeover) {
         rc = start_takeover(d);
         if (rc != MW_OK) {
             log_line(d, MW_LOG_ERROR,
                      "dns: forwarder is up but the takeover failed: %s",
                      mw_strerror(rc));
+            dns_set_error(d, "new takeover failed: %s", mw_strerror(rc));
             /* Undo the partial takeover; keep the new listener only when that
              * undo fails, because the half-applied DNS state points at it. */
             if (stop_takeover(d) != MW_OK) {
                 log_line(d, MW_LOG_ERROR,
                          "dns: cannot undo the partial takeover; the new"
                          " forwarder stays up for DNS to keep working");
+                d->dns_rollback_failed = 1;
                 return rc;
             }
-            mw_dns_close(d->dns);
-            d->dns = NULL;
-            (void)snprintf(d->dns_listen_text, sizeof d->dns_listen_text, "%s",
-                           old_listen);
-            (void)snprintf(d->dns_upstream_text,
-                           sizeof d->dns_upstream_text, "%s", old_up);
-            (void)snprintf(d->dns_doh_text, sizeof d->dns_doh_text, "%s",
-                           old_doh);
-            (void)snprintf(d->dns_dot_text, sizeof d->dns_dot_text, "%s",
-                           old_dot);
-            d->dns_mode = old_mode;
-            if (old_had_listener) {
-                if (open_dns(d) != MW_OK) {
-                    log_line(d, MW_LOG_ERROR,
-                             "dns: cannot reopen the previous listener");
-                    d->dns = NULL;
-                    return rc;
-                }
-                apply_rules(d);
-                if (old_takeover && start_takeover(d) != MW_OK)
-                    log_line(d, MW_LOG_ERROR,
-                             "dns: previous listener restored but its takeover"
-                             " could not be restarted");
+            if (d->dns) {
+                mw_dns_close(d->dns);
+                d->dns = NULL;
+            }
+            dns_active_clear(d);
+            if (restore_previous_listener(d, old_listen, old_mode, old_up,
+                                          old_doh, old_dot, old_had_listener,
+                                          old_had_takeover) != MW_OK) {
+                d->dns_rollback_failed = 1;
+                fallback_new_listener(d, listen, mode, upstream, doh, dot);
             }
             return rc;
         }
     }
-    d->dns_takeover = takeover;
+    /* The active kill-switch ruleset is independent of the DNS listener.
+     * Update its configuration before committing requested fields; on failure
+     * roll the DNS transaction back so saved config and firewall never lie. */
     d->nft_cfg.dns_takeover = takeover;
+    rc = sync_fw_config(d);
+    if (rc != MW_OK)
+        d->dns_rollback_failed = 1;
+    if (rc != MW_OK) {
+        d->nft_cfg.dns_takeover = old_nft_takeover;
+        log_line(d, MW_LOG_ERROR,
+                 "dns: cannot update firewall takeover rules: %s",
+                 mw_strerror(rc));
+        dns_set_error(d, "firewall ruleset update failed: %s",
+                      mw_strerror(rc));
+        if (stop_takeover(d) != MW_OK) {
+            log_line(d, MW_LOG_ERROR,
+                     "dns: cannot undo takeover after firewall failure; the"
+                     " new forwarder stays up");
+            d->dns_rollback_failed = 1;
+            return rc;
+        }
+        if (d->dns) {
+            mw_dns_close(d->dns);
+            d->dns = NULL;
+        }
+        dns_active_clear(d);
+        if (restore_previous_listener(d, old_listen, old_mode, old_up, old_doh,
+                                      old_dot, old_had_listener,
+                                      old_had_takeover) != MW_OK) {
+            d->dns_rollback_failed = 1;
+            fallback_new_listener(d, listen, mode, upstream, doh, dot);
+        }
+        return rc;
+    }
+    (void)snprintf(d->dns_listen_text, sizeof d->dns_listen_text, "%s",
+                   listen);
+    (void)snprintf(d->dns_upstream_text, sizeof d->dns_upstream_text, "%s",
+                   upstream ? upstream : "");
+    (void)snprintf(d->dns_doh_text, sizeof d->dns_doh_text, "%s",
+                   doh ? doh : "");
+    (void)snprintf(d->dns_dot_text, sizeof d->dns_dot_text, "%s",
+                   dot ? dot : "");
+    d->dns_mode = mode;
+    d->dns_takeover = takeover;
+    if (!takeover) {
+        d->resolvconf_error = 0;
+        d->nm_error = 0;
+        d->nm_restore_pending = 0;
+        d->nm_skipped = 0;
+        d->resolved_error = 0;
+        d->resolved_restore_pending = 0;
+    }
+    d->dns_rollback_failed = 0;
+    d->dns_last_error[0] = '\0';
+    /* Resolver rules and exempt hosts must see the committed DoH/DoT host. */
+    apply_rules(d);
     log_line(d, MW_LOG_INFO, "dns settings changed over ipc: %s -> %s%s",
              d->dns_listen_text,
              d->dns_mode == 1 ? "DoH (HTTPS)" :
@@ -4060,41 +4481,155 @@ static mw_err set_dns_runtime(struct daemon *d, const char *listen,
     return MW_OK;
 }
 
-/* Turns the forwarder off (and gives DNS back). A failed restore aborts the
- * change so the still-pointed-at listener stays up for a retry. */
+/* Turns the forwarder off (and gives DNS back). Firewall rules are updated
+ * while the takeover is still active: if that fails nothing was stopped yet,
+ * so the transaction returns with the old takeover/listener intact. If the
+ * subsequent stop fails, the firewall config is restored to the retained
+ * takeover snapshot so system DNS, status and firewall rules stay aligned. */
 static mw_err clear_dns_runtime(struct daemon *d)
 {
-    mw_err rc = stop_takeover(d);
+    int old_nft_takeover = d->nft_cfg.dns_takeover;
+    mw_err rc;
 
+    d->dns_last_error[0] = '\0';
+    d->nft_cfg.dns_takeover = 0;
+    rc = sync_fw_config(d);
     if (rc != MW_OK) {
+        d->nft_cfg.dns_takeover = old_nft_takeover;
+        d->dns_rollback_failed = 1;
         log_line(d, MW_LOG_ERROR,
-                 "dns: cannot release the takeover; the forwarder stays up");
+                 "dns: cannot remove firewall takeover rules: %s",
+                 mw_strerror(rc));
+        dns_set_error(d, "firewall ruleset update failed: %s",
+                      mw_strerror(rc));
         return rc;
     }
-    mw_dns_close(d->dns);
-    d->dns = NULL;
+    rc = stop_takeover(d);
+    if (rc != MW_OK) {
+        mw_err fw_rc;
+
+        int prev_nft = d->nft_cfg.dns_takeover;
+
+        log_line(d, MW_LOG_ERROR,
+                 "dns: cannot release the takeover; the forwarder stays up");
+        dns_set_error(d, "disable rollback incomplete: %s", mw_strerror(rc));
+        d->nft_cfg.dns_takeover = old_nft_takeover;
+        fw_rc = sync_fw_config(d);
+        if (fw_rc != MW_OK) {
+            /* mw_ksctl_set_config restored the pre-restore controller/backend
+             * snapshot (firewall takeover 0); keep daemon fields matching it. */
+            d->nft_cfg.dns_takeover = prev_nft;
+            log_line(d, MW_LOG_ERROR,
+                     "dns: cannot restore firewall takeover rules after failed"
+                     " disable: %s", mw_strerror(fw_rc));
+            dns_set_error(d, "firewall restore failed after disable rollback:"
+                          " %s", mw_strerror(fw_rc));
+            d->dns_rollback_failed = 1;
+        }
+        return rc;
+    }
+    if (d->dns) {
+        mw_dns_close(d->dns);
+        d->dns = NULL;
+    }
+    dns_active_clear(d);
     d->dns_listen_text[0] = '\0';
     d->dns_upstream_text[0] = '\0';
     d->dns_doh_text[0] = '\0';
     d->dns_dot_text[0] = '\0';
     d->dns_takeover = 0;
-    d->nft_cfg.dns_takeover = 0;
+    d->dns_rollback_failed = 0;
+    d->dns_last_error[0] = '\0';
     log_line(d, MW_LOG_INFO, "dns forwarder stopped over ipc");
     return MW_OK;
 }
 
-static void reply_dns_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+static const char *dns_takeover_state_name(const struct dns_status_view *v)
 {
+    if (v->rollback_failed)
+        return "rollback_failed";
+    if (v->partial)
+        return "partial";
+    if (v->degraded)
+        return "degraded";
+    return "ok";
+}
+
+static void reply_dns_error(struct daemon *d, mw_ipc_conn *conn, uint64_t id,
+                            const char *message)
+{
+    struct dns_status_view v;
+    char esc_last[sizeof d->dns_last_error * 2 + 8];
     char buf[1024];
     int n;
 
+    dns_status_view(d, &v);
+    json_escape(esc_last, sizeof esc_last, d->dns_last_error,
+                strlen(d->dns_last_error));
+    n = snprintf(buf, sizeof buf,
+                 "{\"id\":%llu,\"ok\":0,\"error\":\"%s\","
+                 "\"rollback_failed\":%d,\"listener_active\":%d,"
+                 "\"takeover_active\":%d,\"requested_takeover\":%d,"
+                 "\"takeover_state\":\"%s\",\"last_error\":\"%s\"}",
+                 (unsigned long long)id, message, v.rollback_failed,
+                 d->dns != NULL, v.any_active, d->dns_takeover,
+                 dns_takeover_state_name(&v), esc_last);
+    if (n <= 0 || (size_t)n >= sizeof buf) {
+        reply_error(d, conn, id, message);
+        return;
+    }
+    send_reply(d, conn, buf, (size_t)n);
+}
+
+static void reply_dns_settings(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
+{
+    struct dns_status_view v;
+    char e_listen[sizeof d->dns_listen_text * 2 + 8];
+    char e_up[sizeof d->dns_upstream_text * 2 + 8];
+    char e_doh[sizeof d->dns_doh_text * 2 + 8];
+    char e_dot[sizeof d->dns_dot_text * 2 + 8];
+    char active_raw[sizeof d->dns_active_listen_text +
+                     sizeof d->dns_active_upstream_text +
+                     sizeof d->dns_active_doh_text +
+                     sizeof d->dns_active_dot_text + 32];
+    char e_active[sizeof active_raw * 2 + 8];
+    char e_last[sizeof d->dns_last_error * 2 + 8];
+    char buf[4096];
+    int n;
+
+    dns_status_view(d, &v);
+    json_escape(e_listen, sizeof e_listen, d->dns_listen_text,
+                strlen(d->dns_listen_text));
+    json_escape(e_up, sizeof e_up, d->dns_upstream_text,
+                strlen(d->dns_upstream_text));
+    json_escape(e_doh, sizeof e_doh, d->dns_doh_text,
+                strlen(d->dns_doh_text));
+    json_escape(e_dot, sizeof e_dot, d->dns_dot_text,
+                strlen(d->dns_dot_text));
+    json_escape(e_last, sizeof e_last, d->dns_last_error,
+                strlen(d->dns_last_error));
+    if (d->dns) {
+        (void)snprintf(active_raw, sizeof active_raw, "%d\n%s\n%s\n%s\n%s",
+                       d->dns_active_mode, d->dns_active_listen_text,
+                       d->dns_active_upstream_text, d->dns_active_doh_text,
+                       d->dns_active_dot_text);
+    } else {
+        active_raw[0] = '\0';
+    }
+    json_escape(e_active, sizeof e_active, active_raw, strlen(active_raw));
     n = snprintf(buf, sizeof buf,
                  "{\"id\":%llu,\"ok\":1,\"enabled\":%d,\"mode\":%d,"
                  "\"listening\":%d,\"takeover\":%d,\"listen\":\"%s\","
-                 "\"upstream\":\"%s\",\"doh\":\"%s\",\"dot\":\"%s\"}",
-                 (unsigned long long)id, d->dns != NULL, d->dns_mode,
-                 d->dns != NULL, d->takeover_active, d->dns_listen_text,
-                 d->dns_upstream_text, d->dns_doh_text, d->dns_dot_text);
+                 "\"upstream\":\"%s\",\"doh\":\"%s\",\"dot\":\"%s\","
+                 "\"requested_takeover\":%d,\"resolvconf_state\":%d,"
+                 "\"nm_state\":%d,\"resolved_state\":%d,"
+                 "\"takeover_active\":%d,\"takeover_state\":\"%s\","
+                 "\"active_config\":\"%s\",\"last_error\":\"%s\"}",
+                 (unsigned long long)id, d->dns_listen_text[0] != '\0',
+                 d->dns_mode, d->dns != NULL, v.legacy_takeover, e_listen,
+                 e_up, e_doh, e_dot, d->dns_takeover, v.resolvconf_state,
+                 v.nm_state, v.resolved_state, v.any_active,
+                 dns_takeover_state_name(&v), e_active, e_last);
     if (n <= 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "dns settings reply too large");
         return;
@@ -4121,7 +4656,7 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
     }
     if (!enabled) {
         if (clear_dns_runtime(d) != MW_OK) {
-            reply_error(d, conn, id, "cannot stop dns forwarder");
+            reply_dns_error(d, conn, id, "cannot stop dns forwarder");
             return;
         }
         save_config(d);
@@ -4143,7 +4678,7 @@ static void handle_dns_settings(struct daemon *d, mw_ipc_conn *conn,
     rc = set_dns_runtime(d, listen, (int)mode, upstream, doh, dot,
                          (int)takeover);
     if (rc != MW_OK) {
-        reply_error(d, conn, id, "cannot change dns settings");
+        reply_dns_error(d, conn, id, "cannot change dns settings");
         return;
     }
     save_config(d);
@@ -4411,30 +4946,6 @@ static void handle_appearance_settings(struct daemon *d, mw_ipc_conn *conn,
     reply_ok(d, conn, id);
 }
 
-static mw_err apply_resolved(struct daemon *d, const char *when)
-{
-    unsigned changed = 0;
-    mw_err rc;
-
-    if (!d->resolved)
-        return MW_OK;
-    rc = mw_resolved_apply(d->resolved, &changed);
-    if (rc != MW_OK) {
-        if (!d->resolved_warned)
-            log_line(d, MW_LOG_WARN,
-                     "resolved: resolvectl could not make the forwarder its DNS"
-                     " server (resolved absent, or the call refused)");
-        d->resolved_warned = 1;
-        return rc;
-    }
-    d->resolved_warned = 0;
-    if (changed > 0)
-        log_line(d, MW_LOG_INFO,
-                 "resolved: %u interface(s) now use the forwarder (%s)",
-                 changed, when);
-    return MW_OK;
-}
-
 /* Closes every pending IPC connection whose request or queued-output deadline
  * has passed. Called on every loop pass, including poll timeouts: a silent
  * client must not hold one of the bounded slots forever. */
@@ -4463,46 +4974,73 @@ static void reap_pending(struct daemon *d)
     }
 }
 
-/* Creates /run/<slug> when missing (direct/manual starts) and validates any
- * pre-existing directory before using it for the product lock: a directory,
- * not a symlink, owned by root or the daemon user and not group/world
- * writable. Returns 0 on success and leaves errno set on failure. */
-static int prepare_runtime_dir(const char *dir)
+/* Creates /run/<slug> when missing (direct/manual starts), opens it
+ * descriptor-relative and validates the directory before returning the open
+ * fd for lock setup: a directory, not a symlink, owned by root or the daemon
+ * user, no group write and no access for others (0750 or tighter). */
+static int prepare_runtime_dir(int *out_fd)
 {
     struct stat st;
-    int fd;
-    int created = 0;
+    int run_fd;
+    int dir_fd;
 
-    if (mkdir(dir, 0750) == 0) {
-        created = 1;
-    } else if (errno != EEXIST) {
+    if (!out_fd)
         return -1;
-    }
-    fd = open(dir, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0)
+    *out_fd = -1;
+    run_fd = open("/run", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (run_fd < 0)
         return -1;
-    if (fstat(fd, &st) != 0 || !S_ISDIR(st.st_mode) ||
-        (st.st_uid != 0 && st.st_uid != geteuid()) ||
-        (st.st_mode & 0022) != 0) {
-        close(fd);
-        errno = EPERM;
-        return -1;
-    }
-    if (created && fchmod(fd, 0750) != 0) {
+    {
+        mode_t old_mask = umask(0);
+        int mrc = mkdirat(run_fd, MW_PRODUCT_SLUG, 0750);
         int saved = errno;
 
-        close(fd);
+        (void)umask(old_mask);
+        if (mrc != 0 && saved != EEXIST) {
+            (void)close(run_fd);
+            errno = saved;
+            return -1;
+        }
+    }
+    dir_fd = openat(run_fd, MW_PRODUCT_SLUG,
+                    O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dir_fd < 0) {
+        int saved = errno;
+
+        (void)close(run_fd);
         errno = saved;
         return -1;
     }
-    close(fd);
+    (void)close(run_fd);
+    if (fstat(dir_fd, &st) != 0 || !S_ISDIR(st.st_mode) ||
+        (st.st_uid != 0 && st.st_uid != geteuid()) ||
+        (st.st_mode & 07000) != 0) {
+        (void)close(dir_fd);
+        errno = EPERM;
+        return -1;
+    }
+    /* Migrate a directory created by older builds with mode 0755 to 0750,
+     * then enforce the current no-other-access/no-group-write contract. */
+    if ((st.st_mode & 07777) == 0755) {
+        if (fchmod(dir_fd, 0750) != 0 || fstat(dir_fd, &st) != 0) {
+            (void)close(dir_fd);
+            errno = EPERM;
+            return -1;
+        }
+    }
+    if ((st.st_mode & 0027) != 0) {
+        (void)close(dir_fd);
+        errno = EPERM;
+        return -1;
+    }
+    *out_fd = dir_fd;
     return 0;
 }
 
 /* Releases everything acquired after the instance lock and reverts any
  * system DNS/timezone state already applied (system_changed). The process is
- * exiting, so a failed restore is logged and its handles are freed here rather
- * than leaked; the on-disk backup still recovers the next start. */
+ * exiting, so unresolved restore handles are logged and then released to stay
+ * leak-free; the on-disk backup/state remains the next start's retry handle. */
 static void startup_cleanup(struct daemon *d, int lock_fd, int signal_fd,
                             int system_changed)
 {
@@ -4522,7 +5060,7 @@ static void startup_cleanup(struct daemon *d, int lock_fd, int signal_fd,
         }
         mw_nm_free(&d->nm);
         mw_rc_free(&d->resolvconf);
-        d->takeover_active = 0;
+        d->resolvconf_active = 0;
     }
     if (signal_fd >= 0)
         (void)close(signal_fd);
@@ -4532,6 +5070,11 @@ static void startup_cleanup(struct daemon *d, int lock_fd, int signal_fd,
     }
     mw_dns_close(d->dns);
     d->dns = NULL;
+    dns_active_clear(d);
+    if (d->runtime_dir_fd >= 0) {
+        (void)close(d->runtime_dir_fd);
+        d->runtime_dir_fd = -1;
+    }
     if (d->fw) {
         mw_fw_close(d->fw);
         d->fw = NULL;
@@ -4552,6 +5095,7 @@ int main(int argc, char **argv)
     mw_public_ip expected = {0};
     int expected_set = 0;
     char default_socket[128];
+    int default_socket_used = 0;
     char default_log[128];
     char default_profiles[128];
     char default_rules[128];
@@ -4576,6 +5120,8 @@ int main(int argc, char **argv)
     mw_err rc;
 
     memset(&d, 0, sizeof d);
+    d.runtime_dir_fd = -1;
+    d.resolvconf.dir_fd = -1;
     d.check_interval_ms = MW_CHECK_INTERVAL_MS;
     d.fw_backend = "nft";
     d.daemon_euid = geteuid();
@@ -4836,6 +5382,7 @@ int main(int argc, char **argv)
             return EXIT_FAILURE;
         }
         socket_path = default_socket;
+        default_socket_used = 1;
     }
     /* Acquire the instance lock before opening DNS or applying firewall
      * rules. A duplicate must have no system-side effects. */
@@ -4845,6 +5392,7 @@ int main(int argc, char **argv)
                              MW_PRODUCT_SLUG);
         int lock_n = snprintf(lock_path, sizeof lock_path, "%s/daemon.lock",
                               run_dir);
+        int runtime_fd = -1;
 
         if (dir_n < 0 || (size_t)dir_n >= sizeof run_dir || lock_n < 0 ||
             (size_t)lock_n >= sizeof lock_path) {
@@ -4853,7 +5401,7 @@ int main(int argc, char **argv)
             mw_geodb_close(d.geodb);
             return EXIT_FAILURE;
         }
-        if (prepare_runtime_dir(run_dir) != 0) {
+        if (prepare_runtime_dir(&runtime_fd) != 0) {
             fprintf(stderr,
                     "%s-daemon: cannot prepare runtime directory %s: %s"
                     " (create it as root or the daemon user with mode 0750)\n",
@@ -4861,31 +5409,112 @@ int main(int argc, char **argv)
             mw_geodb_close(d.geodb);
             return EXIT_FAILURE;
         }
-        lock_fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW,
-                       0660);
+        d.runtime_dir_fd = runtime_fd;
+        {
+            mode_t old_mask = umask(0);
+
+            lock_fd = openat(runtime_fd, "daemon.lock",
+                             O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW |
+                                 O_NONBLOCK,
+                             0600);
+            (void)umask(old_mask);
+        }
+        if (lock_fd < 0 && errno == EACCES) {
+            /* An older build created a 0400/0200 lock under restrictive
+             * umask. Open it read-only or write-only, validate/migrate the
+             * inode, then reopen normally. */
+            int mfd = openat(runtime_fd, "daemon.lock",
+                             O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+
+            if (mfd < 0 && errno == EACCES)
+                mfd = openat(runtime_fd, "daemon.lock",
+                             O_WRONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+            if (mfd >= 0) {
+                struct stat mst;
+                mode_t mmode;
+
+                if (fstat(mfd, &mst) == 0 && S_ISREG(mst.st_mode) &&
+                    (mst.st_uid == 0 || mst.st_uid == geteuid()) &&
+                    mst.st_nlink == 1 && (mst.st_mode & 07000) == 0) {
+                    mmode = (mode_t)(mst.st_mode & 0777);
+                    if ((mmode == 0400 || mmode == 0200 || mmode == 0600 ||
+                         mmode == 0640 || mmode == 0660) &&
+                        fchmod(mfd, 0600) == 0) {
+                        mode_t restore_mask = umask(0);
+
+                        lock_fd = openat(runtime_fd, "daemon.lock",
+                                         O_CREAT | O_RDWR | O_CLOEXEC |
+                                             O_NOFOLLOW | O_NONBLOCK,
+                                         0600);
+                        (void)umask(restore_mask);
+                    }
+                }
+                (void)close(mfd);
+            }
+        }
         if (lock_fd < 0) {
             fprintf(stderr, "%s-daemon: cannot open lock file %s: %s\n",
                     MW_PRODUCT_SLUG, lock_path, strerror(errno));
+            (void)close(runtime_fd);
+            d.runtime_dir_fd = -1;
             mw_geodb_close(d.geodb);
             return EXIT_FAILURE;
         }
         {
             struct stat st;
+            mode_t mode;
+            int migratable;
 
-            if (fstat(lock_fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+            if (fstat(lock_fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+                (st.st_uid != 0 && st.st_uid != geteuid()) ||
+                (st.st_mode & 07000) != 0 || st.st_nlink != 1) {
                 fprintf(stderr,
-                        "%s-daemon: lock path %s is not a regular file\n",
+                        "%s-daemon: lock file %s must be a regular 0600 file"
+                        " owned by root or the daemon user\n",
                         MW_PRODUCT_SLUG, lock_path);
                 (void)close(lock_fd);
+                lock_fd = -1;
+                (void)close(runtime_fd);
+                d.runtime_dir_fd = -1;
+                mw_geodb_close(d.geodb);
+                return EXIT_FAILURE;
+            }
+            mode = (mode_t)(st.st_mode & 0777);
+            /* Migrate locks created by older builds (0660 subject to umask
+             * gave 0640) or a restrictive-umask creation; tighten to 0600
+             * before validating. Other broad modes are still rejected. */
+            migratable = mode == 0600 || mode == 0640 || mode == 0660 ||
+                         mode == 0400 || mode == 0200;
+            if (!migratable || fchmod(lock_fd, 0600) != 0 ||
+                fstat(lock_fd, &st) != 0 || !S_ISREG(st.st_mode) ||
+                (st.st_uid != 0 && st.st_uid != geteuid()) ||
+                (st.st_mode & 0777) != 0600 || st.st_nlink != 1) {
+                fprintf(stderr,
+                        "%s-daemon: lock file %s must be a regular 0600 file"
+                        " owned by root or the daemon user\n",
+                        MW_PRODUCT_SLUG, lock_path);
+                (void)close(lock_fd);
+                lock_fd = -1;
+                (void)close(runtime_fd);
+                d.runtime_dir_fd = -1;
                 mw_geodb_close(d.geodb);
                 return EXIT_FAILURE;
             }
         }
         if (flock(lock_fd, LOCK_EX | LOCK_NB) != 0) {
-            fprintf(stderr,
-                    "%s-daemon: another instance is already running "
-                    "(lock %s)\n", MW_PRODUCT_SLUG, lock_path);
+            int saved = errno;
+
+            if (saved == EWOULDBLOCK || saved == EAGAIN)
+                fprintf(stderr,
+                        "%s-daemon: another instance is already running "
+                        "(lock %s)\n", MW_PRODUCT_SLUG, lock_path);
+            else
+                fprintf(stderr, "%s-daemon: cannot lock %s: %s\n",
+                        MW_PRODUCT_SLUG, lock_path, strerror(saved));
             (void)close(lock_fd);
+            lock_fd = -1;
+            (void)close(runtime_fd);
+            d.runtime_dir_fd = -1;
             mw_geodb_close(d.geodb);
             return EXIT_FAILURE;
         }
@@ -5115,10 +5744,24 @@ int main(int argc, char **argv)
         return EXIT_FAILURE;
     }
 
-    if (mw_ipc_server_open(socket_path, &d.server) != MW_OK) {
-        log_line(&d, MW_LOG_ERROR, "cannot open socket %s", socket_path);
-        startup_cleanup(&d, lock_fd, signal_fd, 1);
-        return EXIT_FAILURE;
+    {
+        int opened;
+
+        if (default_socket_used && d.runtime_dir_fd >= 0 &&
+            strcmp(socket_path, default_socket) == 0)
+            opened = mw_ipc_server_open_at(d.runtime_dir_fd, "daemon.sock",
+                                           socket_path, &d.server) == MW_OK;
+        else
+            opened = mw_ipc_server_open(socket_path, &d.server) == MW_OK;
+        if (!opened) {
+            log_line(&d, MW_LOG_ERROR, "cannot open socket %s", socket_path);
+            startup_cleanup(&d, lock_fd, signal_fd, 1);
+            return EXIT_FAILURE;
+        }
+    }
+    if (d.runtime_dir_fd >= 0) {
+        (void)close(d.runtime_dir_fd);
+        d.runtime_dir_fd = -1;
     }
     if (mw_netmon_open(&d.netmon) != MW_OK) {
         d.netmon = NULL; /* periodic checks still work */
@@ -5145,16 +5788,29 @@ int main(int argc, char **argv)
                                                     d.dns_upstream_text);
 
     /* Last step that can still change the system, and after everything that
-     * can fail fatally: a resolv.conf we cannot manage is an error in the log,
-     * not a reason to stop protecting the machine. A partial takeover keeps
-     * its handles so shutdown cleanup can retry the restore. */
+     * can fail fatally. Policy: continue startup with explicit degraded/partial
+     * state rather than exiting with fail-closed firewall rules but no control
+     * plane. Immediately attempt rollback; if that fails, retain all retry
+     * handles and expose the residual component states over IPC/selftest. */
     if (d.dns_takeover) {
         mw_err trc = start_takeover(&d);
 
-        if (trc != MW_OK)
+        if (trc != MW_OK) {
             log_line(&d, MW_LOG_ERROR,
-                     "dns takeover incomplete: %s; partial state is kept for"
-                     " cleanup", mw_strerror(trc));
+                     "dns takeover incomplete: %s; continuing with degraded"
+                     " state", mw_strerror(trc));
+            dns_set_error(&d, "startup takeover failed: %s", mw_strerror(trc));
+            if (stop_takeover(&d) != MW_OK) {
+                d.dns_rollback_failed = 1;
+                log_line(&d, MW_LOG_ERROR,
+                         "dns startup rollback incomplete; partial takeover"
+                         " retained for retry");
+            } else {
+                log_line(&d, MW_LOG_WARN,
+                         "dns startup takeover rolled back; forwarder stays up,"
+                         " takeover remains not fully applied");
+            }
+        }
     }
 
     /* The ruleset is in place (or deliberately off): let the boot continue. */
@@ -5406,7 +6062,8 @@ int main(int argc, char **argv)
             if (mw_netmon_poll(d.netmon, &events) != MW_OK) {
                 log_line(&d, MW_LOG_WARN, "netlink monitor failed");
             } else {
-                if ((events & (MW_NET_EVENT_LINK | MW_NET_EVENT_ROUTE)) != 0)
+                if ((events & (MW_NET_EVENT_LINK | MW_NET_EVENT_ROUTE)) != 0 &&
+                    d.resolved && !d.resolved_restore_pending)
                     apply_resolved(&d, "link change");
                 if (events != 0 && d.endpoint_count > 0)
                     d.next_check = mono_ms() + MW_EVENT_DELAY_MS;
@@ -5452,7 +6109,7 @@ int main(int argc, char **argv)
     }
     mw_nm_free(&d.nm);
     mw_rc_free(&d.resolvconf);
-    d.takeover_active = 0;
+    d.resolvconf_active = 0;
     /* Timezone auto-revert (M8.2): put the original zone back unless the
      * user turned that off; on failure the persisted keys retry next start. */
     if (d.tz_revert_on_exit)
@@ -5463,6 +6120,7 @@ int main(int argc, char **argv)
                  "restored at next start",
                  d.tz.applied);
     mw_dns_close(d.dns);
+    dns_active_clear(&d);
     mw_ipc_server_close(d.server);
     mw_geodb_close(d.geodb);
     if (d.ks_enabled) {
@@ -5478,6 +6136,8 @@ int main(int argc, char **argv)
     (void)mw_history_lock(&d.history); /* wipe the key before the process ends */
     log_line(&d, MW_LOG_INFO, "stopped");
     mw_eventlog_close(d.events);
+    if (d.runtime_dir_fd >= 0)
+        (void)close(d.runtime_dir_fd);
     if (lock_fd >= 0)
         (void)close(lock_fd);
     return exit_code;

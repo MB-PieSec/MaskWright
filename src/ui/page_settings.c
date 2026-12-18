@@ -335,8 +335,42 @@ static void dns_tab(cui_ctx *ui, const char *socket_path,
             cui_alert(ui, text.dns_unavailable, .tone = CUI_TONE_DANGER);
         } else {
             bool on = dns->enabled != 0;
-            bool take = dns->takeover != 0;
+            bool take = dns->requested_takeover != 0;
             int mode = dns->mode;
+            const char *state = dns->takeover_state[0] ? dns->takeover_state
+                                                       : "ok";
+            const char *state_text = strcmp(state, "rollback_failed") == 0
+                                         ? text.dns_state_rollback_failed
+                                     : strcmp(state, "partial") == 0
+                                         ? text.dns_state_partial
+                                     : strcmp(state, "degraded") == 0
+                                         ? text.dns_state_degraded
+                                         : text.dns_state_ok;
+            char status_line[320];
+
+            (void)snprintf(status_line, sizeof status_line,
+                           text.dns_status_format, state_text,
+                           dns->resolvconf_state, dns->nm_state,
+                           dns->resolved_state, dns->listening);
+            note(ui, status_line, strcmp(state, "ok") != 0);
+            if (dns->last_error[0]) {
+                (void)snprintf(status_line, sizeof status_line,
+                               text.dns_last_error_format, dns->last_error);
+                note(ui, status_line, 1);
+            }
+            if (strcmp(state, "ok") != 0 && dns->active_config[0]) {
+                char active_short[200];
+                size_t i;
+
+                (void)snprintf(active_short, sizeof active_short, "%.190s",
+                               dns->active_config);
+                for (i = 0; active_short[i] != '\0'; i++)
+                    if (active_short[i] == '\n')
+                        active_short[i] = ' ';
+                (void)snprintf(status_line, sizeof status_line,
+                               text.dns_active_config_format, active_short);
+                note(ui, status_line, 1);
+            }
 
             if (cui_switch(ui, text.dns_enable, &on, .description = NULL)) {
                 dns->enabled = on ? 1 : 0;
@@ -373,20 +407,20 @@ static void dns_tab(cui_ctx *ui, const char *socket_path,
                 }
                 if (cui_switch(ui, text.dns_takeover, &take,
                                .description = NULL)) {
-                    dns->takeover = take ? 1 : 0;
+                    dns->requested_takeover = take ? 1 : 0;
                     dns->dirty = 1;
                 }
-                note(ui, dns->takeover ? text.dns_takeover_hint
-                                       : text.dns_takeover_off_hint,
-                     !dns->takeover);
+                note(ui, dns->requested_takeover ? text.dns_takeover_hint
+                                                 : text.dns_takeover_off_hint,
+                     !dns->requested_takeover);
             }
             if (apply_row(ui, text.dns_save, dns->dirty)) {
-                save_done(ui, write_dns_settings(socket_path, dns),
-                          text.dns_saved, text.dns_invalid,
+                int save_rc = write_dns_settings(socket_path, dns);
+
+                save_done(ui, save_rc, text.dns_saved, text.dns_invalid,
                           text.dns_unavailable, &dns->dirty, &dns->notice,
                           &dns->notice_tone);
-                if (dns->dirty == 0)
-                    (void)read_dns_settings(socket_path, dns, 1);
+                (void)read_dns_settings(socket_path, dns, dns->dirty == 0);
             }
             if (dns->notice)
                 cui_alert(ui, dns->notice, .tone = dns->notice_tone);

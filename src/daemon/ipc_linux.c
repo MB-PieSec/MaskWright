@@ -14,11 +14,21 @@
 #include <string.h>
 #include <poll.h>
 #include <time.h>
+#include <sys/file.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/un.h>
 #include <unistd.h>
+
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1u << 0)
+#endif
+#ifndef RENAME_EXCHANGE
+#define RENAME_EXCHANGE (1u << 1)
+#endif
 
 #define MW_IPC_HEADER   6u
 #define MW_IPC_BACKLOG  16
@@ -27,7 +37,15 @@
 
 struct mw_ipc_server {
     int fd;
+    int dir_fd;
+    dev_t sock_dev;
+    ino_t sock_ino;
+    int sock_ino_set;
+    dev_t parent_dev;
+    ino_t parent_ino;
+    int parent_set;
     char path[MW_IPC_SUN_MAX];
+    char name[MW_IPC_SUN_MAX];
 };
 
 struct mw_ipc_conn {
@@ -193,92 +211,613 @@ mw_err mw_ipc_default_path(char *buf, size_t len)
     return MW_OK;
 }
 
-mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out)
+static int dup_cloexec(int fd)
+{
+    return fcntl(fd, F_DUPFD_CLOEXEC, 0);
+}
+
+static int path_matches_socket_at(int dir_fd, const char *name,
+                                  const struct stat *want)
+{
+    struct stat st;
+
+    return fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+           S_ISSOCK(st.st_mode) && st.st_dev == want->st_dev &&
+           st.st_ino == want->st_ino;
+}
+
+static int path_matches_socket(const char *path, const struct stat *want)
+{
+    struct stat st;
+
+    return lstat(path, &st) == 0 && S_ISSOCK(st.st_mode) &&
+           st.st_dev == want->st_dev && st.st_ino == want->st_ino;
+}
+
+/* Split a socket path into its parent directory and final component.
+ * Returns 0 and rejects empty paths/components, "." and ".." components. */
+static int split_parent_path(const char *path, char *dirbuf, size_t cap,
+                             const char **base)
+{
+    const char *slash;
+    size_t dlen;
+
+    if (!path || path[0] == '\0')
+        return 0;
+    slash = strrchr(path, '/');
+    if (!slash) {
+        if (strcmp(path, ".") == 0 || strcmp(path, "..") == 0)
+            return 0;
+        if (cap < 2)
+            return 0;
+        dirbuf[0] = '.';
+        dirbuf[1] = '\0';
+        *base = path;
+        return 1;
+    }
+    *base = slash + 1;
+    if ((*base)[0] == '\0' || strcmp(*base, ".") == 0 ||
+        strcmp(*base, "..") == 0)
+        return 0;
+    if (slash == path) {
+        if (cap < 2)
+            return 0;
+        dirbuf[0] = '/';
+        dirbuf[1] = '\0';
+        return 1;
+    }
+    dlen = (size_t)(slash - path);
+    if (dlen + 1 > cap)
+        return 0;
+    memcpy(dirbuf, path, dlen);
+    dirbuf[dlen] = '\0';
+    return 1;
+}
+
+static mw_err server_open_common(const char *bind_path,
+                                 const char *display_path, int dir_fd,
+                                 const char *name, mw_ipc_server **out)
 {
     struct sockaddr_un addr;
     socklen_t addr_len;
     mw_ipc_server *server;
     struct stat st;
-    size_t path_len;
-    int fd;
+    size_t path_len = strlen(bind_path);
+    int fd = -1;
     int bound = 0;
     mode_t old_umask;
 
-    if (!path || !out)
-        return MW_ERR_INVALID;
-    *out = NULL;
-    path_len = strlen(path);
     if (path_len == 0 || path_len >= MW_IPC_SUN_MAX)
         return MW_ERR_RANGE;
-
     server = mw_calloc(1, sizeof *server);
     if (!server)
         return MW_ERR_NOMEM;
     server->fd = -1;
-
+    server->dir_fd = -1;
     fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) {
         fprintf(stderr, "%s-ipc: socket: %s\n",
                 MW_PRODUCT_SLUG, strerror(errno));
         goto fail;
     }
-    make_addr(path, path_len, &addr, &addr_len);
+    make_addr(bind_path, path_len, &addr, &addr_len);
 
     /* Remove a stale socket from a previous run, but never delete a regular
      * file or anything else that happens to sit at the path. */
-    if (lstat(path, &st) == 0) {
-        if (!S_ISSOCK(st.st_mode)) {
-            fprintf(stderr, "%s-ipc: %s exists and is not a socket\n",
-                    MW_PRODUCT_SLUG, path);
+    if (dir_fd >= 0) {
+        if (fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+            if (!S_ISSOCK(st.st_mode)) {
+                fprintf(stderr, "%s-ipc: %s exists and is not a socket\n",
+                        MW_PRODUCT_SLUG, display_path);
+                goto fail;
+            }
+            if (unlinkat(dir_fd, name, 0) != 0) {
+                fprintf(stderr, "%s-ipc: unlink stale %s: %s\n",
+                        MW_PRODUCT_SLUG, display_path, strerror(errno));
+                goto fail;
+            }
+        } else if (errno != ENOENT) {
+            fprintf(stderr, "%s-ipc: stat %s: %s\n",
+                    MW_PRODUCT_SLUG, display_path, strerror(errno));
             goto fail;
         }
-        if (unlink(path) != 0) {
-            fprintf(stderr, "%s-ipc: unlink stale %s: %s\n",
-                    MW_PRODUCT_SLUG, path, strerror(errno));
+    } else {
+        if (lstat(bind_path, &st) == 0) {
+            if (!S_ISSOCK(st.st_mode)) {
+                fprintf(stderr, "%s-ipc: %s exists and is not a socket\n",
+                        MW_PRODUCT_SLUG, display_path);
+                goto fail;
+            }
+            if (unlink(bind_path) != 0) {
+                fprintf(stderr, "%s-ipc: unlink stale %s: %s\n",
+                        MW_PRODUCT_SLUG, display_path, strerror(errno));
+                goto fail;
+            }
+        } else if (errno != ENOENT) {
+            fprintf(stderr, "%s-ipc: stat %s: %s\n",
+                    MW_PRODUCT_SLUG, display_path, strerror(errno));
             goto fail;
         }
-    } else if (errno != ENOENT) {
-        fprintf(stderr, "%s-ipc: stat %s: %s\n",
-                MW_PRODUCT_SLUG, path, strerror(errno));
-        goto fail;
     }
     /* Bind under a restrictive umask so the socket is never visible with
      * wider permissions than 0660, then set the mode on the fd itself
      * (never by path: a swapped symlink must not redirect a root chmod).
-     * Any failure after bind removes the path again. The lstat/unlink
-     * above still races a hostile replacement in a shared directory,
-     * bounded by the runtime directory not being group-writable. */
+     * Any failure after bind removes the entry again. */
     old_umask = umask(0117);
     if (bind(fd, (struct sockaddr *)&addr, addr_len) != 0) {
         fprintf(stderr, "%s-ipc: bind %s: %s\n",
-                MW_PRODUCT_SLUG, path, strerror(errno));
+                MW_PRODUCT_SLUG, display_path, strerror(errno));
         (void)umask(old_umask);
         goto fail;
     }
     (void)umask(old_umask);
     bound = 1;
+    {
+        struct stat pst;
+
+        if ((dir_fd >= 0 ? fstatat(dir_fd, name, &pst, AT_SYMLINK_NOFOLLOW)
+                         : lstat(bind_path, &pst)) != 0 ||
+            !S_ISSOCK(pst.st_mode)) {
+            fprintf(stderr, "%s-ipc: cannot verify bound %s\n",
+                    MW_PRODUCT_SLUG, display_path);
+            goto fail;
+        }
+        server->sock_dev = pst.st_dev;
+        server->sock_ino = pst.st_ino;
+        server->sock_ino_set = 1;
+    }
     if (fchmod(fd, 0660) != 0) {
         fprintf(stderr, "%s-ipc: fchmod %s: %s\n",
-                MW_PRODUCT_SLUG, path, strerror(errno));
+                MW_PRODUCT_SLUG, display_path, strerror(errno));
         goto fail;
     }
     if (listen(fd, MW_IPC_BACKLOG) != 0) {
         fprintf(stderr, "%s-ipc: listen %s: %s\n",
-                MW_PRODUCT_SLUG, path, strerror(errno));
+                MW_PRODUCT_SLUG, display_path, strerror(errno));
         goto fail;
     }
+    if (dir_fd >= 0) {
+        server->dir_fd = dup_cloexec(dir_fd);
+        if (server->dir_fd < 0 ||
+            strlen(name) >= sizeof server->name) {
+            fprintf(stderr, "%s-ipc: cannot retain runtime dir for %s: %s\n",
+                    MW_PRODUCT_SLUG, display_path, strerror(errno));
+            goto fail;
+        }
+        memcpy(server->name, name, strlen(name) + 1);
+    }
+    if (dir_fd < 0) {
+        char dirbuf[MW_IPC_SUN_MAX];
+        const char *base = NULL;
+        struct stat pst;
+        int pfd;
 
+        if (!split_parent_path(bind_path, dirbuf, sizeof dirbuf, &base)) {
+            fprintf(stderr, "%s-ipc: invalid path %s\n",
+                    MW_PRODUCT_SLUG, display_path);
+            goto fail;
+        }
+        pfd = open(dirbuf, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        if (pfd < 0 || fstat(pfd, &pst) != 0) {
+            fprintf(stderr, "%s-ipc: cannot retain parent dir for %s: %s\n",
+                    MW_PRODUCT_SLUG, display_path, strerror(errno));
+            if (pfd >= 0)
+                (void)close(pfd);
+            goto fail;
+        }
+        (void)close(pfd);
+        server->parent_dev = pst.st_dev;
+        server->parent_ino = pst.st_ino;
+        server->parent_set = 1;
+    }
     server->fd = fd;
-    memcpy(server->path, path, path_len + 1);
+    memcpy(server->path, display_path, strlen(display_path) + 1);
     *out = server;
     return MW_OK;
 
 fail:
-    if (bound)
-        (void)unlink(path);
+    if (bound && server && server->sock_ino_set) {
+        struct stat want;
+
+        want.st_dev = server->sock_dev;
+        want.st_ino = server->sock_ino;
+        if (dir_fd >= 0) {
+            if (path_matches_socket_at(dir_fd, name, &want))
+                (void)unlinkat(dir_fd, name, 0);
+        } else if (path_matches_socket(bind_path, &want)) {
+            (void)unlink(bind_path);
+        }
+    }
+    if (server && server->dir_fd >= 0)
+        (void)close(server->dir_fd);
     if (fd >= 0)
         close(fd);
     free(server);
+    return MW_ERR_IO;
+}
+
+mw_err mw_ipc_server_open(const char *path, mw_ipc_server **out)
+{
+    if (!path || !out)
+        return MW_ERR_INVALID;
+    *out = NULL;
+    if (strlen(path) == 0 || strlen(path) >= MW_IPC_SUN_MAX)
+        return MW_ERR_RANGE;
+    return server_open_common(path, path, -1, NULL, out);
+}
+
+static int rename2_at(int olddfd, const char *oldname, int newdfd,
+                      const char *newname, unsigned flags)
+{
+    return (int)syscall(SYS_renameat2, olddfd, oldname, newdfd, newname,
+                        flags);
+}
+
+static int temp_socket_name(char *out, size_t cap)
+{
+    unsigned char rnd[8];
+    size_t off = 0, i;
+    char hex[17];
+    static const char digits[] = "0123456789abcdef";
+    int n;
+
+    while (off < sizeof rnd) {
+        ssize_t got = getrandom(rnd + off, sizeof rnd - off, 0);
+
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got <= 0)
+            return 0;
+        off += (size_t)got;
+    }
+    for (i = 0; i < sizeof rnd; i++) {
+        hex[i * 2] = digits[rnd[i] >> 4];
+        hex[i * 2 + 1] = digits[rnd[i] & 0x0f];
+    }
+    hex[sizeof rnd * 2] = '\0';
+    n = snprintf(out, cap, ".%s-sock-%ld-%s", MW_PRODUCT_SLUG,
+                 (long)getpid(), hex);
+    return n > 0 && (size_t)n < cap;
+}
+
+/* Descriptor-relative atomic publish: bind a private temp socket in the
+ * validated directory, listen on it, then publish it over the target with
+ * renameat2(NOREPLACE) when absent or EXCHANGE when replacing a stale socket.
+ * EXCHANGE moves the old entry to the temp name; verify it is still the exact
+ * socket we inspected before unlinking, otherwise swap back so a racing writer
+ * never loses a newer file. Falls back to the legacy path only on filesystems
+ * without renameat2 flags. */
+mw_err mw_ipc_server_open_at(int dir_fd, const char *name,
+                             const char *display_path, mw_ipc_server **out)
+{
+    struct sockaddr_un addr;
+    socklen_t addr_len;
+    mw_ipc_server *server = NULL;
+    const char *disp;
+    char tmp[64], bind_tmp[MW_IPC_SUN_MAX];
+    size_t name_len;
+    int fd = -1;
+    int attempt;
+    int published = 0;
+    int tmp_owned = 0;
+    int have_ours = 0;
+    int dir_locked = 0;
+    int ret;
+    mode_t old_umask;
+    struct stat ours, old_st, displaced_st;
+    int have_old_st = 0;
+    int have_displaced = 0;
+    int pending_swapback = 0;
+
+    if (!out)
+        return MW_ERR_INVALID;
+    *out = NULL;
+    if (dir_fd < 0 || !name || name[0] == '\0' || strchr(name, '/') ||
+        strcmp(name, ".") == 0 || strcmp(name, "..") == 0 ||
+        strlen(name) >= MW_IPC_SUN_MAX)
+        return MW_ERR_INVALID;
+    name_len = strlen(name);
+    disp = display_path && display_path[0] ? display_path : name;
+    if (strlen(disp) >= MW_IPC_SUN_MAX)
+        return MW_ERR_RANGE;
+    /* Cooperating socket creators serialize on the directory inode (the
+     * daemon additionally holds the product lock before reaching here).
+     * Nonblocking so a group member that can open the read-only directory
+     * cannot hang startup by squatting on the directory flock. */
+    if (flock(dir_fd, LOCK_EX | LOCK_NB) != 0)
+        return (errno == EWOULDBLOCK || errno == EAGAIN) ? MW_ERR_BUSY :
+                                                           MW_ERR_IO;
+    dir_locked = 1;
+    server = mw_calloc(1, sizeof *server);
+    if (!server)
+        goto fail;
+    server->fd = -1;
+    server->dir_fd = -1;
+    server->dir_fd = dup_cloexec(dir_fd);
+    if (server->dir_fd < 0)
+        goto fail;
+    if (name_len >= sizeof server->name) {
+        errno = ENAMETOOLONG;
+        goto fail;
+    }
+    memcpy(server->name, name, name_len + 1);
+    memcpy(server->path, disp, strlen(disp) + 1);
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0) {
+        fprintf(stderr, "%s-ipc: socket: %s\n",
+                MW_PRODUCT_SLUG, strerror(errno));
+        goto fail;
+    }
+    /* Bind/listen under a private temp name; retry a name collision. */
+    for (attempt = 0; attempt < 32; attempt++) {
+        int n;
+
+        if (!temp_socket_name(tmp, sizeof tmp))
+            goto fail;
+        n = snprintf(bind_tmp, sizeof bind_tmp, "/proc/self/fd/%d/%s", dir_fd,
+                     tmp);
+        if (n <= 0 || (size_t)n >= sizeof bind_tmp)
+            goto fail;
+        make_addr(bind_tmp, (size_t)n, &addr, &addr_len);
+        old_umask = umask(0117);
+        ret = bind(fd, (struct sockaddr *)&addr, addr_len);
+        (void)umask(old_umask);
+        if (ret == 0) {
+            /* A Linux AF_UNIX socket fd's fstat inode is its sockfs inode,
+             * not the filesystem dentry. Capture the temp path inode now and
+             * revalidate it before every rename/unlink/swap-back operation. */
+            if (fstatat(dir_fd, tmp, &ours, AT_SYMLINK_NOFOLLOW) != 0 ||
+                !S_ISSOCK(ours.st_mode)) {
+                fprintf(stderr, "%s-ipc: cannot verify temp socket for %s\n",
+                        MW_PRODUCT_SLUG, disp);
+                goto fail;
+            }
+            have_ours = 1;
+            tmp_owned = 1;
+            break;
+        }
+        if (errno != EADDRINUSE && errno != EEXIST) {
+            fprintf(stderr, "%s-ipc: bind %s: %s\n",
+                    MW_PRODUCT_SLUG, disp, strerror(errno));
+            goto fail;
+        }
+    }
+    if (!tmp_owned) {
+        fprintf(stderr, "%s-ipc: bind %s: cannot allocate temp socket\n",
+                MW_PRODUCT_SLUG, disp);
+        goto fail;
+    }
+    if (fchmod(fd, 0660) != 0) {
+        fprintf(stderr, "%s-ipc: fchmod %s: %s\n",
+                MW_PRODUCT_SLUG, disp, strerror(errno));
+        goto fail;
+    }
+    if (listen(fd, MW_IPC_BACKLOG) != 0) {
+        fprintf(stderr, "%s-ipc: listen %s: %s\n",
+                MW_PRODUCT_SLUG, disp, strerror(errno));
+        goto fail;
+    }
+
+    for (attempt = 0; attempt < 8; attempt++) {
+        struct stat st;
+
+        if (fstatat(dir_fd, name, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+            if (!S_ISSOCK(st.st_mode)) {
+                fprintf(stderr, "%s-ipc: %s exists and is not a socket\n",
+                        MW_PRODUCT_SLUG, disp);
+                errno = EEXIST;
+                goto fail;
+            }
+            if (!have_ours || !path_matches_socket_at(dir_fd, tmp, &ours)) {
+                /* Temp name was swapped by a racing writer; do not rename or
+                 * unlink the foreign entry. */
+                tmp_owned = 0;
+                fprintf(stderr, "%s-ipc: temp socket for %s was replaced\n",
+                        MW_PRODUCT_SLUG, disp);
+                errno = EBUSY;
+                goto fail;
+            }
+            old_st = st;
+            have_old_st = 1;
+            if (rename2_at(dir_fd, tmp, dir_fd, name, RENAME_EXCHANGE) != 0) {
+                int saved = errno;
+
+                if (saved == ENOSYS || saved == EINVAL)
+                    goto legacy_fallback;
+                if (saved == ENOENT)
+                    continue;
+                fprintf(stderr, "%s-ipc: replace %s: %s\n",
+                        MW_PRODUCT_SLUG, disp, strerror(saved));
+                goto fail;
+            }
+            /* Exchange put our socket at name and the displaced entry at tmp. */
+            tmp_owned = 0;
+            pending_swapback = 1;
+            {
+                struct stat moved, at_name;
+
+                if (fstatat(dir_fd, tmp, &moved, AT_SYMLINK_NOFOLLOW) == 0) {
+                    displaced_st = moved;
+                    have_displaced = 1;
+                }
+                if (!have_displaced ||
+                    fstatat(dir_fd, name, &at_name,
+                            AT_SYMLINK_NOFOLLOW) != 0) {
+                    fprintf(stderr, "%s-ipc: cannot verify %s publish\n",
+                            MW_PRODUCT_SLUG, disp);
+                    goto fail;
+                }
+                if (moved.st_dev != old_st.st_dev ||
+                    moved.st_ino != old_st.st_ino ||
+                    !S_ISSOCK(moved.st_mode)) {
+                    /* Target changed between inspection and exchange: fail
+                     * cleanup swaps back so the displaced entry is restored. */
+                    fprintf(stderr,
+                            "%s-ipc: raced replacement of %s; retry\n",
+                            MW_PRODUCT_SLUG, disp);
+                    errno = EBUSY;
+                    goto fail;
+                }
+                if (!have_ours || at_name.st_dev != ours.st_dev ||
+                    at_name.st_ino != ours.st_ino ||
+                    !S_ISSOCK(at_name.st_mode)) {
+                    /* A writer replaced name after our exchange. tmp is the
+                     * inspected old stale socket (safe to remove); our socket
+                     * is no longer published, so do not swap back over the
+                     * newer entry. */
+                    pending_swapback = 0;
+                    if (path_matches_socket_at(dir_fd, tmp, &old_st))
+                        (void)unlinkat(dir_fd, tmp, 0);
+                    have_old_st = 0;
+                    have_displaced = 0;
+                    fprintf(stderr,
+                            "%s-ipc: %s was replaced during publish\n",
+                            MW_PRODUCT_SLUG, disp);
+                    errno = EBUSY;
+                    goto fail;
+                }
+            }
+            if (!path_matches_socket_at(dir_fd, tmp, &old_st)) {
+                fprintf(stderr, "%s-ipc: stale socket %s changed before unlink\n",
+                        MW_PRODUCT_SLUG, disp);
+                errno = EBUSY;
+                goto fail;
+            }
+            if (unlinkat(dir_fd, tmp, 0) != 0) {
+                int saved = errno;
+
+                fprintf(stderr, "%s-ipc: unlink stale %s: %s\n",
+                        MW_PRODUCT_SLUG, disp, strerror(saved));
+                goto fail; /* fail cleanup swaps back and removes our socket */
+            }
+            pending_swapback = 0;
+            have_old_st = 0;
+            have_displaced = 0;
+            published = 1;
+            break;
+        }
+        if (errno != ENOENT) {
+            fprintf(stderr, "%s-ipc: stat %s: %s\n",
+                    MW_PRODUCT_SLUG, disp, strerror(errno));
+            goto fail;
+        }
+        if (!have_ours || !path_matches_socket_at(dir_fd, tmp, &ours)) {
+            tmp_owned = 0;
+            fprintf(stderr, "%s-ipc: temp socket for %s was replaced\n",
+                    MW_PRODUCT_SLUG, disp);
+            errno = EBUSY;
+            goto fail;
+        }
+        if (rename2_at(dir_fd, tmp, dir_fd, name, RENAME_NOREPLACE) == 0) {
+            if (!have_ours || !path_matches_socket_at(dir_fd, name, &ours)) {
+                fprintf(stderr, "%s-ipc: published %s was replaced\n",
+                        MW_PRODUCT_SLUG, disp);
+                errno = EBUSY;
+                goto fail;
+            }
+            tmp_owned = 0;
+            pending_swapback = 0;
+            have_old_st = 0;
+            published = 1;
+            break;
+        }
+        if (errno == ENOENT || errno == EEXIST)
+            continue; /* another writer appeared; inspect it on next pass */
+        if (errno == ENOSYS || errno == EINVAL)
+            goto legacy_fallback;
+        fprintf(stderr, "%s-ipc: publish %s: %s\n",
+                MW_PRODUCT_SLUG, disp, strerror(errno));
+        goto fail;
+    }
+    if (!published) {
+        fprintf(stderr, "%s-ipc: %s changed while publishing\n",
+                MW_PRODUCT_SLUG, disp);
+        errno = EBUSY;
+        goto fail;
+    }
+    server->fd = fd;
+    server->sock_dev = ours.st_dev;
+    server->sock_ino = ours.st_ino;
+    server->sock_ino_set = 1;
+    *out = server;
+    if (dir_locked)
+        (void)flock(dir_fd, LOCK_UN);
+    return MW_OK;
+
+legacy_fallback:
+    if (tmp_owned) {
+        if (have_ours && path_matches_socket_at(dir_fd, tmp, &ours))
+            (void)unlinkat(dir_fd, tmp, 0);
+        tmp_owned = 0;
+    }
+    if (fd >= 0) {
+        (void)close(fd);
+        fd = -1;
+    }
+    if (server && server->dir_fd >= 0) {
+        (void)close(server->dir_fd);
+        server->dir_fd = -1;
+    }
+    free(server);
+    {
+        int n = snprintf(bind_tmp, sizeof bind_tmp, "/proc/self/fd/%d/%s",
+                         dir_fd, name);
+        mw_err result;
+
+        if (n <= 0 || (size_t)n >= sizeof bind_tmp)
+            result = MW_ERR_RANGE;
+        else
+            result = server_open_common(bind_tmp, disp, dir_fd, name, out);
+        if (dir_locked)
+            (void)flock(dir_fd, LOCK_UN);
+        return result;
+    }
+
+fail:
+    if (pending_swapback) {
+        struct stat cur;
+        int name_ours = have_ours &&
+            path_matches_socket_at(dir_fd, name, &ours);
+        int tmp_displaced_ok = have_displaced &&
+            fstatat(dir_fd, tmp, &cur, AT_SYMLINK_NOFOLLOW) == 0 &&
+            cur.st_dev == displaced_st.st_dev &&
+            cur.st_ino == displaced_st.st_ino;
+
+        if (name_ours && tmp_displaced_ok &&
+            rename2_at(dir_fd, tmp, dir_fd, name, RENAME_EXCHANGE) == 0) {
+            if (have_ours && path_matches_socket_at(dir_fd, tmp, &ours))
+                tmp_owned = 1;
+        } else if (name_ours) {
+            /* Swap-back could not be proven safe: remove our socket from name
+             * only after re-verifying its inode; leave tmp untouched. */
+            if (have_ours && path_matches_socket_at(dir_fd, name, &ours))
+                (void)unlinkat(dir_fd, name, 0);
+        }
+        pending_swapback = 0;
+    }
+    if (tmp_owned) {
+        if (have_ours && path_matches_socket_at(dir_fd, tmp, &ours))
+            (void)unlinkat(dir_fd, tmp, 0);
+        tmp_owned = 0;
+    } else if (have_old_st) {
+        /* If tmp still names the exact inspected stale socket, removing it
+         * cannot delete a newer replacement. */
+        struct stat cur;
+
+        if (fstatat(dir_fd, tmp, &cur, AT_SYMLINK_NOFOLLOW) == 0 &&
+            cur.st_dev == old_st.st_dev && cur.st_ino == old_st.st_ino &&
+            S_ISSOCK(cur.st_mode))
+            (void)unlinkat(dir_fd, tmp, 0);
+    }
+    if (fd >= 0)
+        (void)close(fd);
+    if (server) {
+        if (server->dir_fd >= 0)
+            (void)close(server->dir_fd);
+        free(server);
+    }
+    if (dir_locked)
+        (void)flock(dir_fd, LOCK_UN);
     return MW_ERR_IO;
 }
 
@@ -348,8 +887,46 @@ void mw_ipc_server_close(mw_ipc_server *server)
         return;
     if (server->fd >= 0)
         close(server->fd);
-    if (server->path[0] != '\0')
-        unlink(server->path);
+    if (server->dir_fd >= 0) {
+        int locked = flock(server->dir_fd, LOCK_EX | LOCK_NB) == 0;
+        struct stat st;
+
+        if (locked && server->sock_ino_set && server->name[0] != '\0' &&
+            fstatat(server->dir_fd, server->name, &st,
+                    AT_SYMLINK_NOFOLLOW) == 0 &&
+            S_ISSOCK(st.st_mode) && st.st_dev == server->sock_dev &&
+            st.st_ino == server->sock_ino)
+            (void)unlinkat(server->dir_fd, server->name, 0);
+        if (locked)
+            (void)flock(server->dir_fd, LOCK_UN);
+        (void)close(server->dir_fd);
+    } else if (server->sock_ino_set && server->parent_set &&
+               server->path[0] != '\0') {
+        char dirbuf[MW_IPC_SUN_MAX];
+        const char *base = NULL;
+        struct stat dst, st;
+        int pfd = -1;
+        int locked = 0;
+
+        if (split_parent_path(server->path, dirbuf, sizeof dirbuf, &base)) {
+            pfd = open(dirbuf, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (pfd >= 0 && flock(pfd, LOCK_EX | LOCK_NB) == 0) {
+                locked = 1;
+                if (fstat(pfd, &dst) == 0 &&
+                    dst.st_dev == server->parent_dev &&
+                    dst.st_ino == server->parent_ino &&
+                    fstatat(pfd, base, &st, AT_SYMLINK_NOFOLLOW) == 0 &&
+                    S_ISSOCK(st.st_mode) &&
+                    st.st_dev == server->sock_dev &&
+                    st.st_ino == server->sock_ino)
+                    (void)unlinkat(pfd, base, 0);
+            }
+            if (locked)
+                (void)flock(pfd, LOCK_UN);
+            if (pfd >= 0)
+                (void)close(pfd);
+        }
+    }
     free(server);
 }
 

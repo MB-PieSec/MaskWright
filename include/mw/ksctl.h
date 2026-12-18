@@ -18,6 +18,7 @@ typedef struct mw_ksctl {
     mw_nft_config cfg;
     mw_public_ip expected;
     int applied;       /* 1 while our blocking ruleset is applied */
+    int resync_pending; /* a prior restore failed; retry even in empty states */
     /* User cgroup block/direct statements (from mw_rules_compile_nft),
      * rendered into the armed ruleset while ARMED_OK. Empty means no user
      * rules. They never appear in the blocked ruleset, so a triggered kill
@@ -55,6 +56,16 @@ mw_err mw_ksctl_expire_pause(mw_ksctl *c, unsigned long long now,
  * once while ARMED_OK, cleared otherwise, and remembered so the next
  * transition to ARMED_OK installs them. */
 mw_err mw_ksctl_set_user_rules(mw_ksctl *c, const char *compiled);
+
+/* Replaces the active firewall configuration (pins, LAN/IPv6, DNS takeover)
+ * and resynchronizes the installed ruleset immediately, so runtime DNS
+ * takeover changes cannot leave stale 53/853 rules in the active table. On a
+ * backend failure the previous configuration is restored from the old logical
+ * snapshot (a pending resync is normalized to the blocked or user-rules
+ * ruleset instead of "no table"), then resync_pending is cleared on a
+ * successful restore or new sync; if the restore also fails, the applied
+ * flags are cleared and resync_pending is set so a later sync retries. */
+mw_err mw_ksctl_set_config(mw_ksctl *c, const mw_nft_config *cfg);
 
 /* 1 while the user-rules ruleset is installed (ARMED_OK with statements). */
 int mw_ksctl_rules_applied(const mw_ksctl *c);

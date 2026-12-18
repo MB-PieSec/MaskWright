@@ -43,11 +43,53 @@ pinned endpoint or endpoint URL, fix it, then re-enable. Full logs:
 steadipiectl dns-restore
 ```
 
-This restores the saved `/etc/resolv.conf` (backup kept next to it as
-`/etc/resolv.conf.steadipie-backup`). As a temporary last resort you can
-point `/etc/resolv.conf` at a resolver of your choice by hand — it is a
-plain text file whose first `nameserver` line wins — but prefer
-`dns-restore` so the daemon's saved state stays consistent.
+This restores the saved `/etc/resolv.conf` from
+`/etc/resolv.conf.steadipie-backup` (root required; uses `mw_rc_recover` and
+works only when the daemon is stopped or at least not holding
+`/run/steadipie/daemon.lock`). It refuses with `MW_ERR_BUSY` while a live
+daemon holds the product lock, so stop the daemon first if needed. It creates
+a missing `0750` runtime directory and lock file, migrates an owned `0755`
+runtime directory to `0750` and legacy/restrictive `0640`/`0660`/`0400`/`0200`
+lock modes to `0600`, but fails closed with `MW_ERR_IO` if the runtime
+directory or lock cannot be created, opened, validated or acquired; it never
+falls back to an unlocked restore. Recovery keeps the runtime directory fd
+open through lock acquisition, re-checks the locked path with `fstatat` after
+`flock` against the locked inode (regular type, dev/ino, owner, single link, no
+special bits, mode `0600`), and repeats full metadata checks after `fchmod`.
+Without a backup it is a safe no-op that leaves the file untouched and prints
+`unchanged (no takeover backup)`. With a backup it validates the regular
+`0600` single-link backup owned by root or the effective uid (gid is ignored)
+and its metadata/payload, restores the original, unlinks the backup, then
+fsyncs the directory; if that directory fsync fails after the unlink it
+recreates the backup from retained state and returns `MW_ERR_IO`, leaving the
+backup for a retry. Resolver and backup symlinks are never followed; hardlinked
+resolver targets are refused. Invalid or corrupt backup files are refused.
+Temp names carry a 128-bit random suffix; stale product temp files from other
+pids are swept when a temp write/replace starts and during standalone recovery
+with a backup, while the current pid's temp names are skipped.
+For a custom `--resolvconf PATH` run, pass that path:
+`steadipiectl dns-restore /path/to/resolv.conf`. (`dns-restore --help|-h`
+prints usage and exits 2.)
+
+The same command is the recovery path for a retained backup after a failed
+shutdown restore. `resolv.conf` is never restored through a symlink or a
+swapped path. If the daemon reports `restore_pending`/`partial`/
+`rollback_failed`, do not simply restart it first: with persisted
+`dns_takeover=1`, restarting re-applies takeover immediately. First run
+`steadipiectl dns-restore` while the daemon is stopped/not holding the lock,
+then disable takeover in the UI or retry `set-dns` to clear the requested
+takeover and restore the remaining backends, and only then restart if still
+needed. NetworkManager drop-ins and systemd-resolved per-link DNS are restored
+separately by the daemon; a durable NetworkManager reload-pending marker is
+retried on the next apply/restore, and the event log shows the exact component
+error. If `dns-restore` fails with `MW_ERR_IO` before touching the file, check
+the `/run/steadipie` directory and `daemon.lock` ownership/mode/permissions
+(run as root); the recovery refuses to modify resolver state without the
+product lock.
+
+As a temporary last resort you can point `/etc/resolv.conf` at a resolver of
+your choice by hand — it is a plain text file whose first `nameserver` line
+wins — but prefer `dns-restore` so the daemon's saved state stays consistent.
 
 ## 3. Wrong timezone reported
 

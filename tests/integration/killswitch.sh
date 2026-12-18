@@ -48,6 +48,7 @@ if [ "${1:-}" != "--inside" ]; then
         exit 1
     }
     cp "$work/cert.pem" "$work/bundle.pem"
+    chmod 600 "$work/bundle.pem"
     printf 'nameserver 10.9.0.2\n' > "$work/resolv.conf"
     printf 'nameserver 127.0.0.53\n' > "$work/stub.conf"
     printf 'nameserver 10.9.0.2\n' > "$work/upstream.conf"
@@ -67,6 +68,30 @@ if [ "${1:-}" != "--inside" ]; then
 fi
 
 # ---- inside the network and mount namespace ----
+
+# Isolate /run before the daemon creates its product lock: no host state.
+# Preserve host /run/systemd underneath the tmpfs so resolved scenario E
+# still sees the host's systemd-resolved shape (no host D-Bus is bound).
+mount --make-rprivate / || {
+    echo "could not make mount namespace private" >&2
+    exit 1
+}
+RUNMIRROR="${MW_WORK:?}/host-run"
+mkdir -p "$RUNMIRROR" || exit 1
+mount --rbind /run "$RUNMIRROR" || {
+    echo "could not mirror /run" >&2
+    exit 1
+}
+mount -t tmpfs -o mode=0755,nodev,nosuid tmpfs /run || {
+    echo "could not mount private /run tmpfs" >&2
+    exit 1
+}
+mkdir -p /run/systemd || exit 1
+if [ -e "$RUNMIRROR/systemd" ]; then
+    mount --rbind "$RUNMIRROR/systemd" /run/systemd || exit 1
+fi
+umount -l "$RUNMIRROR" || exit 1
+rmdir "$RUNMIRROR" || exit 1
 
 W=${MW_WORK:?}
 B=${MW_BIN:?}
@@ -251,8 +276,9 @@ mount --bind "$W/bundle.pem" /etc/ssl/certs/ca-certificates.crt || {
 mount --bind "$W/resolv.conf" /etc/resolv.conf || exit 1
 # Keep the host's systemd-resolved upstream list out of the way; scenario E
 # mounts its own files under the same paths.
-[ -e /run/systemd/resolve/resolv.conf ] &&
-    mount --bind "$W/empty.conf" /run/systemd/resolve/resolv.conf
+if [ -e /run/systemd/resolve/resolv.conf ]; then
+    mount --bind "$W/empty.conf" /run/systemd/resolve/resolv.conf || exit 1
+fi
 
 TABLE=$("$C" fw dry-run | sed -n 's/^table inet \([^ ]*\) { }$/\1/p' | head -n 1)
 if [ -z "$TABLE" ]; then
@@ -388,7 +414,7 @@ cp "$W/rc2.conf" "$W/rc2.orig"
 rm -f "$W"/rc2.conf.*-backup
 start_takeover_daemon 198.51.100.7 "$W/rc2.conf" 127.0.0.1:15353
 chk "a listener off port 53 refuses the takeover" \
-    "expect_log 'dns takeover skipped' && cmp -s '$W/rc2.conf' '$W/rc2.orig'"
+    "expect_log 'dns takeover incomplete' && expect_log 'dns startup takeover rolled back' && cmp -s '$W/rc2.conf' '$W/rc2.orig'"
 stop_daemon
 
 echo "== H: systemd-resolved takeover through resolvectl"

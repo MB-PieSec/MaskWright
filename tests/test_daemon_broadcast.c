@@ -229,6 +229,8 @@ int main(int argc, char **argv)
     }
     if (access(cert_path, F_OK) != 0 || access(key_path, F_OK) != 0)
         return 1;
+    if (chmod(cert_path, 0600) != 0)
+        return 1;
     port = free_tcp_port();
     MW_CHECK(port > 0);
     if (port <= 0)

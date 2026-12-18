@@ -303,31 +303,32 @@ static int fw_cmd(int argc, char **argv)
 /* Emergency local path: never talks to the daemon, so it works when the
  * daemon is dead or was never started. */
 /* Undoes a resolv.conf takeover without the daemon: restores the backup a
- * crash left behind, or rewrites the current state unchanged when there is
- * none (harmless). The fallback when the daemon cannot start again. */
+ * crash left behind, or is a no-op when there is none. The fallback when the
+ * daemon cannot start again. */
 static int dns_restore_cmd(int argc, char **argv)
 {
     const char *path = argc == 1 ? argv[0] : MW_RC_DEFAULT_PATH;
-    mw_resolvconf rc;
     mw_err err;
+    int recovered = 0;
 
-    if (argc > 1) {
+    if (argc > 1 ||
+        (argc == 1 && (strcmp(argv[0], "-h") == 0 ||
+                       strcmp(argv[0], "--help") == 0))) {
         usage();
         return 2;
     }
     if (require_root())
         return 1;
-    err = mw_rc_capture(&rc, path);
-    if (err == MW_OK)
-        err = mw_rc_restore(&rc);
+    err = mw_rc_recover(path, &recovered);
     if (err != MW_OK) {
         fprintf(stderr, "%sctl: cannot restore %s: %s\n", MW_PRODUCT_SLUG, path,
                 mw_strerror(err));
-        mw_rc_free(&rc);
         return 1;
     }
-    mw_rc_free(&rc);
-    printf("%s restored\n", path);
+    if (recovered)
+        printf("%s restored\n", path);
+    else
+        printf("%s unchanged (no takeover backup)\n", path);
     return 0;
 }
 

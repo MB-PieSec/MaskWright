@@ -7,6 +7,7 @@
 #include <mw/history.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
+#include <mw/resolvconf.h>
 #include <mw/tz.h>
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -20,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
@@ -29,6 +31,9 @@
 
 #ifndef MW_DAEMON_PATH
 #error MW_DAEMON_PATH must name the daemon executable
+#endif
+#ifndef MW_CTL_PATH
+#error MW_CTL_PATH must name the CLI executable
 #endif
 #ifndef MW_TEST_TMP_DIR
 #error MW_TEST_TMP_DIR must name a writable test directory
@@ -63,6 +68,25 @@ static int wait_listen(const char *socket_path)
     return 0;
 }
 
+/* Returns 1 if the child exited within the timeout; kills it on timeout. */
+static int wait_child_exit(pid_t pid, int *wstatus)
+{
+    int i;
+
+    for (i = 0; i < 300; i++) {
+        pid_t r = waitpid(pid, wstatus, WNOHANG);
+
+        if (r == pid)
+            return 1;
+        if (r < 0 && errno != EINTR)
+            return 0;
+        wait_ms(10);
+    }
+    (void)kill(pid, SIGKILL);
+    (void)waitpid(pid, wstatus, 0);
+    return 0;
+}
+
 static pid_t start_daemon_with_config(const char *socket_path,
                                       const char *log_path,
                                       const char *profiles_path,
@@ -87,6 +111,38 @@ static pid_t start_daemon_with_config(const char *socket_path,
               "--apps", apps_path, "--history", history_path, "--kill-switch",
               "--expect-ip", "198.51.100.7", "--auto-resume", "30",
               "--fw-backend", "mock", (char *)NULL);
+    _exit(127);
+}
+
+static pid_t start_daemon_extra(const char *socket_path, const char *log_path,
+                                const char *profiles_path,
+                                const char *rules_path, const char *apps_path,
+                                const char *history_path,
+                                const char *config_path,
+                                const char *stderr_path, int set_umask,
+                                mode_t umask_value)
+{
+    pid_t pid = fork();
+
+    if (pid != 0)
+        return pid;
+    if (stderr_path) {
+        int fd = open(stderr_path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+                      0600);
+
+        if (fd < 0)
+            _exit(127);
+        if (dup2(fd, STDERR_FILENO) < 0)
+            _exit(127);
+        (void)close(fd);
+    }
+    if (set_umask)
+        (void)umask(umask_value);
+    execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_path, "--log",
+          log_path, "--profiles", profiles_path, "--rules", rules_path,
+          "--apps", apps_path, "--history", history_path, "--config",
+          config_path, "--kill-switch", "--expect-ip", "198.51.100.7",
+          "--auto-resume", "30", "--fw-backend", "mock", (char *)NULL);
     _exit(127);
 }
 
@@ -190,6 +246,55 @@ static long read_file(const char *path, char *buf, size_t cap)
     return (long)len;
 }
 
+static int write_text_file(const char *path, const char *text, mode_t mode)
+{
+    FILE *fp = fopen(path, "w");
+
+    if (!fp)
+        return 0;
+    if (fputs(text, fp) < 0) {
+        (void)fclose(fp);
+        return 0;
+    }
+    if (fclose(fp) != 0)
+        return 0;
+    return chmod(path, mode) == 0;
+}
+
+static void expect_daemon_start_failure(const char *socket_path,
+                                        const char *log_path,
+                                        const char *profiles_path,
+                                        const char *rules_path,
+                                        const char *apps_path,
+                                        const char *history_path,
+                                        const char *config_path,
+                                        const char *err_path,
+                                        const char *expected_stderr)
+{
+    pid_t pid;
+    int wst = 0;
+    int exited;
+    char errtxt[4096];
+    long elen;
+
+    (void)unlink(err_path);
+    pid = start_daemon_extra(socket_path, log_path, profiles_path,
+                             rules_path, apps_path, history_path, config_path,
+                             err_path, 0, 0);
+    MW_CHECK(pid > 0);
+    if (pid <= 0)
+        return;
+    exited = wait_child_exit(pid, &wst);
+    MW_CHECK(exited);
+    if (exited)
+        MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) != 0);
+    elen = read_file(err_path, errtxt, sizeof errtxt);
+    MW_CHECK(elen > 0);
+    if (elen > 0 && expected_stderr)
+        MW_CHECK(strstr(errtxt, expected_stderr) != NULL);
+    (void)unlink(err_path);
+}
+
 static size_t put_frame(unsigned char *out, size_t cap, const char *body)
 {
     size_t len = strlen(body);
@@ -291,6 +396,414 @@ int main(int argc, char **argv)
         MW_CHECK(rmdir(run_dir) == 0);
     }
 
+    /* Runtime-dir and instance-lock validation. Runs before the main daemon
+     * so it can shape /run/<slug> in the private sandbox /run namespace. */
+    {
+        char run_dir[64], lock_file[96];
+        char rt_sock[256], rt_log[256], rt_prof[256], rt_rules[256];
+        char rt_apps[256], rt_hist[256], rt_cfg[256], rt_err[256];
+        char *rt_paths[8] = { rt_sock, rt_log, rt_prof, rt_rules,
+                              rt_apps, rt_hist, rt_cfg, rt_err };
+        const char *rt_names[8] = { "/rt.sock", "/rt.log", "/rt-profiles.conf",
+                                    "/rt-rules.conf", "/rt-apps.conf",
+                                    "/rt-history.bin", "/rt-settings.conf",
+                                    "/rt.err" };
+        struct stat st;
+        pid_t pid2;
+        int wst = 0;
+
+        (void)snprintf(run_dir, sizeof run_dir, "/run/%s", MW_PRODUCT_SLUG);
+        (void)snprintf(lock_file, sizeof lock_file, "/run/%s/daemon.lock",
+                       MW_PRODUCT_SLUG);
+        for (i = 0; i < 8; i++) {
+            MW_CHECK(snprintf(rt_paths[i], 256, "%s%s", dir, rt_names[i]) > 0);
+        }
+
+        /* Restrictive umask direct startup still creates 0750 and works,
+         * with a 0600 lock that a clean exit leaves behind for reuse. */
+        MW_CHECK(access(run_dir, F_OK) != 0);
+        pid2 = start_daemon_extra(rt_sock, rt_log, rt_prof, rt_rules, rt_apps,
+                                  rt_hist, rt_cfg, NULL, 1, 0077);
+        MW_CHECK(pid2 > 0);
+        if (pid2 > 0) {
+            MW_CHECK(wait_listen(rt_sock));
+            MW_CHECK(status(rt_sock, &reply) == 1);
+            MW_CHECK(stat(run_dir, &st) == 0 && S_ISDIR(st.st_mode));
+            MW_CHECK((st.st_mode & 0777) == 0750);
+            MW_CHECK(stat(lock_file, &st) == 0 && S_ISREG(st.st_mode));
+            MW_CHECK((st.st_mode & 0777) == 0600 && st.st_nlink == 1);
+            (void)kill(pid2, SIGTERM);
+            MW_CHECK(waitpid(pid2, &wst, 0) == pid2);
+            MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+        }
+        MW_CHECK(lstat(lock_file, &st) == 0 && S_ISREG(st.st_mode));
+        MW_CHECK((st.st_mode & 0777) == 0600);
+        pid2 = start_daemon_extra(rt_sock, rt_log, rt_prof, rt_rules, rt_apps,
+                                  rt_hist, rt_cfg, NULL, 0, 0);
+        MW_CHECK(pid2 > 0);
+        if (pid2 > 0) {
+            MW_CHECK(wait_listen(rt_sock));
+            MW_CHECK(status(rt_sock, &reply) == 1);
+            (void)kill(pid2, SIGTERM);
+            MW_CHECK(waitpid(pid2, &wst, 0) == pid2);
+            MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+        }
+        (void)unlink(lock_file);
+        MW_CHECK(rmdir(run_dir) == 0);
+
+        /* Symlink runtime dir is rejected. */
+        MW_CHECK(symlink(dir, run_dir) == 0);
+        expect_daemon_start_failure(rt_sock, rt_log, rt_prof, rt_rules,
+                                    rt_apps, rt_hist, rt_cfg, rt_err,
+                                    "cannot prepare runtime directory");
+        MW_CHECK(unlink(run_dir) == 0);
+
+        /* Non-directory runtime path is rejected. */
+        {
+            int fd = open(run_dir, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+                          0600);
+
+            MW_CHECK(fd >= 0);
+            if (fd >= 0)
+                (void)close(fd);
+        }
+        expect_daemon_start_failure(rt_sock, rt_log, rt_prof, rt_rules,
+                                    rt_apps, rt_hist, rt_cfg, rt_err,
+                                    "cannot prepare runtime directory");
+        MW_CHECK(unlink(run_dir) == 0);
+
+        /* Group-writable or other-accessible runtime dirs are rejected. */
+        MW_CHECK(mkdir(run_dir, 0750) == 0);
+        {
+            static const mode_t bad_modes[] = { 0770, 0705, 0777 };
+            size_t mi;
+
+            for (mi = 0; mi < sizeof bad_modes / sizeof bad_modes[0]; mi++) {
+                MW_CHECK(chmod(run_dir, bad_modes[mi]) == 0);
+                expect_daemon_start_failure(
+                    rt_sock, rt_log, rt_prof, rt_rules, rt_apps, rt_hist,
+                    rt_cfg, rt_err, "cannot prepare runtime directory");
+            }
+        }
+        MW_CHECK(chmod(run_dir, 0750) == 0);
+
+        /* Lock path symlink, FIFO and directory are rejected without hang. */
+        {
+            char target[256];
+            int target_fd;
+
+            MW_CHECK(snprintf(target, sizeof target, "%s/lock-target", dir) >
+                     0);
+            target_fd = open(target, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+                             0600);
+            MW_CHECK(target_fd >= 0);
+            if (target_fd >= 0)
+                (void)close(target_fd);
+            MW_CHECK(symlink(target, lock_file) == 0);
+            expect_daemon_start_failure(rt_sock, rt_log, rt_prof, rt_rules,
+                                        rt_apps, rt_hist, rt_cfg, rt_err,
+                                        "cannot open lock file");
+            MW_CHECK(unlink(lock_file) == 0);
+            MW_CHECK(unlink(target) == 0);
+        }
+        MW_CHECK(mkfifo(lock_file, 0600) == 0);
+        expect_daemon_start_failure(rt_sock, rt_log, rt_prof, rt_rules,
+                                    rt_apps, rt_hist, rt_cfg, rt_err,
+                                    "must be a regular 0600 file");
+        MW_CHECK(unlink(lock_file) == 0);
+        MW_CHECK(mkdir(lock_file, 0750) == 0);
+        expect_daemon_start_failure(rt_sock, rt_log, rt_prof, rt_rules,
+                                    rt_apps, rt_hist, rt_cfg, rt_err,
+                                    "cannot open lock file");
+        MW_CHECK(rmdir(lock_file) == 0);
+
+        /* Pre-existing lock with wrong mode or owner is rejected. */
+        {
+            int fd = open(lock_file, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC,
+                          0600);
+
+            MW_CHECK(fd >= 0);
+            if (fd >= 0)
+                (void)close(fd);
+            MW_CHECK(chmod(lock_file, 0664) == 0);
+        }
+        expect_daemon_start_failure(rt_sock, rt_log, rt_prof, rt_rules,
+                                    rt_apps, rt_hist, rt_cfg, rt_err,
+                                    "must be a regular 0600 file");
+        MW_CHECK(unlink(lock_file) == 0);
+
+        /* A hardlinked lock file is rejected without truncating/using it. */
+        {
+            char extra[300];
+            int fd = open(lock_file, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC,
+                          0600);
+
+            MW_CHECK(fd >= 0);
+            if (fd >= 0)
+                (void)close(fd);
+            /* Hard links must share the runtime directory's filesystem. */
+            (void)snprintf(extra, sizeof extra, "/run/%s/lock-extra",
+                           MW_PRODUCT_SLUG);
+            (void)unlink(extra);
+            MW_CHECK(link(lock_file, extra) == 0);
+            expect_daemon_start_failure(rt_sock, rt_log, rt_prof, rt_rules,
+                                        rt_apps, rt_hist, rt_cfg, rt_err,
+                                        "must be a regular 0600 file");
+            MW_CHECK(unlink(extra) == 0);
+            MW_CHECK(unlink(lock_file) == 0);
+        }
+
+        {
+            int fd = open(lock_file, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC,
+                          0600);
+            uid_t other = geteuid() == 0 ? (uid_t)1 : (uid_t)0;
+
+            MW_CHECK(fd >= 0);
+            if (fd >= 0)
+                (void)close(fd);
+            /* In a single-uid user namespace this chown is normally refused;
+             * only exercise the wrong-owner rejection when it is permitted. */
+            if (chown(lock_file, other, (gid_t)-1) == 0) {
+                expect_daemon_start_failure(
+                    rt_sock, rt_log, rt_prof, rt_rules, rt_apps, rt_hist,
+                    rt_cfg, rt_err, "must be a regular 0600 file");
+            }
+            MW_CHECK(unlink(lock_file) == 0);
+        }
+
+        MW_CHECK(rmdir(run_dir) == 0);
+        for (i = 0; i < 8; i++)
+            (void)unlink(rt_paths[i]);
+    }
+
+    /* Upgrade/migration and restrictive-umask checks for the runtime dir and
+     * lock. Older builds left 0640/0660 locks and 0755 runtime dirs. */
+    {
+        char run_dir[64], lock_file[96];
+        char mig_sock[256], mig_log[256], mig_prof[256], mig_rules[256];
+        char mig_apps[256], mig_hist[256], mig_cfg[256];
+        struct stat st;
+        static const mode_t old_lock_modes[] = { 0640, 0660, 0400, 0200 };
+        size_t mi;
+
+        (void)snprintf(mig_sock, sizeof mig_sock, "%s/mig.sock", dir);
+        (void)snprintf(mig_log, sizeof mig_log, "%s/mig.log", dir);
+        (void)snprintf(mig_prof, sizeof mig_prof, "%s/mig-profiles.conf", dir);
+        (void)snprintf(mig_rules, sizeof mig_rules, "%s/mig-rules.conf", dir);
+        (void)snprintf(mig_apps, sizeof mig_apps, "%s/mig-apps.conf", dir);
+        (void)snprintf(mig_hist, sizeof mig_hist, "%s/mig-history.bin", dir);
+        (void)snprintf(mig_cfg, sizeof mig_cfg, "%s/mig-settings.conf", dir);
+        (void)snprintf(run_dir, sizeof run_dir, "/run/%s", MW_PRODUCT_SLUG);
+        (void)snprintf(lock_file, sizeof lock_file, "/run/%s/daemon.lock",
+                       MW_PRODUCT_SLUG);
+        for (mi = 0;
+             mi < sizeof old_lock_modes / sizeof old_lock_modes[0]; mi++) {
+            int fd;
+            pid_t pid2;
+            int wst = 0;
+
+            (void)unlink(lock_file);
+            (void)rmdir(run_dir);
+            MW_CHECK(mkdir(run_dir, 0750) == 0);
+            MW_CHECK(chmod(run_dir, 0750) == 0);
+            fd = open(lock_file, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+            MW_CHECK(fd >= 0);
+            if (fd < 0)
+                continue;
+            MW_CHECK(fchmod(fd, old_lock_modes[mi]) == 0);
+            (void)close(fd);
+            pid2 = start_daemon_extra(mig_sock, mig_log, mig_prof, mig_rules,
+                                      mig_apps, mig_hist, mig_cfg, NULL, 0, 0);
+            MW_CHECK(pid2 > 0);
+            if (pid2 > 0) {
+                MW_CHECK(wait_listen(mig_sock));
+                MW_CHECK(status(mig_sock, &reply) == 1);
+                MW_CHECK(stat(lock_file, &st) == 0 && S_ISREG(st.st_mode) &&
+                         (st.st_mode & 0777) == 0600);
+                (void)kill(pid2, SIGTERM);
+                MW_CHECK(waitpid(pid2, &wst, 0) == pid2);
+                MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+            }
+            MW_CHECK(unlink(lock_file) == 0);
+            MW_CHECK(rmdir(run_dir) == 0);
+        }
+
+        /* Fresh creation under a restrictive umask still yields 0750 + 0600. */
+        MW_CHECK(access(run_dir, F_OK) != 0);
+        {
+            pid_t pid2 = start_daemon_extra(mig_sock, mig_log, mig_prof, mig_rules,
+                                            mig_apps, mig_hist, mig_cfg, NULL, 1,
+                                            0200);
+            int wst = 0;
+
+            MW_CHECK(pid2 > 0);
+            if (pid2 > 0) {
+                MW_CHECK(wait_listen(mig_sock));
+                MW_CHECK(status(mig_sock, &reply) == 1);
+                MW_CHECK(stat(run_dir, &st) == 0 && S_ISDIR(st.st_mode) &&
+                         (st.st_mode & 0777) == 0750);
+                MW_CHECK(stat(lock_file, &st) == 0 && S_ISREG(st.st_mode) &&
+                         (st.st_mode & 0777) == 0600);
+                (void)kill(pid2, SIGTERM);
+                MW_CHECK(waitpid(pid2, &wst, 0) == pid2);
+                MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+            }
+        }
+        MW_CHECK(unlink(lock_file) == 0);
+        MW_CHECK(rmdir(run_dir) == 0);
+
+        /* A previous 0755 runtime dir migrates to 0750 on startup. */
+        MW_CHECK(mkdir(run_dir, 0755) == 0);
+        MW_CHECK(chmod(run_dir, 0755) == 0);
+        {
+            pid_t pid2 = start_daemon_extra(mig_sock, mig_log, mig_prof, mig_rules,
+                                            mig_apps, mig_hist, mig_cfg, NULL, 0,
+                                            0);
+            int wst = 0;
+
+            MW_CHECK(pid2 > 0);
+            if (pid2 > 0) {
+                MW_CHECK(wait_listen(mig_sock));
+                MW_CHECK(status(mig_sock, &reply) == 1);
+                MW_CHECK(stat(run_dir, &st) == 0 && S_ISDIR(st.st_mode) &&
+                         (st.st_mode & 0777) == 0750);
+                (void)kill(pid2, SIGTERM);
+                MW_CHECK(waitpid(pid2, &wst, 0) == pid2);
+                MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+            }
+        }
+        MW_CHECK(unlink(lock_file) == 0);
+        MW_CHECK(rmdir(run_dir) == 0);
+        (void)unlink(mig_sock);
+        (void)unlink(mig_log);
+        (void)unlink(mig_prof);
+        (void)unlink(mig_rules);
+        (void)unlink(mig_apps);
+        (void)unlink(mig_hist);
+        (void)unlink(mig_cfg);
+    }
+
+    /* dns-restore refuses while the product lock is held and its --help is a
+     * usage error (exit 2), not a pathname. */
+    {
+        char run_dir[64], lock_file[96], recpath[512], backup[600];
+        mw_resolvconf rc;
+        int lock_fd, recovered = 99, wst = 0;
+        pid_t pid2;
+
+        (void)snprintf(run_dir, sizeof run_dir, "/run/%s", MW_PRODUCT_SLUG);
+        (void)snprintf(lock_file, sizeof lock_file, "/run/%s/daemon.lock",
+                       MW_PRODUCT_SLUG);
+        if (mkdir(run_dir, 0750) != 0 && errno != EEXIST)
+            MW_CHECK(0);
+        lock_fd = open(lock_file, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+        MW_CHECK(lock_fd >= 0);
+        if (lock_fd >= 0) {
+            MW_CHECK(flock(lock_fd, LOCK_EX | LOCK_NB) == 0);
+            (void)snprintf(recpath, sizeof recpath, "%s/recbusy.conf", dir);
+            (void)snprintf(backup, sizeof backup, "%s.%s-backup", recpath,
+                           MW_PRODUCT_SLUG);
+            (void)unlink(recpath);
+            (void)unlink(backup);
+            MW_CHECK(write_text_file(recpath, "nameserver 192.0.2.53\n",
+                                     0644));
+            memset(&rc, 0, sizeof rc);
+            MW_CHECK(mw_rc_capture(&rc, recpath) == MW_OK);
+            MW_CHECK(mw_rc_point(&rc, "127.0.0.1") == MW_OK);
+            mw_rc_free(&rc);
+            MW_CHECK(mw_rc_recover(recpath, &recovered) == MW_ERR_BUSY);
+            MW_CHECK(recovered == 0);
+            MW_CHECK(access(backup, F_OK) == 0);
+            (void)close(lock_fd);
+            MW_CHECK(unlink(lock_file) == 0);
+            MW_CHECK(rmdir(run_dir) == 0);
+            recovered = 0;
+            MW_CHECK(mw_rc_recover(recpath, &recovered) == MW_OK &&
+                     recovered == 1);
+            MW_CHECK(access(backup, F_OK) != 0);
+            /* Recovery recreated and locked the missing run dir/lock, then
+             * released it; clean up for the later default-socket test. */
+            (void)unlink(lock_file);
+            (void)rmdir(run_dir);
+            (void)unlink(recpath);
+        }
+
+        {
+            static const char *const help_args[] = { "--help", "-h" };
+            size_t hi;
+
+            for (hi = 0; hi < 2; hi++) {
+                pid2 = fork();
+                if (pid2 == 0) {
+                    int nul = open("/dev/null", O_WRONLY);
+
+                    if (nul >= 0) {
+                        (void)dup2(nul, STDOUT_FILENO);
+                        (void)dup2(nul, STDERR_FILENO);
+                        (void)close(nul);
+                    }
+                    execl(MW_CTL_PATH, MW_CTL_PATH, "dns-restore",
+                          help_args[hi], (char *)NULL);
+                    _exit(127);
+                }
+                MW_CHECK(pid2 > 0);
+                if (pid2 > 0) {
+                    MW_CHECK(wait_child_exit(pid2, &wst));
+                    MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 2);
+                }
+            }
+        }
+    }
+
+    /* Default socket path uses the validated runtime-directory fd (open_at):
+     * bind creates /run/<slug>/daemon.sock, clients connect by path, and
+     * close removes it without pathname unlink races. */
+    {
+        char run_dir[64], lock_file[96], def_sock[128];
+        char def_log[256], def_prof[256], def_rules[256], def_apps[256];
+        char def_hist[256], def_cfg[256];
+        pid_t pid2;
+        int wst = 0;
+
+        (void)snprintf(run_dir, sizeof run_dir, "/run/%s", MW_PRODUCT_SLUG);
+        (void)snprintf(lock_file, sizeof lock_file, "/run/%s/daemon.lock",
+                       MW_PRODUCT_SLUG);
+        (void)snprintf(def_sock, sizeof def_sock, "/run/%s/daemon.sock",
+                       MW_PRODUCT_SLUG);
+        (void)snprintf(def_log, sizeof def_log, "%s/def.log", dir);
+        (void)snprintf(def_prof, sizeof def_prof, "%s/def-profiles.conf", dir);
+        (void)snprintf(def_rules, sizeof def_rules, "%s/def-rules.conf", dir);
+        (void)snprintf(def_apps, sizeof def_apps, "%s/def-apps.conf", dir);
+        (void)snprintf(def_hist, sizeof def_hist, "%s/def-history.bin", dir);
+        (void)snprintf(def_cfg, sizeof def_cfg, "%s/def-settings.conf", dir);
+        pid2 = fork();
+        if (pid2 == 0) {
+            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--log", def_log,
+                  "--profiles", def_prof, "--rules", def_rules, "--apps",
+                  def_apps, "--history", def_hist, "--config", def_cfg,
+                  "--kill-switch", "--expect-ip", "198.51.100.7",
+                  "--fw-backend", "mock", (char *)NULL);
+            _exit(127);
+        }
+        MW_CHECK(pid2 > 0);
+        if (pid2 > 0) {
+            MW_CHECK(wait_listen(def_sock));
+            MW_CHECK(status(def_sock, &reply) == 1);
+            (void)kill(pid2, SIGTERM);
+            MW_CHECK(waitpid(pid2, &wst, 0) == pid2);
+            MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+        }
+        MW_CHECK(access(def_sock, F_OK) != 0);
+        (void)unlink(lock_file);
+        (void)rmdir(run_dir);
+        (void)unlink(def_log);
+        (void)unlink(def_prof);
+        (void)unlink(def_rules);
+        (void)unlink(def_apps);
+        (void)unlink(def_hist);
+        (void)unlink(def_cfg);
+    }
+
     /* The settings file starts absent, so the daemon keeps its defaults. */
     pid = start_daemon_with_config(socket_path, log_path, profiles_path,
                                    rules_path, apps_path, history_path,
@@ -298,12 +811,18 @@ int main(int argc, char **argv)
     MW_CHECK(pid > 0);
     if (pid <= 0)
         return 1;
-    for (i = 0; i < 200 && access(socket_path, F_OK) != 0; i++)
-        wait_ms(10);
-
-    MW_CHECK(status(socket_path, &reply) == 1);
-    if (mw_test_failures)
+    if (!wait_listen(socket_path)) {
+        (void)kill(pid, SIGTERM);
+        (void)waitpid(pid, &status_code, 0);
+        MW_CHECK(0);
         return 1;
+    }
+    MW_CHECK(status(socket_path, &reply) == 1);
+    if (mw_test_failures) {
+        (void)kill(pid, SIGTERM);
+        (void)waitpid(pid, &status_code, 0);
+        return 1;
+    }
     MW_CHECK_STR(ks_state(&reply), "init");
     {
         char run_dir[64];
@@ -341,9 +860,17 @@ int main(int argc, char **argv)
             } else {
                 MW_CHECK(0);
             }
-            MW_CHECK(mw_ipc_conn_send(
-                         subscriber, "{\"id\":45,\"cmd\":\"status\"}",
-                         strlen("{\"id\":45,\"cmd\":\"status\"}")) == MW_OK);
+            {
+                /* The daemon may close as soon as it sees the extra frame;
+                 * sending can then legitimately report EPIPE/IO on a loaded
+                 * host. Either outcome followed by poll/recv failure proves
+                 * the subscriber connection was rejected. */
+                mw_err send_rc = mw_ipc_conn_send(
+                    subscriber, "{\"id\":45,\"cmd\":\"status\"}",
+                    strlen("{\"id\":45,\"cmd\":\"status\"}"));
+
+                MW_CHECK(send_rc == MW_OK || send_rc == MW_ERR_IO);
+            }
             pfd.fd = mw_ipc_conn_fd(subscriber);
             pfd.events = POLLIN;
             pfd.revents = 0;
@@ -2188,6 +2715,7 @@ int main(int argc, char **argv)
      * lock leaves the first instance serving and creates no alternate socket. */
     {
         char log3[256], socket_alt[256], log_alt[256];
+        char config_alt[256], err_alt[256];
         pid_t pid2;
         int exited = 0;
         int wst = 0;
@@ -2229,18 +2757,14 @@ int main(int argc, char **argv)
         MW_CHECK(snprintf(socket_alt, sizeof socket_alt, "%s/alt.sock",
                           dir) > 0);
         MW_CHECK(snprintf(log_alt, sizeof log_alt, "%s/alt.log", dir) > 0);
+        MW_CHECK(snprintf(config_alt, sizeof config_alt, "%s/alt-settings.conf",
+                          dir) > 0);
+        MW_CHECK(snprintf(err_alt, sizeof err_alt, "%s/alt.err", dir) > 0);
         exited = 0;
         wst = 0;
-        pid2 = fork();
-        if (pid2 == 0) {
-            execl(MW_DAEMON_PATH, MW_DAEMON_PATH, "--socket", socket_alt,
-                  "--log", log_alt, "--profiles", profiles_path, "--rules",
-                  rules_path, "--apps", apps_path, "--history",
-                  history_path, "--config", config_path, "--kill-switch",
-                  "--expect-ip", "198.51.100.7", "--auto-resume", "30",
-                  "--fw-backend", "mock", (char *)NULL);
-            _exit(127);
-        }
+        pid2 = start_daemon_extra(socket_alt, log_alt, profiles_path,
+                                  rules_path, apps_path, history_path,
+                                  config_alt, err_alt, 0, 0);
         MW_CHECK(pid2 > 0);
         if (pid2 > 0) {
             for (wi = 0; wi < 200 && !exited; wi++) {
@@ -2259,10 +2783,23 @@ int main(int argc, char **argv)
                 (void)waitpid(pid2, &wst, 0);
             }
         }
+        {
+            char errbuf[4096];
+            long elen = read_file(err_alt, errbuf, sizeof errbuf);
+
+            MW_CHECK(elen > 0);
+            if (elen > 0)
+                MW_CHECK(strstr(errbuf, "another instance is already running") !=
+                         NULL);
+        }
         MW_CHECK(access(socket_alt, F_OK) != 0);
+        MW_CHECK(access(log_alt, F_OK) != 0);
+        MW_CHECK(access(config_alt, F_OK) != 0);
         MW_CHECK(status(socket_path, &reply) == 1);
         (void)unlink(socket_alt);
         (void)unlink(log_alt);
+        (void)unlink(config_alt);
+        (void)unlink(err_alt);
     }
 
     (void)kill(pid, SIGTERM);

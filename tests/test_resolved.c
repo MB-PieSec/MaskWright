@@ -316,14 +316,17 @@ static void test_revert_retry(void)
         MW_CHECK(mw_resolved_apply_tables(r, table, NULL, &changed) == MW_OK);
         MW_CHECK(changed == 2);
 
+        MW_CHECK(mw_resolved_link_count(r) == 2);
         MW_CHECK(setenv("MW_RESOLVECTL_FAIL", "1", 1) == 0);
         MW_CHECK(mw_resolved_revert(r) == MW_ERR_IO);
+        MW_CHECK(mw_resolved_link_count(r) == 1);
         MW_CHECK(count_calls(calls, "revert eth0") == 1);
         MW_CHECK(count_calls(calls, "revert eth1") == 1);
 
         /* Failure removed: the retry covers the link that was kept. */
         MW_CHECK(unsetenv("MW_RESOLVECTL_FAIL") == 0);
         MW_CHECK(mw_resolved_revert(r) == MW_OK);
+        MW_CHECK(mw_resolved_link_count(r) == 0);
         MW_CHECK(count_calls(calls, "revert eth0") == 1);
         MW_CHECK(count_calls(calls, "revert eth1") == 2);
 

@@ -110,11 +110,32 @@ static void dns_check(const mw_leak_input *in, mw_leak_check *c)
     char detail[MW_LEAK_DETAIL_MAX];
 
     if (!in->dns_up) {
+        if (in->dns_takeover_requested) {
+            check_init(c, "dns", "DNS", MW_LEAK_FAIL,
+                       "The system DNS takeover is requested, but the local "
+                       "resolver is not listening.",
+                       "Check the listen address and port in Settings -> DNS "
+                       "and apply the settings again; the event log has the "
+                       "error.");
+            return;
+        }
         check_init(c, "dns", "DNS", MW_LEAK_SKIP,
                    "The local resolver is off, so lookups use the system's "
                    "DNS servers.",
                    "Enable the local resolver in Settings -> DNS to send "
                    "lookups through your tunnel.");
+        return;
+    }
+    if (in->dns_degraded) {
+        (void)snprintf(detail, sizeof detail,
+                       "The system DNS takeover is degraded or partial%s%.115s. "
+                       "resolv.conf, NetworkManager, and resolved may disagree; "
+                       "apply the DNS settings again to retry.",
+                       in->dns_state[0] ? ": " : ".",
+                       in->dns_state[0] ? in->dns_state : "");
+        check_init(c, "dns", "DNS", MW_LEAK_FAIL, detail,
+                   "Check Settings -> DNS and the event log; retry the "
+                   "takeover or run the dns-restore recovery command.");
         return;
     }
     if (in->dns_takeover_active) {
@@ -130,8 +151,9 @@ static void dns_check(const mw_leak_input *in, mw_leak_check *c)
                    "The local resolver is running, but pointing the system at "
                    "it did not take effect; lookups still use the system's "
                    "own DNS servers.",
-                   "Check that the resolver listens on port 53 and restart the "
-                   "daemon; the event log has the takeover error.");
+                   "Check that the resolver listens on port 53 and apply the "
+                   "settings again; if the daemon is stopped, run dns-restore"
+                   " before restarting; the event log has the error.");
         return;
     }
     (void)snprintf(detail, sizeof detail,

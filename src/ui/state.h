@@ -82,9 +82,18 @@ typedef struct reconnect_settings_state {
 typedef struct dns_settings_state {
     int ok;
     int loaded;
-    int enabled;
+    int enabled; /* requested forwarder configured (legacy IPC field) */
     int mode;     /* 0 plain, 1 DoH, 2 DoT */
-    int takeover;
+    int takeover; /* legacy resolv.conf active/retained state */
+    int listening;
+    int requested_takeover;
+    int resolvconf_state;
+    int nm_state;
+    int resolved_state;
+    int takeover_active;
+    char takeover_state[32];
+    char active_config[1024];
+    char last_error[160];
     char listen[64];
     char upstream[256];
     char doh[MW_ENDPOINT_URL_MAX];

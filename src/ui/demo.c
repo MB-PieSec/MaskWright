@@ -94,6 +94,17 @@ static void fill_settings(dashboard_state *d)
     d->dns.enabled = 1;
     d->dns.mode = 2; /* DoT */
     d->dns.takeover = 1;
+    d->dns.requested_takeover = 1;
+    d->dns.listening = 1;
+    d->dns.resolvconf_state = 1;
+    d->dns.nm_state = 1;
+    d->dns.resolved_state = 1;
+    d->dns.takeover_active = 1;
+    (void)snprintf(d->dns.takeover_state, sizeof d->dns.takeover_state, "%s",
+                   "ok");
+    (void)snprintf(d->dns.active_config, sizeof d->dns.active_config, "%s",
+                   "2\n127.0.0.1:53\n9.9.9.9:53\n\ndns.quad9.net:853");
+    d->dns.last_error[0] = '\0';
     (void)snprintf(d->dns.listen, sizeof d->dns.listen, "%s", "127.0.0.1:53");
     (void)snprintf(d->dns.upstream, sizeof d->dns.upstream, "%s",
                    "9.9.9.9:53");

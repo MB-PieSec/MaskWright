@@ -15,6 +15,7 @@
 
 static char dir[256];
 static char log_path[300];
+static char saved_path[512];
 
 static void path_of(char *out, size_t cap, const char *name)
 {
@@ -107,6 +108,7 @@ static void setup(void)
 
         MW_CHECK(snprintf(path_env, sizeof path_env, "%s:/usr/bin:/bin",
                           dir) > 0);
+        MW_CHECK(snprintf(saved_path, sizeof saved_path, "%s", path_env) > 0);
         MW_CHECK(setenv("PATH", path_env, 1) == 0);
     }
     MW_CHECK(setenv("MW_NM_LOG", log_path, 1) == 0);
@@ -206,13 +208,26 @@ static void test_no_networkmanager(void)
     (void)snprintf(backup, sizeof backup, "%s.%s-backup", conf, MW_PRODUCT_SLUG);
     (void)unlink(conf);
     (void)unlink(backup);
-    MW_CHECK(setenv("MW_NM_FAIL", "1", 1) == 0);
 
+    /* Missing nmcli (exec exit 127) is the clean absent case. */
+    MW_CHECK(setenv("PATH", "/nonexistent", 1) == 0);
     memset(&nm, 0, sizeof nm);
     (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
     MW_CHECK(mw_nm_apply(&nm) == MW_ERR_NOTFOUND);
     MW_CHECK(nm.active == 0);
-    /* The drop-in must not be left behind when nmcli refused it. */
+    MW_CHECK(access(conf, F_OK) != 0);
+    MW_CHECK(access(backup, F_OK) != 0);
+    MW_CHECK(mw_nm_restore(&nm) == MW_OK);
+    reset(&nm);
+    MW_CHECK(setenv("PATH", saved_path, 1) == 0);
+
+    /* A present nmcli refusing reload is an error, not absent/skipped, and
+     * must not leave its drop-in behind. */
+    MW_CHECK(setenv("MW_NM_FAIL", "1", 1) == 0);
+    memset(&nm, 0, sizeof nm);
+    (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
+    MW_CHECK(mw_nm_apply(&nm) == MW_ERR_IO);
+    MW_CHECK(nm.active == 0);
     MW_CHECK(access(conf, F_OK) != 0);
     MW_CHECK(access(backup, F_OK) != 0);
     MW_CHECK(mw_nm_restore(&nm) == MW_OK);
@@ -249,6 +264,63 @@ static void test_restore_retry(void)
     reset(&nm);
 }
 
+/* A reload-only failure leaves a durable marker across process exit; the next
+ * apply retries the reload before touching the drop-in again. */
+static void test_reload_only_marker_survives_exit(void)
+{
+    static const char original[] = "[main]\n# the user's own file\n";
+    char conf[300], marker[400];
+    mw_nm nm, next;
+    FILE *f;
+
+    path_of(conf, sizeof conf, "marker.conf");
+    (void)snprintf(marker, sizeof marker, "%s.%s-reload-pending", conf,
+                   MW_PRODUCT_SLUG);
+    (void)unlink(conf);
+    (void)unlink(marker);
+    MW_CHECK(write_text(conf, original, 0640) == MW_OK);
+    memset(&nm, 0, sizeof nm);
+    (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
+    MW_CHECK(mw_nm_apply(&nm) == MW_OK);
+    MW_CHECK(setenv("MW_NM_FAIL", "1", 1) == 0);
+    MW_CHECK(mw_nm_restore(&nm) == MW_ERR_IO);
+    MW_CHECK(nm.active == 1 && nm.file_restored == 1 && nm.marker_active == 1);
+    MW_CHECK(contains(conf, "the user's own file"));
+    MW_CHECK(access(marker, F_OK) == 0);
+    f = fopen(marker, "r");
+    MW_CHECK(f != NULL);
+    if (f) {
+        char line[64];
+
+        MW_CHECK(fgets(line, sizeof line, f) != NULL &&
+                 strstr(line, "reload pending") != NULL);
+        (void)fclose(f);
+    }
+    /* Process exit frees memory but leaves the durable marker/backup. */
+    reset(&nm);
+    MW_CHECK(access(marker, F_OK) == 0);
+    MW_CHECK(access(conf, F_OK) == 0);
+
+    /* A still-refusing reload on next start keeps the marker and fails. */
+    memset(&next, 0, sizeof next);
+    (void)snprintf(next.path, sizeof next.path, "%s", conf);
+    MW_CHECK(mw_nm_apply(&next) == MW_ERR_IO);
+    MW_CHECK(access(marker, F_OK) == 0);
+    reset(&next);
+    MW_CHECK(unsetenv("MW_NM_FAIL") == 0);
+
+    /* Once reload works, next apply clears the marker and takes over. */
+    memset(&next, 0, sizeof next);
+    (void)snprintf(next.path, sizeof next.path, "%s", conf);
+    MW_CHECK(mw_nm_apply(&next) == MW_OK);
+    MW_CHECK(next.active == 1);
+    MW_CHECK(access(marker, F_OK) != 0);
+    MW_CHECK(contains(conf, "dns=none"));
+    MW_CHECK(mw_nm_restore(&next) == MW_OK);
+    MW_CHECK(contains(conf, "the user's own file"));
+    reset(&next);
+}
+
 static void test_invalid(void)
 {
     mw_nm nm;
@@ -262,7 +334,7 @@ static void test_invalid(void)
     reset(&nm);
 }
 
-/* Reload refused, but the drop-in was put back cleanly: NOTFOUND and no
+/* Reload refused, but the drop-in was put back cleanly: IO error and no
  * retry state, and a later apply can still succeed. */
 static void test_apply_reload_fail_rollback(void)
 {
@@ -282,7 +354,7 @@ static void test_apply_reload_fail_rollback(void)
     memset(&nm, 0, sizeof nm);
     (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
     MW_CHECK(setenv("MW_NM_FAIL_ONCE", marker, 1) == 0);
-    MW_CHECK(mw_nm_apply(&nm) == MW_ERR_NOTFOUND);
+    MW_CHECK(mw_nm_apply(&nm) == MW_ERR_IO);
     MW_CHECK(nm.active == 0);
     MW_CHECK(contains(conf, "the user's own file"));
     MW_CHECK(!contains(conf, "dns=none"));
@@ -348,6 +420,59 @@ static void test_apply_unresolved_retry(void)
     reset(&nm);
 }
 
+
+static void test_missing_parent_directory(void)
+{
+    char conf[300];
+
+    path_of(conf, sizeof conf, "absent-dir/90-test.conf");
+    (void)snprintf(conf, sizeof conf, "%s/absent-dir/90-test.conf", dir);
+    MW_CHECK(access(conf, F_OK) != 0);
+    {
+        mw_nm nm;
+
+        memset(&nm, 0, sizeof nm);
+        (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
+        MW_CHECK(mw_nm_apply(&nm) == MW_ERR_NOTFOUND);
+        MW_CHECK(nm.active == 0);
+        MW_CHECK(nm.conf.dir_open == 0);
+        MW_CHECK(mw_nm_restore(&nm) == MW_OK);
+        reset(&nm);
+    }
+    MW_CHECK(access(conf, F_OK) != 0);
+}
+
+static void test_reload_only_retry_does_not_rewrite(void)
+{
+    static const char original[] = "[main]\n# the user's own file\n";
+    static const char changed[] = "[main]\n# changed after restore\n";
+    char conf[300];
+    mw_nm nm;
+    FILE *f;
+
+    path_of(conf, sizeof conf, "reload-only.conf");
+    (void)unlink(conf);
+    MW_CHECK(write_text(conf, original, 0640) == MW_OK);
+    memset(&nm, 0, sizeof nm);
+    (void)snprintf(nm.path, sizeof nm.path, "%s", conf);
+    MW_CHECK(mw_nm_apply(&nm) == MW_OK);
+    MW_CHECK(setenv("MW_NM_FAIL", "1", 1) == 0);
+    MW_CHECK(mw_nm_restore(&nm) == MW_ERR_IO);
+    MW_CHECK(nm.active == 1 && nm.file_restored == 1);
+    MW_CHECK(contains(conf, "the user's own file"));
+    /* Replace the restored file before the reload-only retry. */
+    f = fopen(conf, "w");
+    MW_CHECK(f != NULL);
+    if (f) {
+        MW_CHECK(fputs(changed, f) >= 0 && fclose(f) == 0);
+    }
+    MW_CHECK(unsetenv("MW_NM_FAIL") == 0);
+    MW_CHECK(mw_nm_restore(&nm) == MW_OK);
+    MW_CHECK(nm.active == 0 && nm.file_restored == 0);
+    MW_CHECK(contains(conf, "changed after restore"));
+    reset(&nm);
+}
+
 int main(void)
 {
     setup();
@@ -358,6 +483,9 @@ int main(void)
     test_restore_retry();
     test_apply_reload_fail_rollback();
     test_apply_unresolved_retry();
+    test_missing_parent_directory();
+    test_reload_only_retry_does_not_rewrite();
+    test_reload_only_marker_survives_exit();
     test_invalid();
     printf("nm: %d failure(s)\n", mw_test_failures);
     return mw_test_failures == 0 ? 0 : 1;

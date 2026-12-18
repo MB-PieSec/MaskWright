@@ -275,6 +275,11 @@ mw_err mw_resolved_revert(mw_resolved *r)
     return err;
 }
 
+size_t mw_resolved_link_count(const mw_resolved *r)
+{
+    return r ? r->count : 0;
+}
+
 void mw_resolved_close(mw_resolved *r)
 {
     if (!r)

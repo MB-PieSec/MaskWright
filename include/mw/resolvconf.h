@@ -12,7 +12,16 @@
  * The original is written to "<path>.<slug>-backup" before the change, so a
  * crash is recoverable: the next start (or "ctl dns-restore") puts it back.
  * Only this one file is touched; systemd-resolved's per-link settings are
- * handled by mw_resolved (M4.2b), NetworkManager's config by mw_nm (M4.2c). */
+ * handled by mw_resolved (M4.2b), NetworkManager's config by mw_nm (M4.2c).
+ *
+ * All operations are descriptor-relative under an open parent-directory fd
+ * and use O_NOFOLLOW/fstatat/readlinkat/unlinkat/renameat. Configurable
+ * resolver and backup symlinks are never followed, and backup files must be
+ * regular 0600 single-link files owned by root or the current effective uid
+ * (group ownership is ignored so root recovery can restore a service-group
+ * backup). The parent directory fd stays open in the handle until
+ * mw_rc_free. While valid, "path" and "backup" remain the full paths for logs
+ * and messages. */
 
 #define MW_RC_DEFAULT_PATH "/etc/resolv.conf"
 /* shortcut: resolv.conf paths are capped at 512 bytes (PATH_MAX is 4096), which
@@ -34,12 +43,23 @@ typedef struct mw_resolvconf {
     char *payload; /* file bytes or symlink target */
     size_t len;
     int recovered; /* a leftover backup was restored during capture */
+
+    /* Internal descriptor-relative state; do not edit from callers. */
+    char dir[MW_RC_PATH_MAX];
+    char name[MW_RC_PATH_MAX];
+    char backup_name[MW_RC_PATH_MAX];
+    int dir_fd;
+    int dir_open;
 } mw_resolvconf;
 
 /* Finishes any takeover left behind by a crash (restores its backup), then
  * remembers the current state of path. MW_ERR_PARSE when a backup exists but
- * is not ours or is corrupt: refusing is safer than capturing our own file as
- * the original. */
+ * is not ours or is corrupt; MW_ERR_INVALID when a backup is a symlink, not a
+ * regular 0600 single-link file owned by root or the effective uid, or the
+ * resolver path is not a regular single-link file, a symlink, or absent.
+ * Refusing is safer than capturing our own file as the original. A backup
+ * unlink/fsync failure is returned and leaves (or recreates) the backup for a
+ * retry. */
 mw_err mw_rc_capture(mw_resolvconf *rc, const char *path);
 
 /* Writes the backup, then replaces path with a marked nameserver file. The
@@ -54,9 +74,17 @@ mw_err mw_rc_point(mw_resolvconf *rc, const char *nameserver);
 mw_err mw_rc_write(mw_resolvconf *rc, const char *content);
 
 /* Puts back the captured state and removes the backup only on success. Safe
- * to repeat: a failed restore keeps the backup and captured state for a retry
- * or the next start's crash recovery. */
+ * to repeat: a failed restore or backup unlink keeps the captured state for a
+ * retry or the next start's crash recovery. */
 mw_err mw_rc_restore(mw_resolvconf *rc);
+
+/* Standalone crash recovery for the CLI: refuses with MW_ERR_BUSY while the
+ * product daemon lock is held, so it cannot race a live takeover. When no
+ * backup exists this is a no-op that leaves the target untouched and sets
+ * *recovered to 0. With a backup it validates, restores, removes the backup
+ * and fsyncs the directory before reporting success; if the final directory
+ * fsync fails it recreates the backup and returns MW_ERR_IO. */
+mw_err mw_rc_recover(const char *path, int *recovered);
 
 void mw_rc_free(mw_resolvconf *rc);
 

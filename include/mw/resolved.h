@@ -42,6 +42,11 @@ mw_err mw_resolved_apply_tables(mw_resolved *r, const char *v4_text,
  * is returned. */
 mw_err mw_resolved_revert(mw_resolved *r);
 
+/* Number of links currently recorded as changed and awaiting revert/retry.
+ * Used for status reporting; 0 with a live handle means no default-route link
+ * was touched (or all recorded links were reverted). */
+size_t mw_resolved_link_count(const mw_resolved *r);
+
 /* Interface names with a default route, from the contents of /proc/net/route
  * and /proc/net/ipv6_route (v6 may be NULL). Reads no files, so the parsing is
  * testable without a network. */

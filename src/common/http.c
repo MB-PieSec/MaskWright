@@ -9,6 +9,7 @@
 #include <mw/dnsquery.h>
 #include <mw/http.h>
 #include <mw/nft_rules.h>
+#include <mw/tls.h>
 #include <mw/version.h>
 #include <curl/curl.h>
 #include <arpa/inet.h>
@@ -17,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #define MW_HTTP_CONNECT_TIMEOUT 5L
 #define MW_HTTP_TIMEOUT        10L
@@ -146,6 +148,8 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     struct sink sink;
     struct curl_slist *resolve = NULL;
     char user_agent[64];
+    char ca_path[64];
+    int ca_fd = -1;
     CURL *curl;
     CURLcode cres;
     long status = 0;
@@ -157,16 +161,26 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     buf[0] = '\0';
     if (strncmp(url, "https://", 8) != 0)
         return MW_ERR_INVALID;
-    if (curl_ensure() != MW_OK)
+    if (mw_tls_ca_override_open(&ca_fd, ca_path, sizeof ca_path) != MW_OK)
         return MW_ERR_IO;
+    if (curl_ensure() != MW_OK) {
+        if (ca_fd >= 0)
+            (void)close(ca_fd);
+        return MW_ERR_IO;
+    }
 
     curl = curl_easy_init();
-    if (!curl)
+    if (!curl) {
+        if (ca_fd >= 0)
+            (void)close(ca_fd);
         return MW_ERR_IO;
+    }
 #ifdef SO_MARK
     rc = pin_host(curl, url, &resolve);
     if (rc != MW_OK) {
         curl_easy_cleanup(curl);
+        if (ca_fd >= 0)
+            (void)close(ca_fd);
         return rc;
     }
 #endif
@@ -199,11 +213,11 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
     MW_HTTP_SETOPT(curl, CURLOPT_TIMEOUT, MW_HTTP_TIMEOUT);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-    {
-        const char *ca_file = getenv("SSL_CERT_FILE");
-
-        if (ca_file && ca_file[0])
-            MW_HTTP_SETOPT(curl, CURLOPT_CAINFO, ca_file);
+    if (ca_fd >= 0) {
+        MW_HTTP_SETOPT(curl, CURLOPT_CAINFO, ca_path);
+        /* libcurl's build-time CApath is otherwise ORed with CAINFO; clear it
+         * so the override truly replaces the system trust anchors. */
+        MW_HTTP_SETOPT(curl, CURLOPT_CAPATH, NULL);
     }
     MW_HTTP_SETOPT(curl, CURLOPT_USERAGENT, user_agent);
     MW_HTTP_SETOPT(curl, CURLOPT_WRITEFUNCTION, on_body);
@@ -213,10 +227,14 @@ mw_err mw_http_get(const char *url, char *buf, size_t cap, size_t *len)
 setopt_fail:
     curl_slist_free_all(resolve);
     curl_easy_cleanup(curl);
+    if (ca_fd >= 0)
+        (void)close(ca_fd);
     return MW_ERR_IO;
 
 perform:
     cres = curl_easy_perform(curl);
+    if (ca_fd >= 0)
+        (void)close(ca_fd);
     if (cres == CURLE_WRITE_ERROR || sink.overflow)
         rc = MW_ERR_RANGE;
     else if (cres == CURLE_OPERATION_TIMEDOUT)
@@ -249,6 +267,8 @@ mw_err mw_http_post(const char *url, const char *content_type,
     struct curl_slist *headers = NULL;
     char user_agent[64];
     char content_header[128];
+    char ca_path[64];
+    int ca_fd = -1;
     CURL *curl;
     CURLcode cres;
     long status = 0;
@@ -260,16 +280,26 @@ mw_err mw_http_post(const char *url, const char *content_type,
     *len = 0;
     if (strncmp(url, "https://", 8) != 0)
         return MW_ERR_INVALID;
-    if (curl_ensure() != MW_OK)
+    if (mw_tls_ca_override_open(&ca_fd, ca_path, sizeof ca_path) != MW_OK)
         return MW_ERR_IO;
+    if (curl_ensure() != MW_OK) {
+        if (ca_fd >= 0)
+            (void)close(ca_fd);
+        return MW_ERR_IO;
+    }
 
     curl = curl_easy_init();
-    if (!curl)
+    if (!curl) {
+        if (ca_fd >= 0)
+            (void)close(ca_fd);
         return MW_ERR_IO;
+    }
 #ifdef SO_MARK
     rc = pin_host(curl, url, &resolve);
     if (rc != MW_OK) {
         curl_easy_cleanup(curl);
+        if (ca_fd >= 0)
+            (void)close(ca_fd);
         return rc;
     }
 #endif
@@ -286,12 +316,16 @@ mw_err mw_http_post(const char *url, const char *content_type,
                  content_type) >= (int)sizeof content_header) {
         curl_slist_free_all(resolve);
         curl_easy_cleanup(curl);
+        if (ca_fd >= 0)
+            (void)close(ca_fd);
         return MW_ERR_RANGE;
     }
     headers = curl_slist_append(NULL, content_header);
     if (!headers) {
         curl_slist_free_all(resolve);
         curl_easy_cleanup(curl);
+        if (ca_fd >= 0)
+            (void)close(ca_fd);
         return MW_ERR_NOMEM;
     }
 
@@ -317,11 +351,11 @@ mw_err mw_http_post(const char *url, const char *content_type,
     MW_HTTP_SETOPT(curl, CURLOPT_TIMEOUT, MW_HTTP_TIMEOUT);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYHOST, 2L);
-    {
-        const char *ca_file = getenv("SSL_CERT_FILE");
-
-        if (ca_file && ca_file[0])
-            MW_HTTP_SETOPT(curl, CURLOPT_CAINFO, ca_file);
+    if (ca_fd >= 0) {
+        MW_HTTP_SETOPT(curl, CURLOPT_CAINFO, ca_path);
+        /* libcurl's build-time CApath is otherwise ORed with CAINFO; clear it
+         * so the override truly replaces the system trust anchors. */
+        MW_HTTP_SETOPT(curl, CURLOPT_CAPATH, NULL);
     }
     MW_HTTP_SETOPT(curl, CURLOPT_USERAGENT, user_agent);
     MW_HTTP_SETOPT(curl, CURLOPT_WRITEFUNCTION, on_body);
@@ -332,10 +366,14 @@ setopt_fail:
     curl_slist_free_all(headers);
     curl_easy_cleanup(curl);
     curl_slist_free_all(resolve);
+    if (ca_fd >= 0)
+        (void)close(ca_fd);
     return MW_ERR_IO;
 
 perform:
     cres = curl_easy_perform(curl);
+    if (ca_fd >= 0)
+        (void)close(ca_fd);
     if (cres == CURLE_WRITE_ERROR || sink.overflow)
         rc = MW_ERR_RANGE;
     else if (cres == CURLE_OPERATION_TIMEDOUT)

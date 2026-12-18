@@ -397,5 +397,12 @@ const ui_strings text = {
     "Stop helper",
     "Helper running (pid %d).",
     "Helper not running.",
-    "Could not start the helper. Is the daemon reachable?"
+    "Could not start the helper. Is the daemon reachable?",
+    "Healthy",
+    "Degraded",
+    "Partial",
+    "Rollback failed",
+    "System DNS takeover: %s; resolv.conf %d, NetworkManager %d, resolved %d, listener %d",
+    "Last DNS error: %s",
+    "Active listener state: %s"
 };

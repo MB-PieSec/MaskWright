@@ -1,17 +1,23 @@
 /* Strict C99 build: expose POSIX file-type macros (S_ISSOCK). */
 #define _POSIX_C_SOURCE 200809L
+#define _DEFAULT_SOURCE
 
 #include "mw_test.h"
 #include <mw/err.h>
 #include <mw/ipc.h>
+#include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -21,8 +27,8 @@
 #error "MW_TEST_TMP_DIR must be defined by CMake"
 #endif
 
-/* fchmod fault injection for the post-bind failure cleanup (BUG-023):
- * this binary links -Wl,--wrap=fchmod (see tests/CMakeLists.txt). */
+/* fchmod/listen fault injection for post-bind failure cleanup (BUG-023):
+ * this binary links -Wl,--wrap=fchmod -Wl,--wrap=listen (see tests/CMakeLists.txt). */
 int __real_fchmod(int fd, mode_t mode);
 static int mw_test_fchmod_fail;
 
@@ -33,6 +39,35 @@ int __wrap_fchmod(int fd, mode_t mode)
         return -1;
     }
     return __real_fchmod(fd, mode);
+}
+
+int __real_listen(int fd, int backlog);
+static int mw_test_listen_fail;
+
+int __wrap_listen(int fd, int backlog)
+{
+    if (mw_test_listen_fail) {
+        errno = EIO;
+        return -1;
+    }
+    return __real_listen(fd, backlog);
+}
+
+static int count_dir_entries(const char *path)
+{
+    DIR *d = opendir(path);
+    struct dirent *ent;
+    int n = 0;
+
+    if (!d)
+        return -1;
+    while ((ent = readdir(d)) != NULL) {
+        if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0)
+            continue;
+        n++;
+    }
+    (void)closedir(d);
+    return n;
 }
 
 int main(void)
@@ -268,6 +303,248 @@ int main(void)
         mw_ipc_conn_close(peer4);
         mw_ipc_server_close(server4);
         (void)unlink(path4);
+    }
+
+    /* Descriptor-relative socket open: stale socket unlink, bind and close
+     * cleanup stay anchored to the validated directory fd; a non-socket is
+     * refused without deletion. */
+    {
+        char dtmpl[] = MW_TEST_TMP_DIR "/ipc-at-XXXXXX";
+        char sock_path[512], shown[512], legacy_path[512];
+        char *dpath = mkdtemp(dtmpl);
+        int dfd, ffd;
+        struct stat st;
+        mw_ipc_server *server5 = NULL;
+        mw_ipc_server *serverL = NULL;
+        mw_ipc_conn *client5 = NULL;
+        mw_ipc_conn *peer5 = NULL;
+
+        MW_CHECK(dpath != NULL);
+        if (dpath) {
+            dfd = open(dpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            MW_CHECK(dfd >= 0);
+            (void)snprintf(sock_path, sizeof sock_path, "%s/daemon.sock",
+                           dpath);
+            (void)snprintf(shown, sizeof shown, "%s", sock_path);
+            ffd = openat(dfd, "not-socket", O_WRONLY | O_CREAT | O_EXCL,
+                         0600);
+            MW_CHECK(ffd >= 0);
+            if (ffd >= 0)
+                (void)close(ffd);
+            MW_CHECK(mw_ipc_server_open_at(dfd, "not-socket", shown,
+                                           &server5) == MW_ERR_IO);
+            MW_CHECK(server5 == NULL);
+            MW_CHECK(fstatat(dfd, "not-socket", &st, AT_SYMLINK_NOFOLLOW) ==
+                     0 && S_ISREG(st.st_mode));
+            MW_CHECK(unlinkat(dfd, "not-socket", 0) == 0);
+            MW_CHECK(mw_ipc_server_open_at(dfd, "a/b", shown, &server5) ==
+                     MW_ERR_INVALID);
+            /* Pre-existing stale socket is replaced atomically by the new
+             * listening socket; no temp names remain in the directory. */
+            {
+                struct sockaddr_un old_un;
+                struct stat before, after;
+                int sfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+
+                MW_CHECK(sfd >= 0);
+                memset(&old_un, 0, sizeof old_un);
+                old_un.sun_family = AF_UNIX;
+                MW_CHECK(strlen(sock_path) < sizeof old_un.sun_path);
+                if (strlen(sock_path) < sizeof old_un.sun_path)
+                    memcpy(old_un.sun_path, sock_path, strlen(sock_path) + 1);
+                MW_CHECK(bind(sfd, (struct sockaddr *)&old_un,
+                              sizeof old_un) == 0);
+                (void)close(sfd);
+                MW_CHECK(fstatat(dfd, "daemon.sock", &before,
+                                 AT_SYMLINK_NOFOLLOW) == 0 &&
+                         S_ISSOCK(before.st_mode));
+                MW_CHECK(mw_ipc_server_open_at(dfd, "daemon.sock", shown,
+                                               &server5) == MW_OK);
+                MW_CHECK(fstatat(dfd, "daemon.sock", &after,
+                                 AT_SYMLINK_NOFOLLOW) == 0 &&
+                         S_ISSOCK(after.st_mode) &&
+                         (after.st_dev != before.st_dev ||
+                          after.st_ino != before.st_ino));
+                MW_CHECK(count_dir_entries(dpath) == 1);
+            }
+            MW_CHECK(mw_ipc_client_connect(sock_path, &client5) == MW_OK);
+            MW_CHECK(mw_ipc_server_accept(server5, &peer5) == MW_OK);
+            MW_CHECK(mw_ipc_conn_send(client5, "at", 2) == MW_OK);
+            MW_CHECK(mw_ipc_conn_recv(peer5, &body, &len) == MW_OK &&
+                     len == 2 && memcmp(body, "at", 2) == 0);
+            mw_ipc_conn_close(client5);
+            mw_ipc_conn_close(peer5);
+            mw_ipc_server_close(server5);
+            server5 = NULL;
+            MW_CHECK(fstatat(dfd, "daemon.sock", &st, AT_SYMLINK_NOFOLLOW) !=
+                     0 && errno == ENOENT);
+
+            /* Close must not delete a newer socket published at the same
+             * name by an external writer after open. */
+            {
+                struct sockaddr_un un;
+                struct stat before, after;
+                int sfd;
+
+                MW_CHECK(mw_ipc_server_open_at(dfd, "daemon.sock", shown,
+                                               &server5) == MW_OK);
+                MW_CHECK(unlinkat(dfd, "daemon.sock", 0) == 0);
+                sfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+                MW_CHECK(sfd >= 0);
+                memset(&un, 0, sizeof un);
+                un.sun_family = AF_UNIX;
+                if (strlen(sock_path) < sizeof un.sun_path)
+                    memcpy(un.sun_path, sock_path, strlen(sock_path) + 1);
+                MW_CHECK(bind(sfd, (struct sockaddr *)&un, sizeof un) == 0);
+                MW_CHECK(fstatat(dfd, "daemon.sock", &before,
+                                 AT_SYMLINK_NOFOLLOW) == 0);
+                mw_ipc_server_close(server5);
+                server5 = NULL;
+                MW_CHECK(fstatat(dfd, "daemon.sock", &after,
+                                 AT_SYMLINK_NOFOLLOW) == 0 &&
+                         S_ISSOCK(after.st_mode) &&
+                         after.st_dev == before.st_dev &&
+                         after.st_ino == before.st_ino);
+                (void)close(sfd);
+                MW_CHECK(unlinkat(dfd, "daemon.sock", 0) == 0);
+            }
+
+            /* The retained runtime-directory fd is close-on-exec: an exec'd
+             * child must not inherit a descriptor naming dpath. */
+            {
+                int pfd[2];
+                pid_t child;
+                int wst = 0;
+                ssize_t got;
+                char out[2048];
+
+                MW_CHECK(pipe(pfd) == 0);
+                MW_CHECK(mw_ipc_server_open_at(dfd, "daemon.sock", shown,
+                                               &server5) == MW_OK);
+                child = fork();
+                if (child == 0) {
+                    (void)close(pfd[0]);
+                    (void)dup2(pfd[1], STDOUT_FILENO);
+                    (void)close(pfd[1]);
+                    execl("/bin/sh", "sh", "-c",
+                          "for f in /proc/self/fd/*; do "
+                          "readlink \"$f\" 2>/dev/null; done; exit 0",
+                          (char *)NULL);
+                    _exit(127);
+                }
+                MW_CHECK(child > 0);
+                (void)close(pfd[1]);
+                got = read(pfd[0], out, sizeof out - 1);
+                (void)close(pfd[0]);
+                if (got < 0)
+                    got = 0;
+                out[got] = '\0';
+                MW_CHECK(waitpid(child, &wst, 0) == child);
+                MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+                MW_CHECK(strstr(out, dpath) == NULL);
+                mw_ipc_server_close(server5);
+                server5 = NULL;
+            }
+
+            /* Legacy path-based close has the same inode check. */
+            {
+                struct sockaddr_un un;
+                struct stat after;
+                int sfd;
+
+                (void)snprintf(legacy_path, sizeof legacy_path,
+                               "%s/legacy.sock", dpath);
+                MW_CHECK(mw_ipc_server_open(legacy_path, &serverL) == MW_OK);
+                MW_CHECK(unlink(legacy_path) == 0);
+                sfd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+                MW_CHECK(sfd >= 0);
+                memset(&un, 0, sizeof un);
+                un.sun_family = AF_UNIX;
+                if (strlen(legacy_path) < sizeof un.sun_path)
+                    memcpy(un.sun_path, legacy_path, strlen(legacy_path) + 1);
+                MW_CHECK(bind(sfd, (struct sockaddr *)&un, sizeof un) == 0);
+                mw_ipc_server_close(serverL);
+                serverL = NULL;
+                MW_CHECK(lstat(legacy_path, &after) == 0 &&
+                         S_ISSOCK(after.st_mode));
+                (void)close(sfd);
+                MW_CHECK(unlink(legacy_path) == 0);
+            }
+
+            /* fchmod/listen failure in open_at must remove the temp socket. */
+            {
+                mw_test_fchmod_fail = 1;
+                MW_CHECK(mw_ipc_server_open_at(dfd, "daemon.sock", shown,
+                                               &server5) == MW_ERR_IO);
+                MW_CHECK(server5 == NULL);
+                mw_test_fchmod_fail = 0;
+                MW_CHECK(count_dir_entries(dpath) == 0);
+
+                mw_test_listen_fail = 1;
+                MW_CHECK(mw_ipc_server_open_at(dfd, "daemon.sock", shown,
+                                               &server5) == MW_ERR_IO);
+                MW_CHECK(server5 == NULL);
+                mw_test_listen_fail = 0;
+                MW_CHECK(count_dir_entries(dpath) == 0);
+            }
+
+            /* Close must not unlink while another open file description
+             * holds the parent-directory flock (dirfd path). */
+            {
+                struct stat before, after;
+                int lockfd;
+
+                MW_CHECK(mw_ipc_server_open_at(dfd, "daemon.sock", shown,
+                                               &server5) == MW_OK);
+                lockfd = open(dpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                MW_CHECK(lockfd >= 0);
+                if (lockfd >= 0) {
+                    MW_CHECK(flock(lockfd, LOCK_EX | LOCK_NB) == 0);
+                    MW_CHECK(fstatat(dfd, "daemon.sock", &before,
+                                     AT_SYMLINK_NOFOLLOW) == 0 &&
+                             S_ISSOCK(before.st_mode));
+                    mw_ipc_server_close(server5);
+                    server5 = NULL;
+                    MW_CHECK(fstatat(dfd, "daemon.sock", &after,
+                                     AT_SYMLINK_NOFOLLOW) == 0 &&
+                             S_ISSOCK(after.st_mode) &&
+                             after.st_dev == before.st_dev &&
+                             after.st_ino == before.st_ino);
+                    (void)flock(lockfd, LOCK_UN);
+                    MW_CHECK(close(lockfd) == 0);
+                    MW_CHECK(unlinkat(dfd, "daemon.sock", 0) == 0);
+                } else {
+                    mw_ipc_server_close(server5);
+                    server5 = NULL;
+                    (void)unlinkat(dfd, "daemon.sock", 0);
+                }
+            }
+
+            /* Legacy path close takes the parent-directory flock too. */
+            {
+                struct stat after;
+                int lockfd;
+
+                MW_CHECK(mw_ipc_server_open(legacy_path, &serverL) == MW_OK);
+                lockfd = open(dpath, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                MW_CHECK(lockfd >= 0);
+                if (lockfd >= 0) {
+                    MW_CHECK(flock(lockfd, LOCK_EX | LOCK_NB) == 0);
+                    mw_ipc_server_close(serverL);
+                    serverL = NULL;
+                    MW_CHECK(lstat(legacy_path, &after) == 0 &&
+                             S_ISSOCK(after.st_mode));
+                    (void)flock(lockfd, LOCK_UN);
+                    MW_CHECK(close(lockfd) == 0);
+                } else {
+                    mw_ipc_server_close(serverL);
+                    serverL = NULL;
+                }
+                MW_CHECK(unlink(legacy_path) == 0);
+            }
+            (void)close(dfd);
+            MW_CHECK(rmdir(dpath) == 0);
+        }
     }
 
     mw_ipc_server_close(server);

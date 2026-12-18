@@ -9,6 +9,7 @@
 #include <mw/dnsquery.h>
 #include <mw/geo.h>
 #include <mw/psl.h>
+#include <mw/tls.h>
 #include <arpa/inet.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
@@ -197,6 +198,18 @@ mw_err mw_dns_open_doh(const char *listen_spec, const char *doh_url,
     url_len = strlen(doh_url);
     if (url_len > MW_DNS_MSG_MAX)
         return MW_ERR_RANGE;
+    {
+        /* Validate the CA override at startup just like DoT, so an invalid
+         * environment cannot take over system DNS pointing at a dead
+         * forwarder that only fails on the first query. */
+        char ca_path[64];
+        int ca_fd = -1;
+
+        if (mw_tls_ca_override_open(&ca_fd, ca_path, sizeof ca_path) != MW_OK)
+            return MW_ERR_IO;
+        if (ca_fd >= 0)
+            (void)close(ca_fd);
+    }
     rc = open_listener(listen_spec, &dns);
     if (rc != MW_OK)
         return rc;
@@ -213,6 +226,8 @@ mw_err mw_dns_open_dot(const char *listen_spec, const char *dot_spec,
                        mw_dns **out)
 {
     char host[256];
+    char ca_path[64];
+    int ca_fd = -1;
     unsigned port;
     mw_dns *dns;
     mw_err rc;
@@ -222,18 +237,29 @@ mw_err mw_dns_open_dot(const char *listen_spec, const char *dot_spec,
     *out = NULL;
     if (split_spec(dot_spec, host, sizeof host, &port, 0) != MW_OK)
         return MW_ERR_INVALID;
+    if (mw_tls_ca_override_open(&ca_fd, ca_path, sizeof ca_path) != MW_OK)
+        return MW_ERR_IO;
     rc = open_listener(listen_spec, &dns);
-    if (rc != MW_OK)
+    if (rc != MW_OK) {
+        if (ca_fd >= 0)
+            (void)close(ca_fd);
         return rc;
+    }
 
     dns->dot_host = mw_strdup(host);
     dns->dot_ctx = SSL_CTX_new(TLS_client_method());
     if (!dns->dot_host || !dns->dot_ctx ||
-        SSL_CTX_set_default_verify_paths(dns->dot_ctx) != 1 ||
+        (ca_fd >= 0
+             ? SSL_CTX_load_verify_locations(dns->dot_ctx, ca_path, NULL) != 1
+             : SSL_CTX_set_default_verify_paths(dns->dot_ctx) != 1) ||
         SSL_CTX_set_min_proto_version(dns->dot_ctx, TLS1_2_VERSION) != 1) {
+        if (ca_fd >= 0)
+            (void)close(ca_fd);
         mw_dns_close(dns);
         return MW_ERR_IO;
     }
+    if (ca_fd >= 0)
+        (void)close(ca_fd);
     SSL_CTX_set_verify(dns->dot_ctx, SSL_VERIFY_PEER, NULL);
     dns->dot_port = port;
     {

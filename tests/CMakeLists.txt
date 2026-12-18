@@ -13,8 +13,8 @@ add_test(NAME mem COMMAND test_mem)
 
 add_executable(test_ipc test_ipc.c)
 target_link_libraries(test_ipc PRIVATE mw_common mw_hardening)
-# Fault injection for the post-bind fchmod failure cleanup (BUG-023).
-target_link_options(test_ipc PRIVATE -Wl,--wrap=fchmod)
+# Fault injection for the post-bind fchmod/listen failure cleanup (BUG-023).
+target_link_options(test_ipc PRIVATE -Wl,--wrap=fchmod -Wl,--wrap=listen)
 target_compile_definitions(test_ipc PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME ipc COMMAND test_ipc)
@@ -51,8 +51,28 @@ target_compile_definitions(test_eventlog PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME eventlog COMMAND test_eventlog)
 
+find_program(MW_PYTHON3_EXECUTABLE NAMES python3)
+find_program(MW_OPENSSL_EXECUTABLE NAMES openssl)
+find_program(MW_STRACE_EXECUTABLE NAMES strace)
+if(NOT MW_PYTHON3_EXECUTABLE)
+    set(MW_PYTHON3_EXECUTABLE "")
+endif()
+if(NOT MW_OPENSSL_EXECUTABLE)
+    set(MW_OPENSSL_EXECUTABLE "")
+endif()
+if(NOT MW_STRACE_EXECUTABLE)
+    set(MW_STRACE_EXECUTABLE "")
+endif()
+set(MW_STRACE_SYSCALLS "open,openat,openat2,stat,lstat,newfstatat,statx")
 add_executable(test_http test_http.c)
 target_link_libraries(test_http PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_http PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
+    MW_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    MW_PYTHON3_EXECUTABLE="${MW_PYTHON3_EXECUTABLE}"
+    MW_OPENSSL_EXECUTABLE="${MW_OPENSSL_EXECUTABLE}"
+    MW_STRACE_EXECUTABLE="${MW_STRACE_EXECUTABLE}"
+    MW_STRACE_SYSCALLS="${MW_STRACE_SYSCALLS}")
 add_test(NAME http COMMAND test_http)
 
 add_executable(test_geo test_geo.c)
@@ -109,9 +129,11 @@ add_executable(test_daemon_controls test_daemon_controls.c)
 target_link_libraries(test_daemon_controls PRIVATE mw_common mw_hardening)
 target_compile_definitions(test_daemon_controls PRIVATE
     MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_CTL_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}ctl>"
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}"
     MW_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
-add_dependencies(test_daemon_controls ${MW_PRODUCT_SLUG}-daemon)
+add_dependencies(test_daemon_controls ${MW_PRODUCT_SLUG}-daemon
+    ${MW_PRODUCT_SLUG}ctl)
 add_test(NAME daemon_controls COMMAND test_daemon_controls)
 
 add_executable(test_daemon_dns_runtime test_daemon_dns_runtime.c)
@@ -121,6 +143,14 @@ target_compile_definitions(test_daemon_dns_runtime PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_dependencies(test_daemon_dns_runtime ${MW_PRODUCT_SLUG}-daemon)
 add_test(NAME daemon_dns_runtime COMMAND test_daemon_dns_runtime)
+
+add_executable(test_daemon_dns_partial test_daemon_dns_partial.c)
+target_link_libraries(test_daemon_dns_partial PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_daemon_dns_partial PRIVATE
+    MW_DAEMON_PATH="$<TARGET_FILE:${MW_PRODUCT_SLUG}-daemon>"
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_dependencies(test_daemon_dns_partial ${MW_PRODUCT_SLUG}-daemon)
+add_test(NAME daemon_dns_partial COMMAND test_daemon_dns_partial)
 
 add_executable(test_daemon_broadcast test_daemon_broadcast.c)
 target_link_libraries(test_daemon_broadcast PRIVATE mw_common mw_hardening)
@@ -164,7 +194,6 @@ endif()
 
 # Packaging generation (Batch B): generated unit text, DEB metadata and
 # the maintainer script, checked against the build tree.
-find_program(MW_PYTHON3_EXECUTABLE NAMES python3)
 if(MW_PYTHON3_EXECUTABLE)
     add_test(NAME packaging
         COMMAND ${MW_PYTHON3_EXECUTABLE}
@@ -176,6 +205,8 @@ endif()
 
 add_executable(test_resolvconf test_resolvconf.c)
 target_link_libraries(test_resolvconf PRIVATE mw_common mw_hardening)
+# Fault injection for backup unlink and fsync cleanup failures.
+target_link_options(test_resolvconf PRIVATE -Wl,--wrap=unlinkat -Wl,--wrap=fsync -Wl,--wrap=renameat)
 add_test(NAME resolvconf COMMAND test_resolvconf)
 
 add_executable(test_resolved test_resolved.c)
@@ -263,6 +294,10 @@ target_compile_definitions(test_settings_ui PRIVATE
     MW_HOTKEY_BINARY="$<TARGET_FILE:test_fake_run>")
 add_dependencies(test_settings_ui test_fake_run)
 add_test(NAME settings_ui COMMAND test_settings_ui)
+
+add_executable(test_dns_ui test_dns_ui.c)
+target_link_libraries(test_dns_ui PRIVATE mw_common mw_hardening cui::cui)
+add_test(NAME dns_ui COMMAND test_dns_ui)
 
 add_executable(test_eventlog_ui test_eventlog_ui.c)
 target_link_libraries(test_eventlog_ui PRIVATE mw_common mw_hardening cui::cui)
