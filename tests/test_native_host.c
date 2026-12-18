@@ -274,9 +274,9 @@ int main(int argc, char **argv)
          * never sends is refused by the host itself ("invalid message")
          * without reaching the daemon; an allow-listed browser command
          * still goes through. */
-        MW_CHECK(send_msg(h.to_host, "{\"id\":46,\"cmd\":\"panic\"}") == 0);
+        MW_CHECK(send_msg(h.to_host, "{\"id\":38,\"cmd\":\"panic\"}") == 0);
         len = recv_msg(h.from_host, buf, sizeof buf);
-        MW_CHECK(len > 0 && reply_is(buf, len, 46, 0));
+        MW_CHECK(len > 0 && reply_is(buf, len, 38, 0));
         MW_CHECK(strstr(buf, "command not allowed") != NULL);
 
         MW_CHECK(send_msg(h.to_host,

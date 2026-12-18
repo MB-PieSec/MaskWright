@@ -665,16 +665,17 @@ static void reply_events(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 }
 
 /* One page of the full log for export. The client drives the offset; the
- * daemon caps the window so a reply always fits the JSON string limit.
- * A log line is at most 512 bytes, and every byte can become two escaped
- * bytes, so a 1024-byte page always escapes into the 4096-byte string
- * buffer -- `next` can never claim bytes the chunk did not carry. */
+ * daemon caps the window so a reply always fits the JSON string buffer.
+ * Every byte can become two escaped bytes, so MW_JSON_STR_MAX/4 raw bytes
+ * always escape into MW_JSON_STR_MAX bytes -- `next` can never claim bytes
+ * the chunk did not carry. mw_eventlog_read needs buf_size + 1 storage for
+ * its trailing NUL, so `page` below reserves that extra byte. */
 #define MW_EVENTLOG_EXPORT_CAP (MW_JSON_STR_MAX / 4)
 
 static void reply_events_export(struct daemon *d, mw_ipc_conn *conn,
                                 const mw_json_obj *req, uint64_t id)
 {
-    char page[MW_EVENTLOG_EXPORT_CAP];
+    char page[MW_EVENTLOG_EXPORT_CAP + 1];
     char escaped[MW_JSON_STR_MAX];
     char buf[MW_JSON_STR_MAX + 96];
     uint64_t offset, next;
@@ -685,8 +686,8 @@ static void reply_events_export(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "missing export offset");
         return;
     }
-    if (mw_eventlog_read(d->events, offset, page, sizeof page, &used,
-                         &next) != MW_OK) {
+    if (mw_eventlog_read(d->events, offset, page, MW_EVENTLOG_EXPORT_CAP,
+                         &used, &next) != MW_OK) {
         reply_error(d, conn, id, "cannot read event log");
         return;
     }
@@ -2596,18 +2597,23 @@ static void handle_launch_prep(struct daemon *d, mw_ipc_conn *conn,
 }
 
 /* The newest site mismatch (M7.3), empty site when there is none: the UI
- * shows it once per sequence number. City and country are the only free-text
- * fields, and the geo parser already dropped quotes and control bytes; they
- * are escaped anyway. */
+ * shows it once per sequence number. Site, stored IPs and geo where-fields
+ * are all JSON-escaped here; geo already drops quotes/control bytes. */
 static void reply_mismatch(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
 {
     char site[2 * MW_HISTORY_HOST_MAX];
+    char seen_ip[2 * MW_HISTORY_IP_MAX];
+    char now_ip[2 * MW_HISTORY_IP_MAX];
     char seen_where[2 * sizeof d->mismatch_seen_where];
     char now_where[2 * sizeof d->mismatch_now_where];
-    char buf[1024];
+    char buf[1536];
     int n;
 
     json_escape(site, sizeof site, d->mismatch_site, strlen(d->mismatch_site));
+    json_escape(seen_ip, sizeof seen_ip, d->mismatch_seen_ip,
+                strlen(d->mismatch_seen_ip));
+    json_escape(now_ip, sizeof now_ip, d->mismatch_now_ip,
+                strlen(d->mismatch_now_ip));
     json_escape(seen_where, sizeof seen_where, d->mismatch_seen_where,
                 strlen(d->mismatch_seen_where));
     json_escape(now_where, sizeof now_where, d->mismatch_now_where,
@@ -2617,8 +2623,7 @@ static void reply_mismatch(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
                  "\"seen_ip\":\"%s\",\"seen_where\":\"%s\",\"now_ip\":\"%s\","
                  "\"now_where\":\"%s\"}",
                  (unsigned long long)id, d->mismatch_seq, site,
-                 d->mismatch_seen_ip, seen_where, d->mismatch_now_ip,
-                 now_where);
+                 seen_ip, seen_where, now_ip, now_where);
     if (n < 0 || (size_t)n >= sizeof buf) {
         reply_error(d, conn, id, "mismatch reply too large");
         return;

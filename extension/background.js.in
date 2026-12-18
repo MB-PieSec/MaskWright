@@ -32,7 +32,7 @@ let browserMode = null;
 
 async function refreshBrowserMode() {
   try {
-    const reply = await fetchNative({ id: 4, cmd: "browser-status" });
+    const reply = await fetchNative({ id: 34, cmd: "browser-status" });
     if (reply && reply.ok === 1 && typeof reply.mode === "number") {
       browserMode = reply.mode;
     }
@@ -112,7 +112,7 @@ function fetchNative(payload) {
 }
 
 function fetchContext(host) {
-  return fetchNative({ id: 1, cmd: "browser-context", host });
+  return fetchNative({ id: 32, cmd: "browser-context", host });
 }
 
 /* Accept-Language header (M10.6): one dynamic declarativeNetRequest rule
@@ -192,7 +192,7 @@ async function syncAcceptLanguageRule(host, locale) {
 /* Site visit (M10.4): report the hostname to the daemon's site memory.
  * A blocked reply carries the mismatch details for the interstitial. */
 function fetchVisit(host) {
-  return fetchNative({ id: 2, cmd: "site-visit", host });
+  return fetchNative({ id: 33, cmd: "site-visit", host });
 }
 
 function interstitialUrl(reply, originalUrl) {
@@ -242,7 +242,7 @@ if (api && api.runtime && api.runtime.onMessage) {
       });
     } else if (msg.mz === "site-action" && typeof msg.site === "string" &&
                (msg.mode === 0 || msg.mode === 1 || msg.mode === 2)) {
-      work = fetchNative({ id: 3, cmd: "site-action",
+      work = fetchNative({ id: 21, cmd: "site-action",
                            site: msg.site, mode: msg.mode });
     }
     if (!work) {

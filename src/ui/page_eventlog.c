@@ -85,9 +85,9 @@ static cui_log_level level_of(const char *level)
 }
 
 /* Rebuilds the log console buffer from the daemon's current tail text.
- * The text is up to 4096 bytes / ~24 lines, so the buffer is rebuilt from
- * scratch on every refresh instead of diffed; the console owns the view
- * state (filters, search, follow, selection) across rebuilds. */
+ * The text is up to MW_JSON_STR_MAX/2 raw bytes (capped to 24 lines), so the
+ * buffer is rebuilt from scratch on every refresh instead of diffed; the
+ * console owns the view state across rebuilds. */
 /* The console's Clear button empties the buffer CUI owns, but the daemon's
  * tail is re-fetched here every frame, so cleared lines would reappear on
  * the next frame. fill_log keeps a copy of the last tail it showed; when

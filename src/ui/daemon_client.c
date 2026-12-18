@@ -325,7 +325,7 @@ int save_settings(const char *socket_path,
     }
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":4,\"cmd\":\"set-settings\",\"interval\":%d,"
+                 "{\"id\":40,\"cmd\":\"set-settings\",\"interval\":%d,"
                  "\"endpoint_count\":%zu",
                  (int)settings->interval, count);
     if (n < 0 || (size_t)n >= sizeof request)
@@ -342,7 +342,7 @@ int save_settings(const char *socket_path,
         return 0;
     request[used++] = '}';
     request[used] = '\0';
-    return send_control(socket_path, request, 4);
+    return send_control(socket_path, request, 40);
 }
 
 int exempted(const kill_switch_settings_state *settings,
@@ -474,7 +474,7 @@ int write_kill_switch_settings(const char *socket_path,
     }
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                 "{\"id\":41,\"cmd\":\"set-kill-switch\","
                  "\"enabled\":%d,\"expected\":\"%s\","
                  "\"allow_lan\":%d,\"allow_ipv6_tunnel\":%d,"
                  "\"pin_count\":%zu,\"exempt_count\":%zu,\"auto_resume\":%d",
@@ -503,7 +503,7 @@ int write_kill_switch_settings(const char *socket_path,
         return 0;
     request[used++] = '}';
     request[used] = '\0';
-    return send_control(socket_path, request, 6);
+    return send_control(socket_path, request, 41);
 }
 
 /* The reconnect form is one argument per line, so a line break is kept
@@ -605,7 +605,7 @@ int write_reconnect_settings(const char *socket_path,
     if (count < 0 || (s->enabled && count == 0))
         return -1;
     n = snprintf(request, sizeof request,
-                 "{\"id\":35,\"cmd\":\"set-reconnect\",\"enabled\":%d,"
+                 "{\"id\":42,\"cmd\":\"set-reconnect\",\"enabled\":%d,"
                  "\"argc\":%d",
                  s->enabled, count);
     if (n < 0 || (size_t)n >= sizeof request)
@@ -622,7 +622,7 @@ int write_reconnect_settings(const char *socket_path,
         return 0;
     request[used++] = '}';
     request[used] = '\0';
-    return send_control(socket_path, request, 35);
+    return send_control(socket_path, request, 42);
 }
 
 int run_reconnect(const char *socket_path)
@@ -724,14 +724,14 @@ int write_dns_settings(const char *socket_path,
         dns_field_unsafe(s->doh) || dns_field_unsafe(s->dot))
         return -1;
     n = snprintf(request, sizeof request,
-                 "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":%d,\"mode\":%d,"
+                 "{\"id\":43,\"cmd\":\"set-dns\",\"enabled\":%d,\"mode\":%d,"
                  "\"takeover\":%d,\"listen\":\"%s\",\"upstream\":\"%s\","
                  "\"doh\":\"%s\",\"dot\":\"%s\"}",
                  s->enabled, s->mode, s->requested_takeover, s->listen,
                  s->upstream, s->doh, s->dot);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
-    return send_control(socket_path, request, 7);
+    return send_control(socket_path, request, 43);
 }
 
 int read_geo_settings(const char *socket_path, geo_settings_state *s,
@@ -772,12 +772,12 @@ int write_geo_settings(const char *socket_path,
         strchr(s->url, '\\') || strchr(s->path, '\\'))
         return -1;
     n = snprintf(request, sizeof request,
-                 "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":%d,"
+                 "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":%d,"
                  "\"url\":\"%s\",\"path\":\"%s\"}",
                  s->mode, s->url, s->path);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
-    return send_control(socket_path, request, 8);
+    return send_control(socket_path, request, 44);
 }
 
 static int reputation_state_from_name(const char *name)
@@ -869,7 +869,7 @@ int write_reputation_settings(const char *socket_path,
             return -1;
     }
     n = snprintf(request, sizeof request,
-                 "{\"id\":37,\"cmd\":\"set-reputation\",\"enabled\":%d,"
+                 "{\"id\":45,\"cmd\":\"set-reputation\",\"enabled\":%d,"
                  "\"count\":%d",
                  s->enabled, count);
     if (n < 0 || (size_t)n >= sizeof request)
@@ -886,19 +886,19 @@ int write_reputation_settings(const char *socket_path,
         return 0;
     request[used++] = '}';
     request[used] = '\0';
-    return send_control(socket_path, request, 37);
+    return send_control(socket_path, request, 45);
 }
 
 int run_reputation_check(const char *socket_path)
 {
-    static const char request[] = "{\"id\":37,\"cmd\":\"reputation-run\"}";
+    static const char request[] = "{\"id\":46,\"cmd\":\"reputation-run\"}";
     mw_json_obj reply;
     const char *result;
 
     /* The daemon answers "started" immediately and fetches afterwards; the
      * verdict arrives through the regular settings refresh, so the window
      * never waits on the network. */
-    if (call_daemon(socket_path, request, 37, &reply) != 1)
+    if (call_daemon(socket_path, request, 46, &reply) != 1)
         return -1;
     result = mw_json_str(&reply, "result");
     return result && strcmp(result, "started") == 0 ? 1 : -1;
@@ -936,23 +936,23 @@ int write_appearance_settings(const char *socket_path,
     int n;
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":9,\"cmd\":\"set-appearance\",\"theme\":%d,"
+                 "{\"id\":47,\"cmd\":\"set-appearance\",\"theme\":%d,"
                  "\"accent\":%d,\"reduce_motion\":%d}",
                  s->theme, s->accent, s->reduce_motion);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
-    return send_control(socket_path, request, 9);
+    return send_control(socket_path, request, 47);
 }
 
 int read_profiles(const char *socket_path, profiles_state *profiles)
 {
-    static const char request[] = "{\"id\":5,\"cmd\":\"profiles\"}";
+    static const char request[] = "{\"id\":27,\"cmd\":\"profiles\"}";
     mw_json_obj parsed;
     const char *value;
 
     if (!profiles)
         return 0;
-    if (call_daemon(socket_path, request, 5, &parsed) != 1)
+    if (call_daemon(socket_path, request, 27, &parsed) != 1)
         return 0;
     value = mw_json_str(&parsed, "profiles");
     if (!value)
@@ -996,11 +996,11 @@ int write_profiles(const char *socket_path, const mw_profile_set *set)
     escaped[j] = '\0';
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":5,\"cmd\":\"set-profiles\",\"profiles\":\"%s\"}",
+                 "{\"id\":28,\"cmd\":\"set-profiles\",\"profiles\":\"%s\"}",
                  escaped);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
-    return send_control(socket_path, request, 5);
+    return send_control(socket_path, request, 28);
 }
 
 int read_browser_status(const char *socket_path, browser_state *browser)
@@ -1035,10 +1035,10 @@ int write_browser_mode(const char *socket_path, int mode)
     if (mode < 0 || mode > 3)
         return -1;
     n = snprintf(request, sizeof request,
-                 "{\"id\":34,\"cmd\":\"set-browser-mode\",\"mode\":%d}", mode);
+                 "{\"id\":49,\"cmd\":\"set-browser-mode\",\"mode\":%d}", mode);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
-    return send_control(socket_path, request, 34);
+    return send_control(socket_path, request, 49);
 }
 
 int read_selftest_check(const char *socket_path, uint64_t index, int drill,
@@ -1054,13 +1054,12 @@ int read_selftest_check(const char *socket_path, uint64_t index, int drill,
     if (!check || !count || index > MW_LEAK_MAX)
         return 0;
     n = snprintf(request, sizeof request,
-                 "{\"id\":%llu,\"cmd\":\"selftest\",\"index\":%llu%s}",
-                 (unsigned long long)(2010 + index),
+                 "{\"id\":39,\"cmd\":\"selftest\",\"index\":%llu%s}",
                  (unsigned long long)index,
                  drill ? ",\"drill\":1" : "");
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
-    if (call_daemon(socket_path, request, 2010 + index, &parsed) != 1 ||
+    if (call_daemon(socket_path, request, 39, &parsed) != 1 ||
         !mw_json_uint(&parsed, "index", &got_index) || got_index != index ||
         !mw_json_uint(&parsed, "count", &total) || total == 0 ||
         total > MW_LEAK_MAX + 1)
@@ -1143,11 +1142,11 @@ int write_apps(const char *socket_path, const mw_app_set *set)
     escaped[j] = '\0';
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":26,\"cmd\":\"set-apps\",\"apps\":\"%s\"}",
+                 "{\"id\":30,\"cmd\":\"set-apps\",\"apps\":\"%s\"}",
                  escaped);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
-    return send_control(socket_path, request, 26);
+    return send_control(socket_path, request, 30);
 }
 
 int read_rules(const char *socket_path, rules_state *rules)
@@ -1201,11 +1200,11 @@ int write_rules(const char *socket_path, const mw_rule_set *set)
     escaped[j] = '\0';
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":12,\"cmd\":\"set-rules\",\"rules\":\"%s\"}",
+                 "{\"id\":48,\"cmd\":\"set-rules\",\"rules\":\"%s\"}",
                  escaped);
     if (n < 0 || (size_t)n >= sizeof request)
         return 0;
-    return send_control(socket_path, request, 12);
+    return send_control(socket_path, request, 48);
 }
 
 int read_history(const char *socket_path, history_state *history)

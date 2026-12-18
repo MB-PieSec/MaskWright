@@ -447,7 +447,7 @@ static int selftest_fetch(const char *path, uint64_t index, int drill,
     int n;
 
     n = snprintf(request, sizeof request,
-                 "{\"id\":2,\"cmd\":\"selftest\",\"index\":%llu%s}",
+                 "{\"id\":39,\"cmd\":\"selftest\",\"index\":%llu%s}",
                  (unsigned long long)index, drill ? ",\"drill\":1" : "");
     if (n < 0 || (size_t)n >= sizeof request) {
         fprintf(stderr, "%sctl: request too large\n", MW_PRODUCT_SLUG);
@@ -471,7 +471,7 @@ static int selftest_fetch(const char *path, uint64_t index, int drill,
     if (rc == MW_OK)
         rc = mw_json_parse(body, len, obj);
     mw_ipc_conn_close(conn);
-    if (rc != MW_OK || !mw_json_uint(obj, "id", &id) || id != 2 ||
+    if (rc != MW_OK || !mw_json_uint(obj, "id", &id) || id != 39 ||
         !mw_json_uint(obj, "ok", &ok) || ok != 1) {
         const char *error = mw_json_str(obj, "error");
 
@@ -503,7 +503,7 @@ static int panic_cmd(const char *sock_opt)
         }
         path = default_sock;
     }
-    rc = send_control(path, "{\"id\":2,\"cmd\":\"panic\"}", 2);
+    rc = send_control(path, "{\"id\":38,\"cmd\":\"panic\"}", 38);
     if (rc == 1) {
         printf("panic sent: all traffic blocked until you resume\n");
         return 0;

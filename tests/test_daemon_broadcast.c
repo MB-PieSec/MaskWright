@@ -291,12 +291,12 @@ int main(int argc, char **argv)
 
     MW_CHECK(mw_ipc_client_connect(socket_path, &subscriber) == MW_OK);
     if (subscriber) {
-        MW_CHECK(mw_ipc_conn_send(subscriber, "{\"id\":44,\"cmd\":\"subscribe\"}",
-                                  strlen("{\"id\":44,\"cmd\":\"subscribe\"}")) ==
+        MW_CHECK(mw_ipc_conn_send(subscriber, "{\"id\":50,\"cmd\":\"subscribe\"}",
+                                  strlen("{\"id\":50,\"cmd\":\"subscribe\"}")) ==
                  MW_OK);
         MW_CHECK(mw_ipc_conn_recv(subscriber, &body, &body_len) == MW_OK);
         if (body && mw_json_parse(body, body_len, &reply) == MW_OK) {
-            MW_CHECK(mw_json_uint(&reply, "id", &id) && id == 44);
+            MW_CHECK(mw_json_uint(&reply, "id", &id) && id == 50);
             MW_CHECK(mw_json_uint(&reply, "subscribed", &subscribed) &&
                      subscribed == 1);
         } else {
@@ -316,12 +316,12 @@ int main(int argc, char **argv)
         if (!write_text_file(answer_path, ip, 0644))
             break;
         n = snprintf(req, sizeof req,
-                     "{\"id\":4,\"cmd\":\"set-settings\",\"interval\":1,"
+                     "{\"id\":40,\"cmd\":\"set-settings\",\"interval\":1,"
                      "\"endpoint_count\":1,\"endpoint0\":\"%s\"}", endpoint);
         MW_CHECK(n > 0 && (size_t)n < sizeof req);
         if (n <= 0 || (size_t)n >= sizeof req)
             break;
-        (void)send_json(socket_path, req, 4, &reply);
+        (void)send_json(socket_path, req, 40, &reply);
         wait_ms(30);
         if (file_contains(log_path, "subscriber event dropped: busy"))
             break;

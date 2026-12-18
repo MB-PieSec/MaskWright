@@ -11,10 +11,15 @@
  * allocated; the caller owns all buffers.
  *
  * On any error the contents of *out are unspecified. */
-#define MW_JSON_MAX_MEMBERS 18
+/* Largest daemon request/reply shape: set-kill-switch and
+ * kill-switch-settings carry 9 base members plus up to 4 pins and 16 exempt
+ * interfaces; status carries up to 20. */
+#define MW_JSON_MAX_MEMBERS 29
 #define MW_JSON_KEY_MAX     32
-/* Large enough for the event log screen's newest-lines string. */
-#define MW_JSON_STR_MAX     4096
+/* Buffer capacity (includes the trailing NUL) covering the largest IPC text
+ * string, rules text (MW_RULE_TEXT_MAX = 16384 decoded bytes), as well as
+ * event-log/paging strings. */
+#define MW_JSON_STR_MAX     16385
 
 typedef enum mw_json_type {
     MW_JSON_NUM = 0,

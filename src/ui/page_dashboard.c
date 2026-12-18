@@ -261,8 +261,8 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
 {
     static const char pause_request[] =
         "{\"id\":2,\"cmd\":\"pause\",\"seconds\":300}";
-    static const char resume_request[] = "{\"id\":2,\"cmd\":\"resume\"}";
-    static const char panic_request[] = "{\"id\":2,\"cmd\":\"panic\"}";
+    static const char resume_request[] = "{\"id\":31,\"cmd\":\"resume\"}";
+    static const char panic_request[] = "{\"id\":38,\"cmd\":\"panic\"}";
     const mw_json_obj *status = &dashboard->status;
     const char *ip, *country, *region, *city, *timezone, *killswitch;
     const char *expected;
@@ -336,7 +336,7 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                         dashboard->pause_dialog = 1;
                     if (cui_button(ui, text.panic_button,
                                    .variant = CUI_BUTTON_DANGER)) {
-                        int ok = send_control(socket_path, panic_request, 2);
+                        int ok = send_control(socket_path, panic_request, 38);
 
                         dashboard->notice = ok > 0 ? NULL : text.action_failed;
                         dashboard->notice_tone = CUI_TONE_DANGER;
@@ -501,7 +501,7 @@ void draw_dashboard(cui_ctx *ui, const char *socket_path,
                 dashboard->resume_dialog = 0;
             if (cui_button(ui, text.resume_confirm,
                            .variant = CUI_BUTTON_PRIMARY)) {
-                int ok = send_control(socket_path, resume_request, 2);
+                int ok = send_control(socket_path, resume_request, 31);
 
                 dashboard->notice = ok > 0 ? text.resume_notice :
                                              text.action_failed;

@@ -7,7 +7,9 @@
 #include <mw/history.h>
 #include <mw/ipc.h>
 #include <mw/json.h>
+#include <mw/nft_rules.h>
 #include <mw/resolvconf.h>
+#include <mw/rules.h>
 #include <mw/tz.h>
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -280,7 +282,7 @@ static int settings(const char *socket_path, mw_json_obj *reply)
 
 static int profiles(const char *socket_path, mw_json_obj *reply)
 {
-    return send_json(socket_path, "{\"id\":5,\"cmd\":\"profiles\"}", 5,
+    return send_json(socket_path, "{\"id\":27,\"cmd\":\"profiles\"}", 27,
                      reply);
 }
 
@@ -433,17 +435,17 @@ int main(int argc, char **argv)
     if (n < 0 || (size_t)n >= sizeof config_path)
         return 1;
 
-    /* Seed more log than one export page holds (page cap is 2048 bytes),
-     * so the paging path -- not the tail path -- is what gets exercised. */
+    /* Seed fixed 32-byte lines so the first export window (MW_JSON_STR_MAX/4
+     * bytes) ends exactly on a newline at the 4096-byte boundary; 160 lines
+     * also require a second page. */
     {
         FILE *fp = fopen(log_path, "w");
         int k;
 
         MW_CHECK(fp != NULL);
         if (fp) {
-            for (k = 0; k < 60; k++)
-                (void)fprintf(fp, "2026-03-14T09:12:04Z INFO  seed line %d\n",
-                              k);
+            for (k = 0; k < 160; k++)
+                (void)fprintf(fp, "2026-03-14T09:12:04Z INFO  L%03d\n", k);
             fclose(fp);
         }
     }
@@ -914,11 +916,11 @@ int main(int argc, char **argv)
             mw_err extra_rc;
 
             MW_CHECK(mw_ipc_conn_send(
-                         subscriber, "{\"id\":44,\"cmd\":\"subscribe\"}",
-                         strlen("{\"id\":44,\"cmd\":\"subscribe\"}")) == MW_OK);
+                         subscriber, "{\"id\":50,\"cmd\":\"subscribe\"}",
+                         strlen("{\"id\":50,\"cmd\":\"subscribe\"}")) == MW_OK);
             MW_CHECK(mw_ipc_conn_recv(subscriber, &body, &body_len) == MW_OK);
             if (body && mw_json_parse(body, body_len, &reply) == MW_OK) {
-                MW_CHECK(mw_json_uint(&reply, "id", &id) && id == 44);
+                MW_CHECK(mw_json_uint(&reply, "id", &id) && id == 50);
                 MW_CHECK(mw_json_uint(&reply, "subscribed", &subscribed) &&
                          subscribed == 1);
             } else {
@@ -930,8 +932,8 @@ int main(int argc, char **argv)
                  * host. Either outcome followed by poll/recv failure proves
                  * the subscriber connection was rejected. */
                 mw_err send_rc = mw_ipc_conn_send(
-                    subscriber, "{\"id\":45,\"cmd\":\"status\"}",
-                    strlen("{\"id\":45,\"cmd\":\"status\"}"));
+                    subscriber, "{\"id\":1,\"cmd\":\"status\"}",
+                    strlen("{\"id\":1,\"cmd\":\"status\"}"));
 
                 MW_CHECK(send_rc == MW_OK || send_rc == MW_ERR_IO);
             }
@@ -1045,6 +1047,9 @@ int main(int argc, char **argv)
                 break;
             clen = strlen(chunk);
             MW_CHECK(next == off + clen);
+            if (off == 0)
+                MW_CHECK(clen == (size_t)(MW_JSON_STR_MAX / 4) &&
+                         next == (uint64_t)(MW_JSON_STR_MAX / 4));
             if (total + clen >= sizeof joined)
                 break;
             memcpy(joined + total, chunk, clen);
@@ -1055,7 +1060,7 @@ int main(int argc, char **argv)
                 break; /* empty page: end of log */
         }
         MW_CHECK(guard <= 100);
-        MW_CHECK(total > 1024); /* more than one page was needed */
+        MW_CHECK(total > MW_JSON_STR_MAX / 4); /* second page was needed */
         {
             static char expected[16384];
             long elen = read_file(log_path, expected, sizeof expected);
@@ -1063,8 +1068,8 @@ int main(int argc, char **argv)
             MW_CHECK(elen > 0 && (size_t)elen == total);
             if (elen > 0 && (size_t)elen == total)
                 MW_CHECK(memcmp(joined, expected, total) == 0);
-            MW_CHECK(strstr(joined, "seed line 0") != NULL);
-            MW_CHECK(strstr(joined, "seed line 59") != NULL);
+            MW_CHECK(strstr(joined, "L000\n") != NULL);
+            MW_CHECK(strstr(joined, "L159\n") != NULL);
         }
 
         /* A missing or non-numeric offset is rejected, not treated as 0. */
@@ -1086,10 +1091,10 @@ int main(int argc, char **argv)
         MW_CHECK(mw_json_str(&reply, "interfaces") != NULL);
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "{\"id\":40,\"cmd\":\"set-settings\","
                            "\"interval\":7,\"endpoint_count\":1,"
                            "\"endpoint0\":\"https://127.0.0.1:1/ip\"}",
-                           4, &reply) == 1);
+                           40, &reply) == 1);
         MW_CHECK(settings(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "interval", &value) && value == 7);
         MW_CHECK(mw_json_uint(&reply, "endpoint_count", &value) && value == 1);
@@ -1098,23 +1103,23 @@ int main(int argc, char **argv)
 
         /* A rejected change must leave the old settings in place. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "{\"id\":40,\"cmd\":\"set-settings\","
                            "\"interval\":7,\"endpoint_count\":1,"
                            "\"endpoint0\":\"http://127.0.0.1:1/ip\"}",
-                           4, &reply) == -1);
+                           40, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "{\"id\":40,\"cmd\":\"set-settings\","
                            "\"interval\":0,\"endpoint_count\":0}",
-                           4, &reply) == -1);
+                           40, &reply) == -1);
         MW_CHECK(settings(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "interval", &value) && value == 7);
         MW_CHECK(mw_json_uint(&reply, "endpoint_count", &value) && value == 1);
 
         /* Clearing the endpoints turns checks off. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "{\"id\":40,\"cmd\":\"set-settings\","
                            "\"interval\":5,\"endpoint_count\":0}",
-                           4, &reply) == 1);
+                           40, &reply) == 1);
         MW_CHECK(settings(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "endpoint_count", &value) && value == 0);
     }
@@ -1129,10 +1134,10 @@ int main(int argc, char **argv)
         MW_CHECK_STR(mw_json_str(&reply, "profiles"), "");
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":5,\"cmd\":\"set-profiles\",\"profiles\":"
+                           "{\"id\":28,\"cmd\":\"set-profiles\",\"profiles\":"
                            "\"home|203.0.113.7|DE|follow-ip||de_DE.UTF-8\\n"
                            "work||US|custom|America/New_York|en_US.UTF-8\\n\"}",
-                           5, &reply) == 1);
+                           28, &reply) == 1);
         MW_CHECK(profiles(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
         stored = mw_json_str(&reply, "profiles");
@@ -1150,9 +1155,9 @@ int main(int argc, char **argv)
 
         /* A rejected list changes nothing. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":5,\"cmd\":\"set-profiles\","
+                           "{\"id\":28,\"cmd\":\"set-profiles\","
                            "\"profiles\":\"broken\\n\"}",
-                           5, &reply) == -1);
+                           28, &reply) == -1);
         MW_CHECK(profiles(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
     }
@@ -1165,8 +1170,8 @@ int main(int argc, char **argv)
         /* Apps (M9.4): stored as the line format, validates the profile
          * exists, persists to the file, and refuses bad sets unchanged. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":31,\"cmd\":\"apps\"}",
-                           31, &reply) == 1);
+                           "{\"id\":26,\"cmd\":\"apps\"}",
+                           26, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 0);
         MW_CHECK_STR(mw_json_str(&reply, "apps"), "");
 
@@ -1176,8 +1181,8 @@ int main(int argc, char **argv)
                            "terminal|/bin/sh||work|1\\n\"}",
                            30, &reply) == 1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":31,\"cmd\":\"apps\"}",
-                           31, &reply) == 1);
+                           "{\"id\":26,\"cmd\":\"apps\"}",
+                           26, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
         MW_CHECK_STR(mw_json_str(&reply, "apps"),
                      "browser|/usr/bin/firefox|--new-instance|home|0\n"
@@ -1200,8 +1205,8 @@ int main(int argc, char **argv)
                            "{\"id\":30,\"cmd\":\"set-apps\"}",
                            30, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":31,\"cmd\":\"apps\"}",
-                           31, &reply) == 1);
+                           "{\"id\":26,\"cmd\":\"apps\"}",
+                           26, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
     }
 
@@ -1217,15 +1222,15 @@ int main(int argc, char **argv)
         /* A rule that names a profile needs that profile to exist (home was
          * created by the block above). */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":12,\"cmd\":\"set-rules\",\"rules\":"
+                           "{\"id\":48,\"cmd\":\"set-rules\",\"rules\":"
                            "\"site|example.com|profile|missing\\n\"}",
-                           12, &reply) == -1);
+                           48, &reply) == -1);
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":12,\"cmd\":\"set-rules\",\"rules\":"
+                           "{\"id\":48,\"cmd\":\"set-rules\",\"rules\":"
                            "\"site|example.com|profile|home\\n"
                            "cgroup|user.slice/app.scope|block|\\n\"}",
-                           12, &reply) == 1);
+                           48, &reply) == 1);
         MW_CHECK(rules(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
         stored = mw_json_str(&reply, "rules");
@@ -1244,9 +1249,9 @@ int main(int argc, char **argv)
 
         /* A rejected list changes nothing. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":12,\"cmd\":\"set-rules\","
+                           "{\"id\":48,\"cmd\":\"set-rules\","
                            "\"rules\":\"broken\\n\"}",
-                           12, &reply) == -1);
+                           48, &reply) == -1);
         MW_CHECK(rules(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
     }
@@ -1401,26 +1406,26 @@ int main(int argc, char **argv)
                      value == 1);
 
             MW_CHECK(send_json(socket_path,
-                               "{\"id\":24,\"cmd\":\"tz-settings\","
+                               "{\"id\":25,\"cmd\":\"tz-settings\","
                                "\"revert_on_exit\":0}",
-                               24, &reply) == 1);
+                               25, &reply) == 1);
             MW_CHECK(send_json(socket_path,
                                "{\"id\":22,\"cmd\":\"tz-status\"}",
                                22, &reply) == 1);
             MW_CHECK(mw_json_uint(&reply, "revert_on_exit", &value) &&
                      value == 0);
             MW_CHECK(send_json(socket_path,
-                               "{\"id\":24,\"cmd\":\"tz-settings\","
+                               "{\"id\":25,\"cmd\":\"tz-settings\","
                                "\"revert_on_exit\":2}",
-                               24, &reply) == -1);
+                               25, &reply) == -1);
             MW_CHECK(send_json(socket_path,
-                               "{\"id\":24,\"cmd\":\"tz-settings\","
+                               "{\"id\":25,\"cmd\":\"tz-settings\","
                                "\"revert_on_exit\":1}",
-                               24, &reply) == 1);
+                               25, &reply) == 1);
 
             MW_CHECK(send_json(socket_path,
-                               "{\"id\":25,\"cmd\":\"tz-restore\"}",
-                               25, &reply) == 1);
+                               "{\"id\":24,\"cmd\":\"tz-restore\"}",
+                               24, &reply) == 1);
             MW_CHECK(send_json(socket_path,
                                "{\"id\":22,\"cmd\":\"tz-status\"}",
                                22, &reply) == 1);
@@ -1538,9 +1543,9 @@ int main(int argc, char **argv)
         MW_CHECK(mw_json_uint(&reply, "contexts", &value) && value >= 1);
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":34,\"cmd\":\"set-browser-mode\","
+                           "{\"id\":49,\"cmd\":\"set-browser-mode\","
                            "\"mode\":2}",
-                           34, &reply) == 1);
+                           49, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":34,\"cmd\":\"browser-status\"}",
                            34, &reply) == 1);
@@ -1548,12 +1553,12 @@ int main(int argc, char **argv)
 
         /* Out-of-range and missing modes are refused, state unchanged. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":34,\"cmd\":\"set-browser-mode\","
+                           "{\"id\":49,\"cmd\":\"set-browser-mode\","
                            "\"mode\":4}",
-                           34, &reply) == -1);
+                           49, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":34,\"cmd\":\"set-browser-mode\"}",
-                           34, &reply) == -1);
+                           "{\"id\":49,\"cmd\":\"set-browser-mode\"}",
+                           49, &reply) == -1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":34,\"cmd\":\"browser-status\"}",
                            34, &reply) == 1);
@@ -1579,9 +1584,9 @@ int main(int argc, char **argv)
         int n, k;
 
         n = snprintf(request, sizeof request,
-                     "{\"id\":35,\"cmd\":\"selftest\",\"index\":0}");
+                     "{\"id\":39,\"cmd\":\"selftest\",\"index\":0}");
         MW_CHECK(n > 0 && (size_t)n < sizeof request);
-        MW_CHECK(send_json(socket_path, request, 35, &reply) == 1);
+        MW_CHECK(send_json(socket_path, request, 39, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &count) && count == 7);
         MW_CHECK(mw_json_uint(&reply, "index", &value) && value == 0);
         MW_CHECK_STR(mw_json_str(&reply, "name"), "public-ip");
@@ -1593,10 +1598,10 @@ int main(int argc, char **argv)
         memset(states, 0, sizeof states);
         for (k = 1; k < 7; k++) {
             n = snprintf(request, sizeof request,
-                         "{\"id\":35,\"cmd\":\"selftest\",\"index\":%d}",
+                         "{\"id\":39,\"cmd\":\"selftest\",\"index\":%d}",
                          k);
             MW_CHECK(n > 0 && (size_t)n < sizeof request);
-            MW_CHECK(send_json(socket_path, request, 35, &reply) == 1);
+            MW_CHECK(send_json(socket_path, request, 39, &reply) == 1);
             MW_CHECK(mw_json_uint(&reply, "index", &value) &&
                      value == (uint64_t)k);
             (void)snprintf(names[k], sizeof names[k], "%s",
@@ -1618,19 +1623,19 @@ int main(int argc, char **argv)
 
         /* Out-of-range indexes are refused, not clamped. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":35,\"cmd\":\"selftest\",\"index\":7}",
-                           35, &reply) == -1);
+                           "{\"id\":39,\"cmd\":\"selftest\",\"index\":7}",
+                           39, &reply) == -1);
 
         /* The drill appends one check; it proves the mock block and restore. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":35,\"cmd\":\"selftest\",\"index\":0,"
+                           "{\"id\":39,\"cmd\":\"selftest\",\"index\":0,"
                            "\"drill\":1}",
-                           35, &reply) == 1);
+                           39, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &count) && count == 8);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":35,\"cmd\":\"selftest\",\"index\":7,"
+                           "{\"id\":39,\"cmd\":\"selftest\",\"index\":7,"
                            "\"drill\":1}",
-                           35, &reply) == 1);
+                           39, &reply) == 1);
         MW_CHECK_STR(mw_json_str(&reply, "name"), "drill");
         MW_CHECK_STR(mw_json_str(&reply, "status"), "pass");
         MW_CHECK(strstr(mw_json_str(&reply, "detail"),
@@ -1691,9 +1696,9 @@ int main(int argc, char **argv)
                                22, &reply) == 1);
             MW_CHECK(mw_json_uint(&reply, "changed", &value) && value == 0);
             MW_CHECK(send_json(socket_path,
-                               "{\"id\":24,\"cmd\":\"tz-settings\","
+                               "{\"id\":25,\"cmd\":\"tz-settings\","
                                "\"follow_profile\":1}",
-                               24, &reply) == 1);
+                               25, &reply) == 1);
             MW_CHECK(send_json(socket_path,
                                "{\"id\":22,\"cmd\":\"tz-status\"}",
                                22, &reply) == 1);
@@ -1714,16 +1719,16 @@ int main(int argc, char **argv)
 
             /* Settings validation and undo. */
             MW_CHECK(send_json(socket_path,
-                               "{\"id\":24,\"cmd\":\"tz-settings\","
+                               "{\"id\":25,\"cmd\":\"tz-settings\","
                                "\"follow_profile\":2}",
-                               24, &reply) == -1);
+                               25, &reply) == -1);
             MW_CHECK(send_json(socket_path,
-                               "{\"id\":24,\"cmd\":\"tz-settings\"}",
-                               24, &reply) == -1);
+                               "{\"id\":25,\"cmd\":\"tz-settings\"}",
+                               25, &reply) == -1);
             MW_CHECK(send_json(socket_path,
-                               "{\"id\":24,\"cmd\":\"tz-settings\","
+                               "{\"id\":25,\"cmd\":\"tz-settings\","
                                "\"follow_profile\":0}",
-                               24, &reply) == 1);
+                               25, &reply) == 1);
             {
                 char *w = request;
                 const char *r;
@@ -1760,11 +1765,11 @@ int main(int argc, char **argv)
 
         /* A plain forwarder on an ephemeral port; no takeover (needs port 53). */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":1,"
+                           "{\"id\":43,\"cmd\":\"set-dns\",\"enabled\":1,"
                            "\"mode\":0,\"takeover\":0,"
                            "\"listen\":\"127.0.0.1:0\","
                            "\"upstream\":\"127.0.0.1:9\",\"doh\":\"\","
-                           "\"dot\":\"\"}", 7, &reply) == 1);
+                           "\"dot\":\"\"}", 43, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":7,\"cmd\":\"dns-settings\"}",
                            7, &reply) == 1);
@@ -1776,17 +1781,17 @@ int main(int argc, char **argv)
 
         /* DoH needs an https:// URL. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":1,"
+                           "{\"id\":43,\"cmd\":\"set-dns\",\"enabled\":1,"
                            "\"mode\":1,\"takeover\":0,"
                            "\"listen\":\"127.0.0.1:0\",\"upstream\":\"\","
                            "\"doh\":\"http://127.0.0.1/dns\",\"dot\":\"\"}",
-                           7, &reply) == -1);
+                           43, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":1,"
+                           "{\"id\":43,\"cmd\":\"set-dns\",\"enabled\":1,"
                            "\"mode\":1,\"takeover\":0,"
                            "\"listen\":\"127.0.0.1:0\",\"upstream\":\"\","
                            "\"doh\":\"https://127.0.0.1/dns\",\"dot\":\"\"}",
-                           7, &reply) == 1);
+                           43, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":7,\"cmd\":\"dns-settings\"}",
                            7, &reply) == 1);
@@ -1794,17 +1799,17 @@ int main(int argc, char **argv)
 
         /* Takeover without a usable nameserver address is refused. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":1,"
+                           "{\"id\":43,\"cmd\":\"set-dns\",\"enabled\":1,"
                            "\"mode\":0,\"takeover\":1,"
                            "\"listen\":\"127.0.0.1:0\","
                            "\"upstream\":\"127.0.0.1:9\",\"doh\":\"\","
-                           "\"dot\":\"\"}", 7, &reply) == -1);
+                           "\"dot\":\"\"}", 43, &reply) == -1);
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":0,"
+                           "{\"id\":43,\"cmd\":\"set-dns\",\"enabled\":0,"
                            "\"mode\":0,\"takeover\":0,\"listen\":\"\","
                            "\"upstream\":\"\",\"doh\":\"\",\"dot\":\"\"}",
-                           7, &reply) == 1);
+                           43, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":7,\"cmd\":\"dns-settings\"}",
                            7, &reply) == 1);
@@ -1823,17 +1828,17 @@ int main(int argc, char **argv)
 
         /* Online needs an https:// template with {ip}. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":1,"
+                           "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":1,"
                            "\"url\":\"http://127.0.0.1/{ip}\",\"path\":\"\"}",
-                           8, &reply) == -1);
+                           44, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":1,"
+                           "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":1,"
                            "\"url\":\"https://127.0.0.1/x\",\"path\":\"\"}",
-                           8, &reply) == -1);
+                           44, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":1,"
+                           "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":1,"
                            "\"url\":\"https://127.0.0.1/{ip}\",\"path\":\"\"}",
-                           8, &reply) == 1);
+                           44, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":8,\"cmd\":\"geo-settings\"}",
                            8, &reply) == 1);
@@ -1843,12 +1848,12 @@ int main(int argc, char **argv)
 
         /* Offline needs a database that opens. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":2,"
+                           "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":2,"
                            "\"url\":\"\",\"path\":\"/nonexistent.mmdb\"}",
-                           8, &reply) == -1);
+                           44, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":0,"
-                           "\"url\":\"\",\"path\":\"\"}", 8, &reply) == 1);
+                           "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":0,"
+                           "\"url\":\"\",\"path\":\"\"}", 44, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":8,\"cmd\":\"geo-settings\"}",
                            8, &reply) == 1);
@@ -1858,9 +1863,9 @@ int main(int argc, char **argv)
          * injected extra line (BUG-008): the save must keep the file
          * free of the injected key (last-one-wins on load would apply it). */
         (void)send_json(socket_path,
-                        "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":1,"
+                        "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":1,"
                         "\"url\":\"https://127.0.0.1/{ip}\\ninterval=999\","
-                        "\"path\":\"\"}", 8, &reply);
+                        "\"path\":\"\"}", 44, &reply);
         {
             char inj[8192];
             size_t got = 0;
@@ -1875,8 +1880,8 @@ int main(int argc, char **argv)
             }
         }
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":0,"
-                           "\"url\":\"\",\"path\":\"\"}", 8, &reply) == 1);
+                           "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":0,"
+                           "\"url\":\"\",\"path\":\"\"}", 44, &reply) == 1);
     }
 
     {
@@ -1893,17 +1898,17 @@ int main(int argc, char **argv)
         /* An out-of-range theme, accent or motion is refused and must leave
          * the stored values alone. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":9,\"cmd\":\"set-appearance\","
+                           "{\"id\":47,\"cmd\":\"set-appearance\","
                            "\"theme\":3,\"accent\":0,\"reduce_motion\":0}",
-                           9, &reply) == -1);
+                           47, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":9,\"cmd\":\"set-appearance\","
+                           "{\"id\":47,\"cmd\":\"set-appearance\","
                            "\"theme\":0,\"accent\":8,\"reduce_motion\":0}",
-                           9, &reply) == -1);
+                           47, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":9,\"cmd\":\"set-appearance\","
+                           "{\"id\":47,\"cmd\":\"set-appearance\","
                            "\"theme\":0,\"accent\":0,\"reduce_motion\":2}",
-                           9, &reply) == -1);
+                           47, &reply) == -1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":9,\"cmd\":\"appearance-settings\"}",
                            9, &reply) == 1);
@@ -1913,12 +1918,12 @@ int main(int argc, char **argv)
     MW_CHECK(send_json(socket_path,
                        "{\"id\":2,\"cmd\":\"pause\",\"seconds\":1}",
                        2, &reply) == -1);
-    MW_CHECK(send_json(socket_path, "{\"id\":2,\"cmd\":\"panic\"}", 2,
+    MW_CHECK(send_json(socket_path, "{\"id\":38,\"cmd\":\"panic\"}", 38,
                        &reply) == 1);
     MW_CHECK(status(socket_path, &reply) == 1);
     MW_CHECK_STR(ks_state(&reply), "blocked-no-connection");
     MW_CHECK(mw_json_uint(&reply, "panic", &panic) && panic == 1);
-    MW_CHECK(send_json(socket_path, "{\"id\":2,\"cmd\":\"resume\"}", 2,
+    MW_CHECK(send_json(socket_path, "{\"id\":31,\"cmd\":\"resume\"}", 31,
                        &reply) == 1);
     MW_CHECK(status(socket_path, &reply) == 1);
     MW_CHECK_STR(ks_state(&reply), "armed-ok");
@@ -1968,7 +1973,7 @@ int main(int argc, char **argv)
     MW_CHECK(send_json(socket_path,
                        "{\"id\":2,\"cmd\":\"pause\",\"seconds\":1}",
                        2, &reply) == 1);
-    MW_CHECK(send_json(socket_path, "{\"id\":2,\"cmd\":\"panic\"}", 2,
+    MW_CHECK(send_json(socket_path, "{\"id\":38,\"cmd\":\"panic\"}", 38,
                        &reply) == 1);
     wait_ms(1200);
     MW_CHECK(status(socket_path, &reply) == 1);
@@ -1977,7 +1982,7 @@ int main(int argc, char **argv)
     MW_CHECK(send_json(socket_path,
                        "{\"id\":2,\"cmd\":\"pause\",\"seconds\":86401}",
                        2, &reply) == -1);
-    MW_CHECK(send_json(socket_path, "{\"id\":2,\"cmd\":\"resume\"}", 2,
+    MW_CHECK(send_json(socket_path, "{\"id\":31,\"cmd\":\"resume\"}", 31,
                        &reply) == 1);
     MW_CHECK(status(socket_path, &reply) == 1);
     MW_CHECK_STR(ks_state(&reply), "armed-ok");
@@ -1993,13 +1998,13 @@ int main(int argc, char **argv)
         MW_CHECK_STR(mw_json_str(&reply, "expected"), "198.51.100.7");
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"203.0.113.7\","
                            "\"allow_lan\":1,\"allow_ipv6_tunnel\":1,"
                            "\"pin_count\":1,\"pin0\":\"198.51.100.1:51820\","
                            "\"exempt_count\":2,\"exempt0\":\"eth0\","
                            "\"exempt1\":\"wg0\","
-                           "\"auto_resume\":45}", 6, &reply) == 1);
+                           "\"auto_resume\":45}", 41, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
                            6, &reply) == 1);
@@ -2013,32 +2018,32 @@ int main(int argc, char **argv)
         MW_CHECK_STR(mw_json_str(&reply, "exempt1"), "wg0");
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"203.0.113.7\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"exempt_count\":1,"
                            "\"exempt0\":\"bad name\",\"auto_resume\":0}",
-                           6, &reply) == -1);
+                           41, &reply) == -1);
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"bad-ip\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":0}",
-                           6, &reply) == -1);
+                           41, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"203.0.113.7\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":1,\"pin0\":\"not-a-pin\","
-                           "\"auto_resume\":0}", 6, &reply) == -1);
+                           "\"auto_resume\":0}", 41, &reply) == -1);
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":0,\"expected\":\"\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":0}",
-                           6, &reply) == 1);
+                           41, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
                            6, &reply) == 1);
@@ -2051,12 +2056,12 @@ int main(int argc, char **argv)
         /* VPN reconnect (M11.3): the command is an argv array; running it
          * reports the exit status in the reply, not as a failed request. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":36,\"cmd\":\"set-reconnect\","
+                           "{\"id\":42,\"cmd\":\"set-reconnect\","
                            "\"enabled\":1,\"argc\":2,\"arg0\":\"/bin/true\","
-                           "\"arg1\":\"wg0\"}", 36, &reply) == 1);
+                           "\"arg1\":\"wg0\"}", 42, &reply) == 1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":36,\"cmd\":\"reconnect-settings\"}",
-                           36, &reply) == 1);
+                           "{\"id\":35,\"cmd\":\"reconnect-settings\"}",
+                           35, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
         MW_CHECK(mw_json_uint(&reply, "argc", &value) && value == 2);
         MW_CHECK_STR(mw_json_str(&reply, "arg0"), "/bin/true");
@@ -2067,26 +2072,26 @@ int main(int argc, char **argv)
                            36, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "exit_ok", &value) && value == 1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":36,\"cmd\":\"reconnect-settings\"}",
-                           36, &reply) == 1);
+                           "{\"id\":35,\"cmd\":\"reconnect-settings\"}",
+                           35, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "attempts", &value) && value == 1);
         MW_CHECK(mw_json_uint(&reply, "last_ok", &value) && value == 1);
 
         /* Enabling with no command is refused: it would promise a reconnect
          * that can never run. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":36,\"cmd\":\"set-reconnect\","
-                           "\"enabled\":1,\"argc\":0}", 36, &reply) == -1);
+                           "{\"id\":42,\"cmd\":\"set-reconnect\","
+                           "\"enabled\":1,\"argc\":0}", 42, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":36,\"cmd\":\"set-reconnect\","
+                           "{\"id\":42,\"cmd\":\"set-reconnect\","
                            "\"enabled\":0,\"argc\":1,\"arg0\":\"\"}",
-                           36, &reply) == -1);
+                           42, &reply) == -1);
 
         /* A non-zero exit is a real run with a failed result, not an error. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":36,\"cmd\":\"set-reconnect\","
+                           "{\"id\":42,\"cmd\":\"set-reconnect\","
                            "\"enabled\":0,\"argc\":1,\"arg0\":\"/bin/false\"}",
-                           36, &reply) == 1);
+                           42, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":36,\"cmd\":\"reconnect-run\"}",
                            36, &reply) == 1);
@@ -2094,9 +2099,9 @@ int main(int argc, char **argv)
 
         /* Leave a distinctive command for the restart check below. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":36,\"cmd\":\"set-reconnect\","
+                           "{\"id\":42,\"cmd\":\"set-reconnect\","
                            "\"enabled\":1,\"argc\":2,\"arg0\":\"/bin/true\","
-                           "\"arg1\":\"wg-test\"}", 36, &reply) == 1);
+                           "\"arg1\":\"wg-test\"}", 42, &reply) == 1);
     }
 
     {
@@ -2113,11 +2118,11 @@ int main(int argc, char **argv)
         MW_CHECK_STR(mw_json_str(&reply, "result"), "off");
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "{\"id\":45,\"cmd\":\"set-reputation\","
                            "\"enabled\":1,\"count\":2,"
                            "\"url0\":\"https://127.0.0.1:9/ip-lookup/{ip}\","
                            "\"url1\":\"https://127.0.0.1:9/ip/{ip}\"}",
-                           37, &reply) == 1);
+                           45, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":37,\"cmd\":\"reputation-settings\"}",
                            37, &reply) == 1);
@@ -2136,46 +2141,46 @@ int main(int argc, char **argv)
 
         /* No known IP yet: the run is refused, not reported as unknown. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":37,\"cmd\":\"reputation-run\"}",
-                           37, &reply) == -1);
+                           "{\"id\":46,\"cmd\":\"reputation-run\"}",
+                           46, &reply) == -1);
 
         /* Enabling without valid sources is refused. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":37,\"cmd\":\"set-reputation\","
-                           "\"enabled\":1,\"count\":0}", 37, &reply) == -1);
+                           "{\"id\":45,\"cmd\":\"set-reputation\","
+                           "\"enabled\":1,\"count\":0}", 45, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "{\"id\":45,\"cmd\":\"set-reputation\","
                            "\"enabled\":1,\"count\":1,"
                            "\"url0\":\"http://127.0.0.1:9/{ip}\"}",
-                           37, &reply) == -1);
+                           45, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "{\"id\":45,\"cmd\":\"set-reputation\","
                            "\"enabled\":1,\"count\":1,"
                            "\"url0\":\"https://127.0.0.1:9/no-ip\"}",
-                           37, &reply) == -1);
+                           45, &reply) == -1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "{\"id\":45,\"cmd\":\"set-reputation\","
                            "\"enabled\":1,\"count\":5,"
                            "\"url0\":\"https://127.0.0.1:9/{ip}\"}",
-                           37, &reply) == -1);
+                           45, &reply) == -1);
 
         /* Off keeps the sources for later and reports off in status. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "{\"id\":45,\"cmd\":\"set-reputation\","
                            "\"enabled\":0,\"count\":2,"
                            "\"url0\":\"https://127.0.0.1:9/ip-lookup/{ip}\","
                            "\"url1\":\"https://127.0.0.1:9/ip/{ip}\"}",
-                           37, &reply) == 1);
+                           45, &reply) == 1);
         MW_CHECK(status(socket_path, &reply) == 1);
         MW_CHECK_STR(mw_json_str(&reply, "reputation"), "off");
 
         /* Leave distinctive sources for the restart check below. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":37,\"cmd\":\"set-reputation\","
+                           "{\"id\":45,\"cmd\":\"set-reputation\","
                            "\"enabled\":1,\"count\":2,"
                            "\"url0\":\"https://127.0.0.1:9/lookup/{ip}\","
                            "\"url1\":\"https://127.0.0.1:9/reputation/{ip}\"}",
-                           37, &reply) == 1);
+                           45, &reply) == 1);
     }
 
     {
@@ -2186,27 +2191,27 @@ int main(int argc, char **argv)
         /* Distinctive values, then a restart proves they came from the file:
          * the restarted daemon gets no --interval/--endpoint/--geo-url flags. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "{\"id\":40,\"cmd\":\"set-settings\","
                            "\"interval\":42,\"endpoint_count\":1,"
                            "\"endpoint0\":\"https://127.0.0.1:9/ip\"}",
-                           4, &reply) == 1);
+                           40, &reply) == 1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":8,\"cmd\":\"set-geo\",\"mode\":1,"
+                           "{\"id\":44,\"cmd\":\"set-geo\",\"mode\":1,"
                            "\"url\":\"https://127.0.0.1/{ip}\",\"path\":\"\"}",
-                           8, &reply) == 1);
+                           44, &reply) == 1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":9,\"cmd\":\"set-appearance\","
+                           "{\"id\":47,\"cmd\":\"set-appearance\","
                            "\"theme\":0,\"accent\":4,\"reduce_motion\":1}",
-                           9, &reply) == 1);
+                           47, &reply) == 1);
         /* Pinned endpoints keep their port through the config file: saving
          * only the address made the loader drop every pin on restart. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"203.0.113.7\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":2,\"pin0\":\"198.51.100.1:51820\","
                            "\"pin1\":\"[2001:db8::5]:443\",\"auto_resume\":0}",
-                           6, &reply) == 1);
+                           41, &reply) == 1);
 
         len = read_file(config_path, saved, sizeof saved);
         MW_CHECK(len > 0);
@@ -2276,8 +2281,8 @@ int main(int argc, char **argv)
         /* The reconnect command and the pins came back from the file with
          * their arguments and ports intact. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":36,\"cmd\":\"reconnect-settings\"}",
-                           36, &reply) == 1);
+                           "{\"id\":35,\"cmd\":\"reconnect-settings\"}",
+                           35, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
         MW_CHECK(mw_json_uint(&reply, "argc", &value) && value == 2);
         MW_CHECK_STR(mw_json_str(&reply, "arg0"), "/bin/true");
@@ -2306,8 +2311,8 @@ int main(int argc, char **argv)
 
         /* The saved app list was loaded from its file at startup. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":31,\"cmd\":\"apps\"}",
-                           31, &reply) == 1);
+                           "{\"id\":26,\"cmd\":\"apps\"}",
+                           26, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
         stored = mw_json_str(&reply, "apps");
         MW_CHECK(stored && strstr(stored, "browser|/usr/bin/firefox|") != NULL);
@@ -2344,25 +2349,29 @@ int main(int argc, char **argv)
         MW_CHECK(mw_json_uint(&reply, "total", &value) && value == 0);
     }
 
-    /* Page-boundary chunk fill (BUG-034): history lines summing to
-     * exactly the reply chunk capacity must not overrun it. 15 records
-     * of 133 bytes plus a final record sized to fill the chunk exactly;
-     * the reply must page at 15 and the daemon stay alive. */
+    /* Page-boundary chunk fill (BUG-034): history lines summing past the
+     * reply chunk capacity must not overrun it. Fill with 133-byte lines
+     * (120-byte host + tab + IP + newline) plus a final record sized to fill
+     * the chunk exactly; the reply must page before the last record and the
+     * daemon stay alive. */
     {
         char host[128];
         const char *stored = NULL;
         uint64_t value = 0;
         size_t chunk_cap = (MW_JSON_STR_MAX - 2) / 2;
-        size_t last_len = chunk_cap - 15 * (120 + 13) - 13;
-        int hi;
+        size_t full_count = chunk_cap / 133;
+        size_t last_len = chunk_cap - full_count * 133 - 13;
+        size_t hi;
         mw_history store2;
 
+        MW_CHECK(full_count > 0 && full_count < 90);
+        MW_CHECK(last_len >= 12 && last_len < sizeof host);
         (void)kill(pid, SIGTERM);
         MW_CHECK(waitpid(pid, &status_code, 0) == pid);
         MW_CHECK(mw_history_open(&store2, history_path) == MW_OK);
         MW_CHECK(mw_history_unlock(&store2, "test passphrase") == MW_OK);
-        for (hi = 0; hi < 15; hi++) {
-            int pos = snprintf(host, sizeof host, "h%02d", hi);
+        for (hi = 0; hi < full_count; hi++) {
+            int pos = snprintf(host, sizeof host, "h%02zu", hi);
 
             MW_CHECK(pos == 3);
             memset(host + pos, 'a', 120 - 8 - (size_t)pos);
@@ -2375,7 +2384,6 @@ int main(int argc, char **argv)
             int pos = snprintf(host, sizeof host, "h99");
 
             MW_CHECK(pos == 3);
-            MW_CHECK(last_len >= 12 && last_len < sizeof host);
             memset(host + pos, 'a', last_len - 8 - (size_t)pos);
             memcpy(host + (last_len - 8), ".example", 8);
             host[last_len] = '\0';
@@ -2399,10 +2407,11 @@ int main(int argc, char **argv)
         MW_CHECK(send_json(socket_path,
                            "{\"id\":18,\"cmd\":\"history-sites\","
                            "\"offset\":0}", 18, &reply) == 1);
-        MW_CHECK(mw_json_uint(&reply, "total", &value) && value == 16);
-        MW_CHECK(mw_json_uint(&reply, "next", &value) && value == 15);
+        MW_CHECK(mw_json_uint(&reply, "total", &value) &&
+                 value == full_count + 1);
+        MW_CHECK(mw_json_uint(&reply, "next", &value) && value == full_count);
         stored = mw_json_str(&reply, "chunk");
-        MW_CHECK(stored && strlen(stored) == 15 * 133);
+        MW_CHECK(stored && strlen(stored) == full_count * 133);
         MW_CHECK(status(socket_path, &reply) == 1);
     }
 
@@ -2413,11 +2422,11 @@ int main(int argc, char **argv)
          * reply's last line is the closed unarmed period (the ring keeps
          * finished periods only). */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":0,\"expected\":\"\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":0}",
-                           6, &reply) == 1);
+                           41, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":11,\"cmd\":\"unsafe-periods\"}",
                            11, &reply) == 1);
@@ -2759,8 +2768,8 @@ int main(int argc, char **argv)
         /* BUG-031: an invalid dns_mode skips only the DNS block; the later
          * reconnect command still loads from the same file. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":36,\"cmd\":\"reconnect-settings\"}",
-                           36, &reply) == 1);
+                           "{\"id\":35,\"cmd\":\"reconnect-settings\"}",
+                           35, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "enabled", &value2) && value2 == 1);
         MW_CHECK(mw_json_uint(&reply, "argc", &value2) && value2 == 2);
         MW_CHECK_STR(mw_json_str(&reply, "arg0"), "/bin/true");
@@ -2773,9 +2782,9 @@ int main(int argc, char **argv)
         MW_CHECK(mw_json_uint(&reply, "auto_resume", &value2) &&
                  value2 == 30);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "{\"id\":40,\"cmd\":\"set-settings\","
                            "\"interval\":9,\"endpoint_count\":0}",
-                           4, &reply) == 1);
+                           40, &reply) == 1);
         cf = fopen(config_path, "r");
         MW_CHECK(cf != NULL);
         if (cf) {
@@ -2879,6 +2888,94 @@ int main(int argc, char **argv)
         (void)unlink(err_alt);
     }
 
+    /* BUG-007: largest IPC request/reply shapes (29-member kill-switch
+     * settings with 4 pins + 16 exemptions, and a >4 KiB rules string) must
+     * round-trip through the JSON parser and daemon. */
+    {
+        char ks_req[2048], rules_text[MW_RULE_TEXT_MAX];
+        char rules_req[MW_RULE_TEXT_MAX * 2 + 128];
+        size_t pos = 0, text_len = 0, req_len = 0;
+        uint64_t value7 = 0;
+        const char *stored = NULL;
+        int pi, n;
+
+        pos = (size_t)snprintf(ks_req, sizeof ks_req,
+                               "{\"id\":41,\"cmd\":\"set-kill-switch\","
+                               "\"enabled\":1,\"expected\":\"203.0.113.7\","
+                               "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                               "\"pin_count\":4,\"exempt_count\":16,"
+                               "\"auto_resume\":0");
+        MW_CHECK(pos > 0 && pos < sizeof ks_req);
+        for (pi = 0; pi < MW_NFT_MAX_PINS; pi++) {
+            n = snprintf(ks_req + pos, sizeof ks_req - pos,
+                         ",\"pin%d\":\"198.51.100.%d:51820\"", pi, 10 + pi);
+            MW_CHECK(n > 0 && (size_t)n < sizeof ks_req - pos);
+            pos += (size_t)n;
+        }
+        for (pi = 0; pi < MW_NFT_MAX_EXEMPT; pi++) {
+            n = snprintf(ks_req + pos, sizeof ks_req - pos,
+                         ",\"exempt%d\":\"ex%d\"", pi, pi);
+            MW_CHECK(n > 0 && (size_t)n < sizeof ks_req - pos);
+            pos += (size_t)n;
+        }
+        n = snprintf(ks_req + pos, sizeof ks_req - pos, "}");
+        MW_CHECK(n == 1);
+        MW_CHECK(send_json(socket_path, ks_req, 41, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
+                           6, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "enabled", &value7) && value7 == 1);
+        MW_CHECK(mw_json_uint(&reply, "pin_count", &value7) && value7 == 4);
+        MW_CHECK(mw_json_uint(&reply, "exempt_count", &value7) &&
+                 value7 == 16);
+        MW_CHECK_STR(mw_json_str(&reply, "pin0"), "198.51.100.10:51820");
+        MW_CHECK_STR(mw_json_str(&reply, "pin3"), "198.51.100.13:51820");
+        MW_CHECK_STR(mw_json_str(&reply, "exempt0"), "ex0");
+        MW_CHECK_STR(mw_json_str(&reply, "exempt15"), "ex15");
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
+                           "\"enabled\":1,\"expected\":\"198.51.100.7\","
+                           "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
+                           "\"pin_count\":0,\"auto_resume\":30}",
+                           41, &reply) == 1);
+
+        for (pi = 0; pi < MW_RULE_MAX; pi++) {
+            int k;
+
+            memcpy(rules_text + text_len, "app|", 4);
+            text_len += 4;
+            for (k = 0; k < 127; k++)
+                rules_text[text_len++] = 'a';
+            memcpy(rules_text + text_len, "|block|\n", 8);
+            text_len += 8;
+        }
+        rules_text[text_len] = '\0';
+        memcpy(rules_req, "{\"id\":48,\"cmd\":\"set-rules\",\"rules\":\"",
+               36);
+        req_len = 36;
+        for (pi = 0; rules_text[pi] != '\0'; pi++) {
+            if (rules_text[pi] == '\n') {
+                rules_req[req_len++] = '\\';
+                rules_req[req_len++] = 'n';
+                continue;
+            }
+            rules_req[req_len++] = rules_text[pi];
+        }
+        memcpy(rules_req + req_len, "\"}", 3);
+        MW_CHECK(text_len > 4096 && text_len < sizeof rules_text);
+        MW_CHECK(text_len + 64 + 64 < MW_JSON_STR_MAX);
+        MW_CHECK(send_json(socket_path, rules_req, 48, &reply) == 1);
+        MW_CHECK(send_json(socket_path, "{\"id\":12,\"cmd\":\"rules\"}", 12,
+                           &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value7) &&
+                 value7 == MW_RULE_MAX);
+        stored = mw_json_str(&reply, "rules");
+        MW_CHECK(stored != NULL && strlen(stored) == text_len);
+        if (stored)
+            MW_CHECK(memcmp(stored, rules_text, text_len) == 0);
+        (void)req_len;
+    }
+
     (void)kill(pid, SIGTERM);
     MW_CHECK(waitpid(pid, &status_code, 0) == pid);
     MW_CHECK(WIFEXITED(status_code) && WEXITSTATUS(status_code) == 0);
@@ -2926,12 +3023,12 @@ int main(int argc, char **argv)
         MW_CHECK(settings(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "interval", &interval_before));
         MW_CHECK(snprintf(req2, sizeof req2,
-                          "{\"id\":78,\"cmd\":\"set-settings\","
+                          "{\"id\":40,\"cmd\":\"set-settings\","
                           "\"interval\":%llu,\"endpoint_count\":0}",
                           (unsigned long long)(interval_before == 9 ? 37 : 9)) >
                  0);
         used = put_frame(pipe_buf, sizeof pipe_buf,
-                         "{\"id\":77,\"cmd\":\"rules\"}");
+                         "{\"id\":12,\"cmd\":\"rules\"}");
         used2 = used ? put_frame(pipe_buf + used, sizeof pipe_buf - used,
                                  req2)
                      : 0;
@@ -2948,7 +3045,7 @@ int main(int argc, char **argv)
 
                 memcpy(raw, pbody, plen);
                 raw[plen] = '\0';
-                MW_CHECK(strstr(raw, "\"id\":77,") != NULL);
+                MW_CHECK(strstr(raw, "\"id\":12,") != NULL);
                 MW_CHECK(strstr(raw, "\"ok\":1,") != NULL);
                 MW_CHECK(strstr(raw, "\"count\":64,") != NULL);
                 MW_CHECK(strstr(raw, "\"rules\":\"") != NULL);
@@ -3097,18 +3194,18 @@ int main(int argc, char **argv)
         MW_CHECK(status(socket_path, &reply) == 1);
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "{\"id\":40,\"cmd\":\"set-settings\","
                            "\"interval\":33,\"endpoint_count\":0}",
-                           4, &reply) == 1);
+                           40, &reply) == 1);
         MW_CHECK(settings(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "interval", &value) && value == 33);
         len = read_file(config_path, filebuf, sizeof filebuf);
         MW_CHECK(len > 0 && strstr(filebuf, "interval = 33") != NULL);
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":5,\"cmd\":\"set-profiles\",\"profiles\":"
+                           "{\"id\":28,\"cmd\":\"set-profiles\",\"profiles\":"
                            "\"p1||US|follow-ip||\\n\"}",
-                           5, &reply) == 1);
+                           28, &reply) == 1);
         MW_CHECK(profiles(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 1);
         stored = mw_json_str(&reply, "profiles");
@@ -3117,9 +3214,9 @@ int main(int argc, char **argv)
         MW_CHECK(len > 0 && strstr(filebuf, "p1||US|follow-ip||") != NULL);
 
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":12,\"cmd\":\"set-rules\",\"rules\":"
+                           "{\"id\":48,\"cmd\":\"set-rules\",\"rules\":"
                            "\"site|example.org|block|\\n\"}",
-                           12, &reply) == 1);
+                           48, &reply) == 1);
         MW_CHECK(rules(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 1);
         stored = mw_json_str(&reply, "rules");
@@ -3132,8 +3229,8 @@ int main(int argc, char **argv)
                            "\"browser|/bin/true||p1|0\\n\"}",
                            30, &reply) == 1);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":31,\"cmd\":\"apps\"}",
-                           31, &reply) == 1);
+                           "{\"id\":26,\"cmd\":\"apps\"}",
+                           26, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 1);
         stored = mw_json_str(&reply, "apps");
         MW_CHECK(stored && strstr(stored, "browser|/bin/true||p1|0\n") != NULL);
@@ -3358,10 +3455,10 @@ int main(int argc, char **argv)
         }
         MW_CHECK(wait_listen(bh_sock));
         /* INIT -> blocked -> panic/resume arms it with no user rules. */
-        MW_CHECK(send_json(bh_sock, "{\"id\":2,\"cmd\":\"panic\"}",
-                           2, &reply) == 1);
-        MW_CHECK(send_json(bh_sock, "{\"id\":2,\"cmd\":\"resume\"}",
-                           2, &reply) == 1);
+        MW_CHECK(send_json(bh_sock, "{\"id\":38,\"cmd\":\"panic\"}",
+                           38, &reply) == 1);
+        MW_CHECK(send_json(bh_sock, "{\"id\":31,\"cmd\":\"resume\"}",
+                           31, &reply) == 1);
         MW_CHECK(status(bh_sock, &reply) == 1);
         MW_CHECK_STR(ks_state(&reply), "armed-ok");
         len = read_file(bh_state, statebuf, sizeof statebuf);
@@ -3371,11 +3468,11 @@ int main(int argc, char **argv)
         /* Saving identical settings keeps armed-ok and never applies blocking
          * rules (pre-fix re-init dropped to init and installed block rules). */
         MW_CHECK(send_json(bh_sock,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"198.51.100.7\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":30}",
-                           6, &reply) == 1);
+                           41, &reply) == 1);
         MW_CHECK(status(bh_sock, &reply) == 1);
         MW_CHECK_STR(ks_state(&reply), "armed-ok");
         len = read_file(bh_state, statebuf, sizeof statebuf);
@@ -3389,11 +3486,11 @@ int main(int argc, char **argv)
         if (cf)
             MW_CHECK(fclose(cf) == 0);
         MW_CHECK(send_json(bh_sock,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"203.0.113.7\","
                            "\"allow_lan\":1,\"allow_ipv6_tunnel\":1,"
                            "\"pin_count\":1,\"pin0\":\"198.51.100.1:51820\","
-                           "\"auto_resume\":45}", 6, &reply) == -1);
+                           "\"auto_resume\":45}", 41, &reply) == -1);
         MW_CHECK(status(bh_sock, &reply) == 1);
         MW_CHECK_STR(ks_state(&reply), "armed-ok");
         MW_CHECK(send_json(bh_sock,
@@ -3409,18 +3506,18 @@ int main(int argc, char **argv)
         MW_CHECK(strstr(statebuf, "policy drop") == NULL);
         (void)unlink(bh_fail);
         MW_CHECK(send_json(bh_sock,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"198.51.100.7\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":30}",
-                           6, &reply) == 1);
+                           41, &reply) == 1);
         MW_CHECK(status(bh_sock, &reply) == 1);
         MW_CHECK_STR(ks_state(&reply), "armed-ok");
 
         /* BUG-028: panic blocks and installs the ruleset; failed clear must
          * reject the disable, keep enabled+state and leave rules installed. */
-        MW_CHECK(send_json(bh_sock, "{\"id\":2,\"cmd\":\"panic\"}",
-                           2, &reply) == 1);
+        MW_CHECK(send_json(bh_sock, "{\"id\":38,\"cmd\":\"panic\"}",
+                           38, &reply) == 1);
         MW_CHECK(status(bh_sock, &reply) == 1);
         MW_CHECK_STR(ks_state(&reply), "blocked-no-connection");
         len = read_file(bh_state, statebuf, sizeof statebuf);
@@ -3430,11 +3527,11 @@ int main(int argc, char **argv)
         if (cf)
             MW_CHECK(fclose(cf) == 0);
         MW_CHECK(send_json(bh_sock,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":0,\"expected\":\"\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":0}",
-                           6, &reply) == -1);
+                           41, &reply) == -1);
         MW_CHECK(status(bh_sock, &reply) == 1);
         stored = mw_json_str(&reply, "killswitch");
         MW_CHECK(stored != NULL &&
@@ -3448,11 +3545,11 @@ int main(int argc, char **argv)
         MW_CHECK(len > 0 && strstr(statebuf, "policy drop") != NULL);
         (void)unlink(bh_fail);
         MW_CHECK(send_json(bh_sock,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":0,\"expected\":\"\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":0}",
-                           6, &reply) == 1);
+                           41, &reply) == 1);
         MW_CHECK(send_json(bh_sock,
                            "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
                            6, &reply) == 1);

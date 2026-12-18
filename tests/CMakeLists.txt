@@ -341,6 +341,12 @@ add_executable(test_dns_ui test_dns_ui.c)
 target_link_libraries(test_dns_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME dns_ui COMMAND test_dns_ui)
 
+add_executable(test_client_limits test_client_limits.c)
+target_link_libraries(test_client_limits PRIVATE mw_common mw_hardening cui::cui)
+target_compile_definitions(test_client_limits PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME client_limits COMMAND test_client_limits)
+
 add_executable(test_eventlog_ui test_eventlog_ui.c)
 target_link_libraries(test_eventlog_ui PRIVATE mw_common mw_hardening cui::cui)
 add_test(NAME eventlog_ui COMMAND test_eventlog_ui)

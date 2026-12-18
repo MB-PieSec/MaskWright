@@ -61,12 +61,15 @@ async function testBackgroundRelay() {
     { mz: "context", host: "bank.example" }, {},
     (reply) => responses.push(reply));
   const ctxMsg = posted.find((m) => m.cmd === "browser-context");
-  check(ctxMsg && ctxMsg.host === "bank.example" && ctxMsg.id === 1,
+  check(ctxMsg && ctxMsg.host === "bank.example" && ctxMsg.id === 32,
         `background: forwarded message wrong: ${JSON.stringify(posted)}`);
+  const statusMsg = posted.find((m) => m.cmd === "browser-status");
+  check(statusMsg && statusMsg.id === 34,
+        `background: browser-status id wrong: ${JSON.stringify(posted)}`);
   check(fakePort._name.endsWith("_native_host"),
         `background: native host name: ${fakePort._name}`);
 
-  portReply = { id: 1, ok: 1, tz: "Europe/Berlin" };
+  portReply = { id: 32, ok: 1, tz: "Europe/Berlin" };
   fakePort._onMsg(portReply);
   await ret;
   await tick();
@@ -155,9 +158,9 @@ async function testContentScript() {
           check(msg.host === "bank.example",
                 `content: asked wrong thing: ${JSON.stringify(msg)}`);
           if (msg.mz === "visit") {
-            cb({ id: 2, ok: 1, blocked: 0, checked: 1 });
+            cb({ id: 33, ok: 1, blocked: 0, checked: 1 });
           } else {
-            cb({ id: 1, ok: 1, tz: "Europe/Berlin", locale: "de_DE.UTF-8",
+            cb({ id: 32, ok: 1, tz: "Europe/Berlin", locale: "de_DE.UTF-8",
                  lat: "52.5200", lon: "13.4050", country: "DE" });
           }
         },
@@ -201,8 +204,8 @@ async function testContentMainBridge() {
         getURL: (fp) => "chrome-extension://x/" + fp,
         sendMessage: (msg, cb) => cb(
           msg.mz === "visit"
-            ? { id: 2, ok: 1, blocked: 0, checked: 1 }
-            : { id: 1, ok: 1, tz: "Europe/Berlin", locale: "",
+            ? { id: 33, ok: 1, blocked: 0, checked: 1 }
+            : { id: 32, ok: 1, tz: "Europe/Berlin", locale: "",
                 lat: "", lon: "" }),
       },
     },
@@ -247,8 +250,8 @@ async function testContentModeGate() {
           getURL: (fp) => "chrome-extension://x/" + fp,
           sendMessage: (msg, cb) => cb(
             msg.mz === "visit"
-              ? { id: 2, ok: 1, blocked: 0, checked: 1 }
-              : { id: 1, ok: 1, tz: "Europe/Berlin", locale: "",
+              ? { id: 33, ok: 1, blocked: 0, checked: 1 }
+              : { id: 32, ok: 1, tz: "Europe/Berlin", locale: "",
                   lat: "", lon: "", seed: 7, mode }),
         },
       },

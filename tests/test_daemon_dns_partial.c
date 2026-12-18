@@ -128,14 +128,14 @@ static int set_dns(const char *socket_path, int enabled, int takeover,
 {
     char req[1024];
     int n = snprintf(req, sizeof req,
-                     "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":%d,"
+                     "{\"id\":43,\"cmd\":\"set-dns\",\"enabled\":%d,"
                      "\"mode\":0,\"takeover\":%d,\"listen\":\"%s\","
                      "\"upstream\":\"%s\",\"doh\":\"\",\"dot\":\"\"}",
                      enabled, takeover, listen, upstream);
 
     if (n <= 0 || (size_t)n >= sizeof req)
         return 0;
-    return send_json(socket_path, req, 7, reply);
+    return send_json(socket_path, req, 43, reply);
 }
 
 static int get_uint(const mw_json_obj *reply, const char *key, uint64_t want)
@@ -675,11 +675,11 @@ static void test_runtime_doh_change(void)
     MW_CHECK(pid > 0);
     MW_CHECK(wait_listen(p.socket));
     MW_CHECK(send_json(p.socket,
-                       "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":1,"
+                       "{\"id\":43,\"cmd\":\"set-dns\",\"enabled\":1,"
                        "\"mode\":1,\"takeover\":1,"
                        "\"listen\":\"127.0.0.1:53\",\"upstream\":\"\","
                        "\"doh\":\"https://dns.example.test/dns-query\","
-                       "\"dot\":\"\"}", 7, &reply) == 1);
+                       "\"dot\":\"\"}", 43, &reply) == 1);
     MW_CHECK(dns_settings(p.socket, &reply) == 1);
     MW_CHECK(mw_json_uint(&reply, "mode", &value) && value == 1);
     MW_CHECK(mw_json_uint(&reply, "requested_takeover", &value) && value == 1);

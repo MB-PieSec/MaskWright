@@ -175,7 +175,7 @@ static int set_dns_ex(const char *socket_path, int enabled, int takeover,
     const char *state, *last;
     int result;
     int n = snprintf(req, sizeof req,
-                     "{\"id\":7,\"cmd\":\"set-dns\",\"enabled\":%d,"
+                     "{\"id\":43,\"cmd\":\"set-dns\",\"enabled\":%d,"
                      "\"mode\":0,\"takeover\":%d,\"listen\":\"%s\","
                      "\"upstream\":\"%s\",\"doh\":\"\",\"dot\":\"\"}",
                      enabled, takeover, listen, upstream);
@@ -184,7 +184,7 @@ static int set_dns_ex(const char *socket_path, int enabled, int takeover,
         memset(err, 0, sizeof *err);
     if (n <= 0 || (size_t)n >= sizeof req)
         return 0;
-    result = send_json(socket_path, req, 7, &reply);
+    result = send_json(socket_path, req, 43, &reply);
     if (err && result == -1) {
         state = mw_json_str(&reply, "takeover_state");
         last = mw_json_str(&reply, "last_error");

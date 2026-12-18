@@ -80,7 +80,7 @@ async function testBackground() {
 
   // Blocked visit redirects the sender tab to the interstitial.
   nativePosted = [];
-  nativeReply = { id: 2, ok: 1, blocked: 1, checked: 1, site: "bank.example",
+  nativeReply = { id: 33, ok: 1, blocked: 1, checked: 1, site: "bank.example",
                   seen_ip: "203.0.113.7", now_ip: "198.51.100.9",
                   seen_where: "Berlin, DE", now_where: "" };
   const responses = [];
@@ -89,7 +89,7 @@ async function testBackground() {
     { tab: { id: 7 } },
     (r) => responses.push(r));
   check(nativePosted.length === 1 && nativePosted[0].cmd === "site-visit" &&
-        nativePosted[0].host === "bank.example",
+        nativePosted[0].host === "bank.example" && nativePosted[0].id === 33,
         `bg: visit not forwarded: ${JSON.stringify(nativePosted)}`);
   await ret;
   await tick();
@@ -103,14 +103,14 @@ async function testBackground() {
 
   // Unblocked visit: no redirect.
   updates.length = 0;
-  nativeReply = { id: 2, ok: 1, blocked: 0, checked: 1 };
+  nativeReply = { id: 33, ok: 1, blocked: 0, checked: 1 };
   await listener({ mz: "visit", host: "ok.example", url: "https://ok.example/" },
                  { tab: { id: 7 } }, () => {});
   await tick();
   check(updates.length === 0, "bg: unblocked visit redirected anyway");
 
   // Blocked but no sender tab (should not crash or redirect).
-  nativeReply = { id: 2, ok: 1, blocked: 1, checked: 1, site: "x.example" };
+  nativeReply = { id: 33, ok: 1, blocked: 1, checked: 1, site: "x.example" };
   await listener({ mz: "visit", host: "x.example", url: "https://x.example/" },
                  {}, () => {});
   await tick();
@@ -130,7 +130,7 @@ async function testBackground() {
         { header: "Accept-Language", operation: "set",
           value: "de-DE,de;q=0.9,en;q=0.8" }] },
       condition: { requestDomains: ["bank.example"] } });
-  nativeReply = { id: 1, ok: 1, tz: "", locale: "de_DE.UTF-8" };
+  nativeReply = { id: 32, ok: 1, tz: "", locale: "de_DE.UTF-8" };
   await listener({ mz: "context", host: "bank.example" }, {}, () => {});
   await tick();
   check(dnrUpdates.length === 1 &&
@@ -158,12 +158,13 @@ async function testBackground() {
 
   // Site-action relay (interstitial buttons).
   nativePosted = [];
-  nativeReply = { id: 3, ok: 1 };
+  nativeReply = { id: 21, ok: 1 };
   const actionResponses = [];
   await listener({ mz: "site-action", site: "bank.example", mode: 1 }, {},
                  (r) => actionResponses.push(r));
   check(nativePosted.length === 1 && nativePosted[0].cmd === "site-action" &&
-        nativePosted[0].site === "bank.example" && nativePosted[0].mode === 1,
+        nativePosted[0].site === "bank.example" && nativePosted[0].mode === 1 &&
+        nativePosted[0].id === 21,
         `bg: site-action not forwarded: ${JSON.stringify(nativePosted)}`);
   check(actionResponses.length === 1 && actionResponses[0].ok === 1,
         "bg: site-action reply not passed through");
@@ -188,8 +189,8 @@ async function testContentBlocked() {
         sendMessage: (msg, cb) => {
           sent.push(msg.mz);
           const reply = msg.mz === "visit"
-            ? { id: 2, ok: 1, blocked: 1, checked: 1 }
-            : { id: 1, ok: 1, tz: "Europe/Berlin" };
+            ? { id: 33, ok: 1, blocked: 1, checked: 1 }
+            : { id: 32, ok: 1, tz: "Europe/Berlin" };
           if (cb) { cb(reply); return; }
           return Promise.resolve(reply); // MV3 promise style
         },
@@ -226,8 +227,8 @@ async function testContentAllowed() {
         sendMessage: (msg, cb) => {
           sent.push(msg.mz);
           const reply = msg.mz === "visit"
-            ? { id: 2, ok: 1, blocked: 0, checked: 1 }
-            : { id: 1, ok: 1, tz: "Europe/Berlin", locale: "",
+            ? { id: 33, ok: 1, blocked: 0, checked: 1 }
+            : { id: 32, ok: 1, tz: "Europe/Berlin", locale: "",
                 lat: "", lon: "" };
           if (cb) { cb(reply); return; }
           return Promise.resolve(reply);
@@ -270,8 +271,8 @@ async function testInterstitial() {
       runtime: {
         sendMessage: (msg, cb) => {
           sent.push(msg);
-          if (cb) { cb({ id: 3, ok: 1 }); return; }
-          return Promise.resolve({ id: 3, ok: 1 });
+          if (cb) { cb({ id: 21, ok: 1 }); return; }
+          return Promise.resolve({ id: 21, ok: 1 });
         },
       },
     },

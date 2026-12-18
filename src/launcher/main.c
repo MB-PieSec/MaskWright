@@ -35,7 +35,7 @@
 /* One framed request, like the UI client's. Returns 1 on an ok reply, -1 on
  * a refusal, 0 when the daemon could not be reached or answered nonsense. */
 static int call_daemon(const char *socket_path, const char *request,
-                       mw_json_obj *reply)
+                       uint64_t expected_id, mw_json_obj *reply)
 {
     const void *body = NULL;
     size_t len = 0;
@@ -52,8 +52,8 @@ static int call_daemon(const char *socket_path, const char *request,
     if (rc == MW_OK)
         rc = mw_json_parse(body, len, reply);
     mw_ipc_conn_close(conn);
-    if (rc != MW_OK || !mw_json_uint(reply, "id", &id) || id != 1 ||
-        !mw_json_uint(reply, "ok", &ok))
+    if (rc != MW_OK || !mw_json_uint(reply, "id", &id) ||
+        id != expected_id || !mw_json_uint(reply, "ok", &ok))
         return 0;
     return ok == 1 ? 1 : -1;
 }
@@ -419,8 +419,8 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    if (call_daemon(socket_path, "{\"id\":1,\"cmd\":\"profiles\"}",
-                    &reply) != 1) {
+    if (call_daemon(socket_path, "{\"id\":27,\"cmd\":\"profiles\"}",
+                    27, &reply) != 1) {
         fprintf(stderr,
                 "%s-run: cannot read profiles from the daemon at %s "
                 "(is it running?)\n",
@@ -536,8 +536,8 @@ int main(int argc, char **argv)
     }
 
     /* Geo timezone for follow-ip profiles; absence just means unset. */
-    if (call_daemon(socket_path, "{\"id\":1,\"cmd\":\"status\"}", &reply) ==
-        1) {
+    if (call_daemon(socket_path, "{\"id\":1,\"cmd\":\"status\"}",
+                    1, &reply) == 1) {
         text = mw_json_str(&reply, "timezone");
         if (text)
             (void)snprintf(geo_tz, sizeof geo_tz, "%s", text);
@@ -575,9 +575,9 @@ int main(int argc, char **argv)
         char prep[320];
 
         if (snprintf(prep, sizeof prep,
-                     "{\"id\":1,\"cmd\":\"launch-prep\",\"profile\":\"%s\"}",
+                     "{\"id\":29,\"cmd\":\"launch-prep\",\"profile\":\"%s\"}",
                      profile_name) < (int)sizeof prep &&
-            call_daemon(socket_path, prep, &reply) == 1)
+            call_daemon(socket_path, prep, 29, &reply) == 1)
             text = mw_json_str(&reply, "group");
         else
             text = NULL;

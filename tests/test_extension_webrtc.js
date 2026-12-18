@@ -42,7 +42,7 @@ function loadExtension(namespace, setting, warnings, modeReply) {
     postMessage: () => {
       setTimeout(() => {
         if (fakePort._onMsg) fakePort._onMsg(
-          modeReply || { id: 4, ok: 1, mode: 3 });
+          modeReply || { id: 34, ok: 1, mode: 3 });
       }, 0);
     },
     disconnect: () => {},
@@ -126,7 +126,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
     const calls = [];
     const warnings = [];
     const setting = makeSetting("default", "controllable_by_this_extension", calls);
-    loadExtension("chrome", setting, warnings, { id: 4, ok: 1, mode: 0 });
+    loadExtension("chrome", setting, warnings, { id: 34, ok: 1, mode: 0 });
     await tick();
     check(!calls.some(([op]) => op === "set"),
       `mode off: set() attempted, got ${JSON.stringify(calls)}`);

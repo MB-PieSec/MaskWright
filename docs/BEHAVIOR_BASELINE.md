@@ -201,6 +201,17 @@ sequence number, while allow/remember late no-ops are preserved. The resolver ex
 exemption now share one collector, including configured reputation source hosts
 when enabled plus requested and active DNS DoH/DoT hosts.
 
+Updated 2026-12-19 for Batch K (awaiting confirmation):
+JSON parser limits now cover every declared IPC shape: `MW_JSON_MAX_MEMBERS`
+is 29 (9 base kill-switch fields + 4 pins + 16 exemptions; status reaches 20)
+and `MW_JSON_STR_MAX` is 16385 capacity (16384 decoded bytes, covering rules text and event-log/paging strings); `events-export` reserves the trailing NUL byte for `mw_eventlog_read`.
+`site-mismatches` JSON-escapes `seen_ip` and `now_ip` like the other mismatch
+fields, so stored IPs with quotes/backslashes still produce valid JSON.
+Clients and command-level tests use one fixed request id per command from the
+shared table in §6 (including extension browser commands, selftest and
+dashboard controls); native-host passthrough tests intentionally probe arbitrary
+ids to verify transparent echo.
+
 Contents:
 
 1. Screenshot baseline
@@ -485,7 +496,8 @@ N bytes  JSON object body
   closed once the frame is delivered. `mw_ipc_conn_recv_nonblocking` resets
   its frame state after `MW_OK`, so a second call reads the next frame; the
   returned body pointer remains valid until the next receive call or close.
-- Max flat JSON string value length `MW_JSON_STR_MAX = 4096`; numbers are
+- Max flat JSON decoded string value length is 16384 (`MW_JSON_STR_MAX = 16385`
+  includes the trailing NUL), member count `MW_JSON_MAX_MEMBERS = 29`; numbers are
   unsigned ints in the parser.
 
 ### Commands (49 dispatches in `handle_conn`)
@@ -499,7 +511,7 @@ Notation: fields are exact JSON keys. "req" = request; "rep" = reply beyond
 | --- | --- | --- | --- |
 | `status` | none | `pid`, `version`, `status:"running"`, `ip`, `family` (0/4/6 int), `tunnel` (0/1), `since` (epoch s); optional geo: `country`, `region`, `city`, `timezone`, `loc` ("lat,lon" 6dp); when KS enabled: `killswitch` state name, `expected`, optional `pause_seconds`, optional `panic:1`; always `reputation` (`off`/`unknown`/`clean`/`flagged`), `reputation_detail` only when flagged with detail | `ip:""`/`family:0`/`since:0` before first valid IP |
 | `events` | none | `events`: escaped tail of event log (max half `MW_JSON_STR_MAX` raw) | error `cannot read event log` |
-| `events-export` | `offset` uint | `chunk`: escaped log page (<=1024 raw bytes), `next` uint | `missing export offset`; `cannot read event log` |
+| `events-export` | `offset` uint | `chunk`: escaped log page (<=4096 raw bytes), `next` uint | `missing export offset`; `cannot read event log` |
 | `unsafe-periods` | none | `periods`: `"start|end|cause\n"` lines, ongoing last with `end=0` | max 32 stored periods |
 | `selftest` | `index` uint; optional `drill` (any nonzero enables drill) | `count`, `index`, `name`, `status` (`pass`/`fail`/`warn`/`skip`), `title`, `detail`, `fix` | One check per request; `no such check` when `index >= count`; `count` = base + 1 when drill |
 
@@ -614,9 +626,9 @@ Global: `--socket PATH` (parsed in global loop for `status`, `selftest`,
   for a retry. Invalid metadata/payload or backups not matching regular 0600
   single-link root-or-euid ownership are refused; resolver/backup symlinks are
   never followed.
-- `selftest [--drill]`: pages `selftest` requests with id 2 starting index 0;
+- `selftest [--drill]`: pages `selftest` requests with id 39 starting index 0;
   prints PASS/FAIL/WARN/SKIP and summary; exit 1 if any check fails.
-- `panic`: sends `{"id":2,"cmd":"panic"}`; exit 1 on refusal/unreachable.
+- `panic`: sends `{"id":38,"cmd":"panic"}`; exit 1 on refusal/unreachable.
 - `events-export [FILE]`: default `./steadipie-events.log`; atomic 0600 write
   via UI `export_events` helper (id 10); prints path on success.
 
@@ -792,19 +804,63 @@ Note: `load_config` around `reputation_count` and `tz_original`/`tz_applied`;
 
 ## 6. Client usage map (IPC request ids)
 
-IDs are per request and echoed by the daemon; there is no global id registry.
+IDs are per request and echoed by the daemon. Clients and command-level tests
+use this one shared fixed id per command (native-host passthrough tests use
+arbitrary ids to verify transparent echo):
 
-| Client | Commands and ids |
-| --- | --- |
-| UI (`src/ui/daemon_client.c`, `page_*.c`) | `status` 1; `events` 3; `unsafe-periods` 11; `events-export` 10; `settings`/`set-settings` 4; `kill-switch-settings`/`set-kill-switch` 6; `reconnect-settings`/`set-reconnect` 35; `reconnect-run` 36; `dns-settings`/`set-dns` 7; `geo-settings`/`set-geo` 8; `reputation-settings`/`set-reputation`/`reputation-run` 37; `appearance-settings`/`set-appearance` 9; `profiles`/`set-profiles` 5; `apps`/`set-apps` 26; `rules`/`set-rules` 12; `browser-status`/`set-browser-mode` 34; `selftest` `2010+index`; `history-status` 13; `unlock-history` 14; `create-history` 15; `lock-history` 16; `site-mismatches` 17; `history-sites` 18; `forget-site` 19; `wipe-history` 20; `site-action` 21; `tz-status` 22; `tz-set` 23; `tz-restore` 24; `tz-settings` 25; dashboard `pause`/`resume`/`panic` 2. The UI does not call `launch-prep` directly: Apps and Browser pages fork/exec the `<slug>-run` binary (`--socket`, optional `--netns`/`--browser`), which calls `profiles`, `status`, and `launch-prep` itself. |
-| CLI (`src/cli/main.c`) | `status` 1; `selftest` 2; `panic` 2; `events-export` via UI helper 10 |
-| Launcher (`src/launcher/main.c`) | `profiles` 1; `status` 1; `launch-prep` 1 |
-| Hotkey (`src/hotkey/main.c`) | `panic` 38 |
-| Native host | forwards extension payload id unchanged: `browser-context` 1, `site-visit` 2, `site-action` 3, `browser-status` 4; relays any valid flat message with `cmd` |
-| Extension (`extension/*/background.js`) | `browser-context` 1; `site-visit` 2; `site-action` 3; `browser-status` 4 |
-| Windows GUI (`src/win/main.c`) | `status` 1; `tz-status` 22; `tz-set` 23; `tz-restore` 24 |
-| Windows service (`src/win/svc_main.c`) | serves `status`, `tz-status`, `tz-set`, `tz-restore` (same fields as Linux; fixed `revert_on_exit:1`, `follow_profile:0`) |
-| Tests (`tests/test_daemon_controls.c`) | mostly matches UI, but uses `apps` 31 / `set-apps` 30, `tz-settings` 24, `tz-restore` 25, `browser-context` 32 (not consistent with UI ids; harmless per-connection) |
+| Command | ID | Command | ID |
+| --- | --- | --- | --- |
+| `status` | 1 | `pause` | 2 |
+| `events` | 3 | `settings` | 4 |
+| `kill-switch-settings` | 6 | `dns-settings` | 7 |
+| `geo-settings` | 8 | `appearance-settings` | 9 |
+| `events-export` | 10 | `unsafe-periods` | 11 |
+| `rules` | 12 | `history-status` | 13 |
+| `unlock-history` | 14 | `create-history` | 15 |
+| `lock-history` | 16 | `site-mismatches` | 17 |
+| `history-sites` | 18 | `forget-site` | 19 |
+| `wipe-history` | 20 | `site-action` | 21 |
+| `tz-status` | 22 | `tz-set` | 23 |
+| `tz-restore` | 24 | `tz-settings` | 25 |
+| `apps` | 26 | `profiles` | 27 |
+| `set-profiles` | 28 | `launch-prep` | 29 |
+| `set-apps` | 30 | `resume` | 31 |
+| `browser-context` | 32 | `site-visit` | 33 |
+| `browser-status` | 34 | `reconnect-settings` | 35 |
+| `reconnect-run` | 36 | `reputation-settings` | 37 |
+| `panic` | 38 | `selftest` | 39 |
+| `set-settings` | 40 | `set-kill-switch` | 41 |
+| `set-reconnect` | 42 | `set-dns` | 43 |
+| `set-geo` | 44 | `set-reputation` | 45 |
+| `reputation-run` | 46 | `set-appearance` | 47 |
+| `set-rules` | 48 | `set-browser-mode` | 49 |
+| `subscribe` | 50 |  |  |
+
+Clients:
+
+- UI (`src/ui/daemon_client.c`, `page_*.c`): follows the table. `selftest`
+  uses id 39 for every page; dashboard controls use `pause` 2, `resume` 31,
+  `panic` 38. The UI does not call `launch-prep` directly: Apps and Browser
+  pages fork/exec the `<slug>-run` binary (`--socket`, optional
+  `--netns`/`--browser`), which calls `profiles` 27, `status` 1, and
+  `launch-prep` 29 itself.
+- CLI (`src/cli/main.c`): `status` 1; `selftest` 39; `panic` 38;
+  `events-export` via UI helper 10.
+- Launcher (`src/launcher/main.c`): `profiles` 27; `status` 1; `launch-prep`
+  29.
+- Hotkey (`src/hotkey/main.c`): `panic` 38.
+- Native host: forwards the four allow-listed extension commands' payload id
+  unchanged and rejects other commands before connecting.
+- Extension (`extension/*/background.js`): `browser-context` 32; `site-visit`
+  33; `site-action` 21; `browser-status` 34.
+- Windows GUI (`src/win/main.c`): `status` 1; `tz-status` 22; `tz-set` 23;
+  `tz-restore` 24.
+- Windows service (`src/win/svc_main.c`): serves `status`, `tz-status`,
+  `tz-set`, `tz-restore` (same fields as Linux; fixed `revert_on_exit:1`,
+  `follow_profile:0`).
+- Tests: command-level daemon/extension tests use the same table id; the
+  native-host passthrough tests use arbitrary ids (41/44/47/45) to prove the
+  host echoes ids transparently, and the refused `panic` case uses id 38.
 
 UI page → main operations:
 
@@ -851,11 +907,11 @@ changed in A4):
   `--kill-switch` is given. (DNS still turns off/on correctly because
   `dns_listen` is cleared on disable and read on startup; the dead keys are
   confusing for anyone reading the settings file.)
-- **BUG-006 (S4)**: IPC request ids are not consistent across clients/tests:
-  `apps` 26 (UI) vs 30/31 (tests); `tz-settings` 25 / `tz-restore` 24 (UI) vs
-  24/25 (tests); `browser-context` 1 (extension) vs 32 (tests); several
-  unrelated commands reuse id 2. Harmless today because the daemon echoes ids
-  per connection, but makes cross-client log/field comparisons harder.
+- **BUG-006 (S4, fixed in Batch K)**: IPC request ids were inconsistent
+  across clients/tests (`apps` 26 vs 30/31, `tz-settings`/`tz-restore` swapped,
+  `browser-context` 1 vs 32, unrelated commands sharing id 2). Clients and
+  command-level tests follow the shared table in §6; native-host passthrough
+  tests intentionally use arbitrary ids to verify transparent echo.
 
 ---
 

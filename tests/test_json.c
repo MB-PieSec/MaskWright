@@ -1,5 +1,7 @@
 #include "mw_test.h"
 #include <mw/json.h>
+#include <mw/nft_rules.h>
+#include <mw/rules.h>
 #include <string.h>
 
 static mw_err parse(const char *s, mw_json_obj *out)
@@ -109,6 +111,29 @@ int main(void)
         memcpy(buf + pos, "\"}", 2);
         MW_CHECK(parse(buf, &obj) == MW_ERR_RANGE);
     }
+
+    /* BUG-007: the fixed limits must cover every declared IPC shape. The
+     * largest is kill-switch settings: 9 base fields + 4 pins + 16 exempt
+     * interfaces (status reaches 20); rules text is the longest string. */
+    MW_CHECK(MW_JSON_MAX_MEMBERS >= 9 + MW_NFT_MAX_PINS + MW_NFT_MAX_EXEMPT);
+    MW_CHECK(MW_JSON_MAX_MEMBERS >= 20);
+    MW_CHECK(MW_JSON_STR_MAX > MW_RULE_TEXT_MAX);
+    MW_CHECK(MW_JSON_STR_MAX - 1 >= MW_RULE_TEXT_MAX);
+
+    /* A fully populated status reply uses all 20 fields together. */
+    MW_CHECK(parse("{\"id\":1,\"ok\":1,\"pid\":123,\"version\":\"0.1.0\","
+                   "\"status\":\"running\",\"ip\":\"203.0.113.7\","
+                   "\"family\":4,\"tunnel\":0,\"since\":1765700000,"
+                   "\"country\":\"DE\",\"region\":\"Berlin\","
+                   "\"city\":\"Berlin\",\"timezone\":\"Europe/Berlin\","
+                   "\"loc\":\"52.520000,13.405000\","
+                   "\"killswitch\":\"paused-by-user\","
+                   "\"expected\":\"203.0.113.7\",\"pause_seconds\":300,"
+                   "\"panic\":1,\"reputation\":\"flagged\","
+                   "\"reputation_detail\":\"listed\"}", &obj) == MW_OK);
+    MW_CHECK(obj.count == 20);
+    MW_CHECK_STR(mw_json_str(&obj, "reputation_detail"), "listed");
+    MW_CHECK(mw_json_uint(&obj, "pause_seconds", &n) && n == 300);
 
     /* Member cap: MW_JSON_MAX_MEMBERS fit, one more is rejected. */
     {

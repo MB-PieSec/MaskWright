@@ -396,12 +396,12 @@ int main(int argc, char **argv)
     if (pid > 0) {
         MW_CHECK(wait_listen(socket_path));
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":0,\"expected\":\"\","
                            "\"allow_lan\":1,\"allow_ipv6_tunnel\":1,"
                            "\"pin_count\":1,\"pin0\":\"198.51.100.1:51820\","
                            "\"exempt_count\":1,\"exempt0\":\"eth7\","
-                           "\"auto_resume\":45}", 6, &reply) == 1);
+                           "\"auto_resume\":45}", 41, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
                            6, &reply) == 1);
@@ -438,10 +438,10 @@ int main(int argc, char **argv)
     MW_CHECK(pid > 0);
     if (pid > 0) {
         MW_CHECK(wait_listen(socket_path));
-        MW_CHECK(send_json(socket_path, "{\"id\":2,\"cmd\":\"panic\"}",
-                           2, &reply) == 1);
-        MW_CHECK(send_json(socket_path, "{\"id\":2,\"cmd\":\"resume\"}",
-                           2, &reply) == 1);
+        MW_CHECK(send_json(socket_path, "{\"id\":38,\"cmd\":\"panic\"}",
+                           38, &reply) == 1);
+        MW_CHECK(send_json(socket_path, "{\"id\":31,\"cmd\":\"resume\"}",
+                           31, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":1,\"cmd\":\"status\"}", 1, &reply) == 1);
         MW_CHECK_STR(mw_json_str(&reply, "killswitch"), "armed-ok");
@@ -449,11 +449,11 @@ int main(int argc, char **argv)
         /* Expected-IP change with no known public IP preserves state (no
          * observation) and updates config/expected. */
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"203.0.113.9\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":0}",
-                           6, &reply) == 1);
+                           41, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":1,\"cmd\":\"status\"}", 1, &reply) == 1);
         MW_CHECK_STR(mw_json_str(&reply, "killswitch"), "armed-ok");
@@ -465,11 +465,11 @@ int main(int argc, char **argv)
         MW_CHECK(len >= 0 && buf[0] == '\0');
         make_fail_file(fail_path);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":0,\"expected\":\"\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":0}",
-                           6, &reply) == -1);
+                           41, &reply) == -1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":1,\"cmd\":\"status\"}", 1, &reply) == 1);
         MW_CHECK_STR(mw_json_str(&reply, "killswitch"), "armed-ok");
@@ -479,11 +479,11 @@ int main(int argc, char **argv)
         MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 1);
         (void)unlink(fail_path);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":0,\"expected\":\"\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":0}",
-                           6, &reply) == 1);
+                           41, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
                            6, &reply) == 1);
@@ -510,28 +510,28 @@ int main(int argc, char **argv)
     if (pid > 0) {
         MW_CHECK(wait_listen(socket_path));
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":0,\"expected\":\"\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":0}",
-                           6, &reply) == 1);
+                           41, &reply) == 1);
         len = read_file(state_path, buf, sizeof buf);
         MW_CHECK(len >= 0 && (len == 0 || buf[0] == '\0'));
         make_fail_file(fail_path);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"203.0.113.9\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":10}",
-                           6, &reply) == -1);
+                           41, &reply) == -1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":6,\"cmd\":\"kill-switch-settings\"}",
                            6, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "enabled", &value) && value == 0);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":4,\"cmd\":\"set-settings\","
+                           "{\"id\":40,\"cmd\":\"set-settings\","
                            "\"interval\":17,\"endpoint_count\":0}",
-                           4, &reply) == 1);
+                           40, &reply) == 1);
         len = read_file(config_path, buf, sizeof buf);
         MW_CHECK(len > 0);
         if (len > 0) {
@@ -612,17 +612,17 @@ int main(int argc, char **argv)
         int tries;
 
         MW_CHECK(wait_listen(socket_path));
-        MW_CHECK(send_json(socket_path, "{\"id\":2,\"cmd\":\"panic\"}",
-                           2, &reply) == 1);
-        MW_CHECK(send_json(socket_path, "{\"id\":2,\"cmd\":\"resume\"}",
-                           2, &reply) == 1);
+        MW_CHECK(send_json(socket_path, "{\"id\":38,\"cmd\":\"panic\"}",
+                           38, &reply) == 1);
+        MW_CHECK(send_json(socket_path, "{\"id\":31,\"cmd\":\"resume\"}",
+                           31, &reply) == 1);
         make_fail_file(fail_path);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"203.0.113.9\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":7}",
-                           6, &reply) == -1);
+                           41, &reply) == -1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":1,\"cmd\":\"status\"}", 1, &reply) == 1);
         MW_CHECK_STR(mw_json_str(&reply, "killswitch"), "armed-ok");
@@ -661,18 +661,18 @@ int main(int argc, char **argv)
     if (pid > 0) {
         MW_CHECK(wait_listen(socket_path));
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":0,\"expected\":\"\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":0}",
-                           6, &reply) == 1);
+                           41, &reply) == 1);
         make_fail_file(fail_path);
         MW_CHECK(send_json(socket_path,
-                           "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                           "{\"id\":41,\"cmd\":\"set-kill-switch\","
                            "\"enabled\":1,\"expected\":\"203.0.113.9\","
                            "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                            "\"pin_count\":0,\"auto_resume\":0}",
-                           6, &reply) == -1);
+                           41, &reply) == -1);
         MW_CHECK(stop_daemon(pid));
         len = read_file(log_path, buf, sizeof buf);
         MW_CHECK(len > 0 && strstr(buf, "resync pending") != NULL);
@@ -727,12 +727,12 @@ int main(int argc, char **argv)
                 /* Expected-IP change with known old IP mismatching blocks at
                  * once and applies the blocked ruleset. */
                 MW_CHECK(send_json(socket_path,
-                                   "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                                   "{\"id\":41,\"cmd\":\"set-kill-switch\","
                                    "\"enabled\":1,"
                                    "\"expected\":\"203.0.113.9\","
                                    "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                                    "\"pin_count\":0,\"auto_resume\":0}",
-                                   6, &reply) == 1);
+                                   41, &reply) == 1);
                 MW_CHECK(send_json(socket_path,
                                    "{\"id\":1,\"cmd\":\"status\"}",
                                    1, &reply) == 1);
@@ -753,12 +753,12 @@ int main(int argc, char **argv)
                 /* From blocked, changing expected to match known IP with
                  * auto-resume disabled stays blocked (fail-closed). */
                 MW_CHECK(send_json(socket_path,
-                                   "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                                   "{\"id\":41,\"cmd\":\"set-kill-switch\","
                                    "\"enabled\":1,"
                                    "\"expected\":\"198.51.100.7\","
                                    "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                                    "\"pin_count\":0,\"auto_resume\":0}",
-                                   6, &reply) == 1);
+                                   41, &reply) == 1);
                 MW_CHECK(send_json(socket_path,
                                    "{\"id\":1,\"cmd\":\"status\"}",
                                    1, &reply) == 1);
@@ -772,12 +772,12 @@ int main(int argc, char **argv)
                  * leaves old blocked backend rules in place. */
                 make_fail_file(fail_path);
                 MW_CHECK(send_json(socket_path,
-                                   "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                                   "{\"id\":41,\"cmd\":\"set-kill-switch\","
                                    "\"enabled\":1,"
                                    "\"expected\":\"203.0.113.9\","
                                    "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                                    "\"pin_count\":0,\"auto_resume\":7}",
-                                   6, &reply) == -1);
+                                   41, &reply) == -1);
                 MW_CHECK(send_json(socket_path,
                                    "{\"id\":1,\"cmd\":\"status\"}",
                                    1, &reply) == 1);
@@ -805,12 +805,12 @@ int main(int argc, char **argv)
 
                 /* Removing the fault lets retry/auto-retry clear pending. */
                 MW_CHECK(send_json(socket_path,
-                                   "{\"id\":6,\"cmd\":\"set-kill-switch\","
+                                   "{\"id\":41,\"cmd\":\"set-kill-switch\","
                                    "\"enabled\":1,"
                                    "\"expected\":\"198.51.100.7\","
                                    "\"allow_lan\":0,\"allow_ipv6_tunnel\":0,"
                                    "\"pin_count\":0,\"auto_resume\":0}",
-                                   6, &reply) == 1);
+                                   41, &reply) == 1);
                 MW_CHECK(send_json(socket_path,
                                    "{\"id\":1,\"cmd\":\"status\"}",
                                    1, &reply) == 1);

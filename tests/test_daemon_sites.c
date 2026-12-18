@@ -44,8 +44,10 @@ static const char passphrase_hex[] = "746573742070617373706872617365";
 #define NEW_IP "203.0.113.10"
 #define C_IP "203.0.113.20"
 #define D_IP "203.0.113.30"
+#define QUOTE_IP "198.51.100.1\"\\"
 static const char old_ip[] = OLD_IP;
 static const char new_ip[] = NEW_IP;
+static const char quote_ip[] = QUOTE_IP;
 
 static void wait_ms(long ms)
 {
@@ -456,6 +458,7 @@ int main(int argc, char **argv)
     MW_CHECK(mw_history_create(&seed, passphrase) == MW_OK);
     MW_CHECK(mw_history_put(&seed, "bank.example", old_ip) == MW_OK);
     MW_CHECK(mw_history_put(&seed, "other.example", old_ip) == MW_OK);
+    MW_CHECK(mw_history_put(&seed, "quote.example", quote_ip) == MW_OK);
     MW_CHECK(mw_history_save(&seed) == MW_OK);
     MW_CHECK(mw_history_lock(&seed) == MW_OK);
 
@@ -495,9 +498,33 @@ int main(int argc, char **argv)
         MW_CHECK(send_json(socket_path, req, 14, &reply) == 1);
     }
     MW_CHECK(history_sites(socket_path, &reply, &value, &stored));
-    MW_CHECK(value == 2);
+    MW_CHECK(value == 3);
     MW_CHECK(stored && strstr(stored, "bank.example\t" OLD_IP "\n") != NULL);
     MW_CHECK(stored && strstr(stored, "other.example\t" OLD_IP "\n") != NULL);
+    MW_CHECK(stored && strstr(stored, "quote.example\t" QUOTE_IP "\n") != NULL);
+
+    /* BUG-040: remembered IPs with JSON metacharacters are escaped in the
+     * site-mismatches polling reply, so lenient UI parsers still see valid
+     * JSON and the decoded value survives intact. */
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":33,\"cmd\":\"site-visit\","
+                       "\"host\":\"quote.example\"}",
+                       33, &reply) == 1);
+    MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 1);
+    MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "quote.example");
+    MW_CHECK_STR(mw_json_str(&reply, "seen_ip"), QUOTE_IP);
+    MW_CHECK_STR(mw_json_str(&reply, "now_ip"), NEW_IP);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":17,\"cmd\":\"site-mismatches\"}",
+                       17, &reply) == 1);
+    MW_CHECK_STR(mw_json_str(&reply, "site"), "quote.example");
+    MW_CHECK_STR(mw_json_str(&reply, "seen_ip"), QUOTE_IP);
+    MW_CHECK_STR(mw_json_str(&reply, "now_ip"), NEW_IP);
+    MW_CHECK(send_json(socket_path,
+                       "{\"id\":21,\"cmd\":\"site-action\","
+                       "\"site\":\"quote.example\",\"mode\":0}",
+                       21, &reply) == 1);
 
     /* BUG-036: empty site-action without a mismatch is refused and never
      * consumes allow-once slots. */
@@ -549,10 +576,10 @@ int main(int argc, char **argv)
     /* BUG-038: a configured reputation source host is exempt from site
      * visits just like the resolver's exempt list. */
     MW_CHECK(send_json(socket_path,
-                       "{\"id\":37,\"cmd\":\"set-reputation\","
+                       "{\"id\":45,\"cmd\":\"set-reputation\","
                        "\"enabled\":1,\"count\":1,"
                        "\"url0\":\"https://reputation.test:1/rep/{ip}\"}",
-                       37, &reply) == 1);
+                       45, &reply) == 1);
     MW_CHECK(send_json(socket_path,
                        "{\"id\":33,\"cmd\":\"site-visit\","
                        "\"host\":\"reputation.test\"}",
@@ -560,7 +587,7 @@ int main(int argc, char **argv)
     MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 0);
     MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 0);
     MW_CHECK(history_sites(socket_path, &reply, &value, &stored));
-    MW_CHECK(value == 2);
+    MW_CHECK(value == 3);
     MW_CHECK(stored && strstr(stored, "reputation.test") == NULL);
 
     /* BUG-037: failed forget/wipe saves leave memory and disk unchanged. */
@@ -570,16 +597,16 @@ int main(int argc, char **argv)
                        "\"host\":\"bank.example\"}",
                        19, &reply) == -1);
     MW_CHECK(history_sites(socket_path, &reply, &value, &stored));
-    MW_CHECK(value == 2);
+    MW_CHECK(value == 3);
     MW_CHECK(stored && strstr(stored, "bank.example\t" OLD_IP "\n") != NULL);
     MW_CHECK(send_json(socket_path,
                        "{\"id\":20,\"cmd\":\"wipe-history\"}",
                        20, &reply) == -1);
     MW_CHECK(history_sites(socket_path, &reply, &value, &stored));
-    MW_CHECK(value == 2);
+    MW_CHECK(value == 3);
     MW_CHECK(stored && strstr(stored, "other.example\t" OLD_IP "\n") != NULL);
     MW_CHECK(chmod(dir, 0700) == 0);
-    MW_CHECK(disk_count(history_path) == 2);
+    MW_CHECK(disk_count(history_path) == 3);
 
     /* BUG-037: on_site new-record save failure leaves memory unchanged. */
     MW_CHECK(chmod(dir, 0500) == 0);
@@ -590,10 +617,10 @@ int main(int argc, char **argv)
     MW_CHECK(mw_json_uint(&reply, "blocked", &value) && value == 0);
     MW_CHECK(mw_json_uint(&reply, "checked", &value) && value == 1);
     MW_CHECK(history_sites(socket_path, &reply, &value, &stored));
-    MW_CHECK(value == 2);
+    MW_CHECK(value == 3);
     MW_CHECK(stored && strstr(stored, "news.example") == NULL);
     MW_CHECK(chmod(dir, 0700) == 0);
-    MW_CHECK(disk_count(history_path) == 2);
+    MW_CHECK(disk_count(history_path) == 3);
 
     /* BUG-037 with a live mismatch: failed remember restores the old IP and a
      * retry commits the new IP; allow-once still has slots afterward. */
@@ -612,7 +639,7 @@ int main(int argc, char **argv)
                        "\"site\":\"bank.example\",\"mode\":1}",
                        21, &reply) == -1);
     MW_CHECK(history_sites(socket_path, &reply, &value, &stored));
-    MW_CHECK(value == 2);
+    MW_CHECK(value == 3);
     MW_CHECK(stored && strstr(stored, "bank.example\t" OLD_IP "\n") != NULL);
     MW_CHECK(stored && strstr(stored, NEW_IP) == NULL);
     MW_CHECK(chmod(dir, 0700) == 0);
@@ -624,7 +651,7 @@ int main(int argc, char **argv)
                        "\"site\":\"bank.example\",\"mode\":1}",
                        21, &reply) == 1);
     MW_CHECK(history_sites(socket_path, &reply, &value, &stored));
-    MW_CHECK(value == 2);
+    MW_CHECK(value == 3);
     MW_CHECK(stored && strstr(stored, "bank.example\t" NEW_IP "\n") != NULL);
     MW_CHECK(disk_ip(history_path, "bank.example", buf, sizeof buf));
     MW_CHECK_STR(buf, new_ip);
@@ -667,7 +694,7 @@ int main(int argc, char **argv)
                        "\"site\":\"other.example\",\"mode\":1}",
                        21, &reply) == 1);
     MW_CHECK(history_sites(socket_path, &reply, &value, &stored));
-    MW_CHECK(value == 2);
+    MW_CHECK(value == 3);
     MW_CHECK(stored && strstr(stored, "other.example\t" C_IP "\n") != NULL);
     MW_CHECK(disk_ip(history_path, "other.example", buf, sizeof buf));
     MW_CHECK_STR(buf, C_IP);
@@ -726,7 +753,7 @@ int main(int argc, char **argv)
                        "\"site\":\"bank.example\",\"mode\":1}",
                        21, &reply) == 1);
     MW_CHECK(history_sites(socket_path, &reply, &value, &stored));
-    MW_CHECK(value == 2);
+    MW_CHECK(value == 3);
     MW_CHECK(stored && strstr(stored, "bank.example\t" NEW_IP "\n") != NULL);
     MW_CHECK(stored && strstr(stored, "other.example\t" C_IP "\n") != NULL);
 

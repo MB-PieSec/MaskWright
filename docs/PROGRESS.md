@@ -137,6 +137,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Fix-H | Fix batch H: kill-switch live reconfigure, disable errors, CLI flag precedence, pause extension (BUG-028/029/030/047) | confirmed |
 | Fix-I | Fix batch I: firewall ordering, user-rules state, revert failure and quiet nft probe (BUG-046/049/050/051) | confirmed |
 | Fix-J | Fix batch J: site history transactions, site-action validation, reputation exemption parity, reconnect config load (BUG-031/036/037/038) | confirmed |
+| Fix-K | Fix batch K: IPC JSON limits, mismatch IP escaping, shared request-id table (BUG-007/040/006; BUG-019 already confirmed) | confirmed |
 | Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | confirmed |
 | Fix-B1 | Batch B rework 1: daemon-reload, ProtectSystem decision, deb test (BUG-111..115) | confirmed |
 | Fix-B2 | Batch B rework 2: strict deb inspection, anchored order checks, owner-confirmed decisions (BUG-116/117) | confirmed |
@@ -185,6 +186,7 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 | Batch H | confirmed |
 | Batch I | confirmed |
 | Batch J | confirmed |
+| Batch K | confirmed |
 
 ## Open decisions
 
