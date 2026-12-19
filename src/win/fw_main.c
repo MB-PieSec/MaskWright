@@ -18,7 +18,8 @@ static void usage(void)
             " [--allow-interface NAME]...\n"
             "         [--app-block PATH]... [--app-allow PATH]... [--app-only]\n"
             "%s-win-fw apply [same options] --dev-revert-after=<1..3600>\n"
-            "%s-win-fw status | disarm\n",
+            "%s-win-fw status | disarm\n"
+            "  -h, --help  show this usage and exit.\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
 }
 
@@ -251,10 +252,17 @@ int main(int argc, char **argv)
     mw_fw_backend *fw = NULL;
     mw_err rc;
     int armed = 0;
+    int i;
 
     if (argc < 2) {
         usage();
         return 2;
+    }
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            usage();
+            return 0;
+        }
     }
     if (strcmp(argv[1], "_revert") == 0 && argc == 3)
         return revert_loop(strtol(argv[2], NULL, 10));

@@ -1,9 +1,10 @@
 # Firewall (nftables)
 
 Status: the backend, the manual commands, the daemon's kill switch, and a
-systemd unit ordered before the network exist. The unit is generated but not
-installed or enabled yet (M13.2 packaging); nothing is persisted at boot on a
-machine that has not enabled it.
+systemd unit ordered before the network exist. The package installs the
+generated unit (and the native-messaging manifests and hotkey binary) but
+does not enable it; nothing is loaded at boot until you create
+`/etc/steadipie/daemon.conf` and enable the service.
 
 ## What it touches
 
@@ -106,8 +107,8 @@ steadipie-daemon --kill-switch --expect-ip 203.0.113.9 \
   systemd-resolved's upstream list) and its HTTPS sockets carry the same mark. A
   normal `getaddrinfo()` would open an unmarked socket and be dropped, which
   would make a hostname endpoint unrecoverable. The client is deliberately tiny
-  (no cache, no search domains, no `/etc/hosts`) and is replaced by the daemon
-  resolver in M4.
+  (no cache, no search domains, no `/etc/hosts`) and remains the daemon's own
+  endpoint resolver; the configurable local forwarder is separate.
 - On a clean exit while blocked the rules are **left in place** (fail closed).
   `steadipiectl disarm` is the local recovery command.
 - `steadipiectl status` reports the state (`init`, `armed-ok`,
@@ -134,17 +135,19 @@ when you need continuous protection.
 
 ## Boot ordering (M3.5)
 
-`packaging/systemd/service.in` becomes `<slug>.service` in the build directory.
-It is **not installed or enabled**. When enabled it starts before the network:
+`packaging/systemd/service.in` becomes `<slug>.service` in the build directory
+and is installed as `/usr/lib/systemd/system/<slug>.service` by the package.
+It is **installed but not enabled**. When enabled it starts before the network:
 
 - `DefaultDependencies=no`, `Before=network-pre.target`, `Wants=network-pre.target`
   and `Conflicts=shutdown.target`.
 - `Type=notify`: the daemon sends `READY=1` only after the blocking ruleset is
   installed, so `network-pre.target` waits for filtering instead of racing it.
   The datagram is sent directly; libsystemd is not linked.
-- `EnvironmentFile=-/etc/<slug>/daemon.conf` supplies `MW_DAEMON_ARGS`
-  (`--endpoint ... --expect-ip ... --pin ...`). The unit's `ExecStart` always
-  passes `--kill-switch`. Without the file the daemon exits and systemd retries.
+- Create a root-owned `/etc/<slug>/daemon.conf` before enabling; it supplies
+  `MW_DAEMON_ARGS` (`--endpoint ... --expect-ip ... --pin ...`). The unit's
+  `ExecStart` always passes `--kill-switch`. Without the file the daemon exits
+  and systemd retries (see the README Install section for the file contents).
 - Hardening: `CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE`,
   `ProtectSystem=full` (/usr read-only; /etc stays writable because DNS
   takeover edits `resolv.conf` and the NetworkManager drop-in, BUG-074),
@@ -153,8 +156,11 @@ It is **not installed or enabled**. When enabled it starts before the network:
 
 Enabling it today is a deliberate decision: with no VPN integration the first
 check can only succeed if the expected IP is already the real one. If it is not,
-the machine is offline until `steadipiectl disarm` (or a reboot; the table is
-not persisted across reboots until M13.2). That failure mode is the point of a
+the machine is offline until you run `steadipiectl disarm`. A reboot only
+leaves the table unloaded when the unit is disabled; an enabled service starts
+before `network-pre.target` and re-installs the blocking ruleset, so a wrong
+expected IP keeps the machine offline after reboot until you stop/disable the
+service, disarm and fix the configuration. That failure mode is the point of a
 kill switch, but it is sharp; do not enable it on a machine you cannot get a
 console on.
 
@@ -205,15 +211,16 @@ namespace against an existing path).
 
 ## Known limits
 
-- Nothing is installed at boot: the systemd unit is generated but not packaged
-  or enabled (M13.2), and a reboot clears the table.
+- The package installs the systemd unit but does not enable it: until you
+  create `/etc/steadipie/daemon.conf` and enable the service, nothing loads the
+  table at boot and a reboot clears it.
 - The marked DNS client is intentionally minimal: no cache, no `/etc/hosts`, no
   NSS, TCP only, and it ignores search domains. With systemd-resolved it uses
   `/run/systemd/resolve/resolv.conf` because the 127.0.0.53 stub forwards over
   unmarked sockets. A local forwarder reached only through `/etc/resolv.conf`
   (dnsmasq, NetworkManager's own stub) has the same problem and is not handled
-  yet; M4 replaces the client. The parser has unit tests but no fuzz target yet
-  (M13.1).
+  yet; the configurable daemon forwarder does not replace this endpoint client.
+  The parser has unit tests but no fuzz target yet.
 - `fw status` reads `nft list table`'s exit status. If nft fails for another
   reason it reads as "not armed".
 - Pins are limited to four, and the protocol is not selectable (tcp and udp are

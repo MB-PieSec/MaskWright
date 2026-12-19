@@ -278,7 +278,7 @@ async function testContentBlocked() {
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(extFile("content.js"), sandbox);
+  vm.runInContext(extFile("content.js.in"), sandbox);
   await tick();
   check(JSON.stringify(sent) === JSON.stringify(["visit"]),
         `content: blocked visit should stop after visit, got ${JSON.stringify(sent)}`);
@@ -319,7 +319,7 @@ async function testContentAllowed() {
   sandbox.dispatchEvent = () => true;
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(extFile("content.js"), sandbox);
+  vm.runInContext(extFile("content.js.in"), sandbox);
   await tick();
   check(JSON.stringify(sent) === JSON.stringify(["visit", "context"]),
         `content: visit should precede context, got ${JSON.stringify(sent)}`);

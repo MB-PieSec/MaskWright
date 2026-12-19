@@ -20,7 +20,12 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 build=${1:-$root/build}
-bin=$build/steadipie
+slug=$(awk -F'"' '/^set\(MW_PRODUCT_SLUG /{print $2; exit}' "$root/CMakeLists.txt")
+if [ -z "$slug" ]; then
+    echo "cannot read MW_PRODUCT_SLUG from CMakeLists.txt" >&2
+    exit 1
+fi
+bin=$build/$slug
 out=$root/docs/screenshots
 nested_pid=
 

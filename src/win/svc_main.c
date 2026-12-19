@@ -473,7 +473,8 @@ scm_fail:
 static void usage(void)
 {
     fprintf(stderr,
-            "%s-win-svc install | uninstall | start | stop | status\n",
+            "%s-win-svc install | uninstall | start | stop | status\n"
+            "  -h, --help  show this usage and exit.\n",
             MW_PRODUCT_SLUG);
 }
 
@@ -483,7 +484,14 @@ int main(int argc, char **argv)
         { (LPSTR)MW_PRODUCT_SLUG, service_main },
         { NULL, NULL },
     };
+    int i;
 
+    for (i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            usage();
+            return 0;
+        }
+    }
     if (argc < 2) {
         if (!StartServiceCtrlDispatcherA(table)) {
             fprintf(stderr, "%s-win-svc: this executable is started by the"

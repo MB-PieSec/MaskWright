@@ -48,8 +48,10 @@ char *mw_strdup(const char *s)
     return copy;
 }
 
-/* shortcut: volatile is enough to stop dead-store elimination here, but replace
- * this with sodium_memzero when libsodium is added (task M7.1). */
+/* The volatile loop keeps the compiler from eliding the wipe. This is the
+ * tree's shared zeroing helper, including for secret buffers today; libsodium
+ * is present for its crypto APIs, while this helper stays dependency-free for
+ * callers outside libsodium-linked code. */
 void mw_memzero(void *ptr, size_t len)
 {
     volatile unsigned char *p = (volatile unsigned char *)ptr;

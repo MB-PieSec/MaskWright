@@ -5,6 +5,7 @@
 #include <mw/ipc.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "daemon_client.h"
 #include "shell.h"
@@ -56,7 +57,15 @@ static int window_size(const char *value, int *width, int *height)
 }
 #endif
 
-int main(void)
+static void usage(void)
+{
+    fprintf(stderr,
+            "usage: %s [-h|--help]\n"
+            "  Opens the %s desktop window.\n",
+            MW_PRODUCT_SLUG, MW_PRODUCT_NAME);
+}
+
+int main(int argc, char **argv)
 {
     cui_app *app;
     dashboard_state dashboard = {0};
@@ -71,6 +80,16 @@ int main(void)
     page pages[MW_PAGE_COUNT];
     int page_count = shell_pages(pages, MW_PAGE_COUNT);
     int applied_theme, applied_accent, applied_motion;
+
+    if (argc > 1) {
+        if (argc == 2 && (strcmp(argv[1], "-h") == 0 ||
+                          strcmp(argv[1], "--help") == 0)) {
+            usage();
+            return 0;
+        }
+        usage();
+        return 2;
+    }
 
 #ifndef NDEBUG
     demo = getenv("MW_UI_DEMO_STATE");

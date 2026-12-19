@@ -367,12 +367,12 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: %s-daemon [--socket PATH] [--log PATH] [--profiles PATH] "
-            "[--rules PATH] [--apps PATH] [--history PATH] "
-            "[--endpoint URL]... [--interval SECONDS] [--geo-url URL] "
-            "[--geo-db PATH]\n"
+            "[--rules PATH] [--apps PATH] [--history PATH] [--config PATH] "
+            "[--users PATH] [--cgroup-root PATH] [--endpoint URL]... "
+            "[--interval SECONDS] [--geo-url URL] [--geo-db PATH]\n"
             "       %s-daemon --kill-switch --expect-ip IP "
-            "[--pin IP:PORT]... [--allow-lan] [--auto-resume SEC] "
-            "[--fw-backend nft|mock] ...\n"
+            "[--pin IP:PORT]... [--allow-lan] [--allow-ipv6-tunnel] "
+            "[--auto-resume SEC] [--fw-backend nft|mock] ...\n"
             "       %s-daemon --dns-listen ADDR:PORT"
             " (--dns-upstream ADDR:PORT | --dns-doh HTTPS_URL |"
             " --dns-dot HOST:PORT)"
@@ -419,7 +419,8 @@ static void usage(void)
             MW_PRODUCT_SLUG);
     fprintf(stderr,
             "  --users is the IPC allow-list file (one uid per line; "
-            "default /etc/%s/users.conf when present).\n",
+            "default /etc/%s/users.conf when present).\n"
+            "  -h, --help  show this usage and exit.\n",
             MW_PRODUCT_SLUG);
 }
 

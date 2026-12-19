@@ -9,6 +9,7 @@ Exits nonzero with FAIL lines when a check does not hold.
 import base64
 import hashlib
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -100,6 +101,98 @@ def main():
         check(mode & 0o111, "generated postinst must be executable")
 
     repo = pathlib.Path(__file__).resolve().parents[1]
+    cmake_text = (repo / "CMakeLists.txt").read_text()
+    slug_m = re.search(r'^set\(MW_PRODUCT_SLUG "([^"]+)"\)', cmake_text, re.M)
+    name_m = re.search(r'^set\(MW_PRODUCT_NAME "([^"]+)"\)', cmake_text, re.M)
+    product_slug = slug_m.group(1) if slug_m else ""
+    product_name = name_m.group(1) if name_m else ""
+    check(bool(product_slug and product_name),
+          "CMakeLists.txt must define MW_PRODUCT_NAME and MW_PRODUCT_SLUG")
+
+    # BUG-071: extension templates use branding placeholders, not literals;
+    # generated copies must have the placeholders substituted.
+    extension_sources = (
+        "background.js.in", "content.js.in", "interstitial.html.in",
+        "interstitial.js", "overrides.js", "README.md",
+        "manifest.chromium.json.in", "manifest.firefox.json.in",
+    )
+    for rel in extension_sources:
+        path = repo / "extension" / rel
+        check(path.exists(), f"extension source missing: {rel}")
+        if path.exists() and product_name and product_slug:
+            text = path.read_text()
+            check(product_name not in text and product_slug not in text,
+                  f"extension/{rel} hardcodes the product name or slug")
+    for browser in ("chromium", "firefox"):
+        for rel, needle in (
+                ("content.js", f"{product_slug}: "),
+                ("interstitial.html",
+                 f"<title>Blocked — {product_name}</title>"),
+                ("background.js", f"{product_slug}: ")):
+            gen = build / "extension" / browser / rel
+            check(gen.exists(), f"generated {browser}/{rel} missing: {gen}")
+            if gen.exists() and product_slug and product_name:
+                text = gen.read_text()
+                check(needle in text,
+                      f"{browser}/{rel} missing substituted branding")
+                check("@MW_PRODUCT" not in text,
+                      f"{browser}/{rel} left a branding placeholder")
+
+    # BUG-079: the screenshot script derives the binary name from CMake;
+    # verify its shell syntax and that it resolves the product-slug binary.
+    shots = repo / "scripts" / "ui_shots.sh"
+    shots_text = shots.read_text()
+    check("MW_PRODUCT_SLUG" in shots_text and
+          f"bin=$build/{product_slug}" not in shots_text,
+          "ui_shots.sh must derive the binary name from CMakeLists.txt")
+    if shutil.which("bash"):
+        syntax = subprocess.run(["bash", "-n", str(shots)],
+                                capture_output=True, text=True)
+        check(syntax.returncode == 0, "ui_shots.sh has a shell syntax error")
+        with tempfile.TemporaryDirectory() as td:
+            fake_bin = pathlib.Path(td) / product_slug
+            fake_bin.write_text("#!/bin/sh\nexit 0\n")
+            fake_bin.chmod(0o755)
+            env = dict(os.environ)
+            env.pop("DISPLAY", None)
+            probe = subprocess.run(["bash", str(shots), td],
+                                   capture_output=True, text=True,
+                                   env=env, timeout=10)
+            check(probe.returncode != 0 and
+                  "DISPLAY is not set" in probe.stderr,
+                  "ui_shots.sh did not resolve the product-slug binary")
+
+    # BUG-004: every Linux binary's --help/-h exits 0 with usage text.
+    if (build / "steadipie-daemon").exists():
+        for flag in ("--help", "-h"):
+            help_cases = [
+                ("steadipie", [flag], "Opens the"),
+                ("steadipie-daemon", [flag], "--config"),
+                ("steadipiectl", [flag], "--socket"),
+                ("steadipiectl", ["fw", "dry-run", flag],
+                 "--allow-ipv6-tunnel"),
+                ("steadipiectl", ["disarm", flag], "disarm"),
+                ("steadipiectl", ["dns-restore", flag], "dns-restore"),
+                ("steadipie-run", [flag], "--browser"),
+                ("steadipie-hotkey", [flag], "--combo"),
+                ("steadipie-native-host", [flag], "--socket"),
+            ]
+            for exe, args, needle in help_cases:
+                exe_path = build / exe
+                if not exe_path.exists():
+                    check(False, f"help test missing binary: {exe}")
+                    continue
+                try:
+                    run = subprocess.run([str(exe_path), *args],
+                                         capture_output=True, text=True,
+                                         timeout=10, input="")
+                    output = run.stderr + run.stdout
+                    check(run.returncode == 0 and "usage:" in output and
+                          needle in output,
+                          f"{exe} {' '.join(args)} help failed: "
+                          f"rc={run.returncode} output={output!r}")
+                except subprocess.TimeoutExpired:
+                    check(False, f"{exe} {' '.join(args)} help timed out")
 
     # BUG-022: background.js configure_file must use @ONLY so JS template
     # literals survive in the generated browser copies.

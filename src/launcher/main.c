@@ -94,7 +94,7 @@ static int profile_tz(const mw_profile *profile, const char *geo_tz,
  * MW_BROWSER_*, profile_out the profile name and cmd_at the first command
  * argument (the rest of argv belongs to the command). With --browser the
  * `--` and the command are optional: cmd_at then points at the first extra
- * browser argument, or argc when there are none. 0 on error. */
+ * browser argument, or argc when there are none. 0 on error, -1 for help. */
 static int parse_run_args(int argc, char **argv, const char **socket_path,
                           const char **cgroup_root, int *netns_out,
                           int *browser_kind_out,
@@ -111,6 +111,8 @@ static int parse_run_args(int argc, char **argv, const char **socket_path,
     *profile = NULL;
     *cmd_at = -1;
     while (i < argc) {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0)
+            return -1;
         if (strcmp(argv[i], "--socket") == 0 ||
             strcmp(argv[i], "--cgroup-root") == 0 ||
             strcmp(argv[i], "--browser-root") == 0) {
@@ -242,7 +244,8 @@ static void usage(void)
             "  namespace with loopback only (no external connectivity).\n"
             "  --browser launches that browser kind with a dedicated\n"
             "  per-profile profile directory and preset prefs/flags instead\n"
-            "  of a command (extra args after -- go to the browser).\n",
+            "  of a command (extra args after -- go to the browser).\n"
+            "  -h, --help  show this usage and exit.\n",
             MW_PRODUCT_SLUG);
 }
 
@@ -479,13 +482,18 @@ int main(int argc, char **argv)
     const mw_profile *profile = NULL;
     const char *text;
     const char *cgroup_root;
-    int cmd_at, have_tz, netns = 0, status = 0;
+    int cmd_at, have_tz, netns = 0, status = 0, parsed;
     size_t i;
     pid_t pid;
 
-    if (!parse_run_args(argc, argv, &socket_opt, &cgroup_root_opt, &netns,
-                        &browser_kind, &browser_root_opt, &profile_name,
-                        &cmd_at)) {
+    parsed = parse_run_args(argc, argv, &socket_opt, &cgroup_root_opt,
+                            &netns, &browser_kind, &browser_root_opt,
+                            &profile_name, &cmd_at);
+    if (parsed < 0) {
+        usage();
+        return 0;
+    }
+    if (!parsed) {
         usage();
         return 2;
     }

@@ -141,6 +141,16 @@ static int handle_message(const char *socket_path, const char *body,
     return out == 0 ? 0 : -1;
 }
 
+static void usage(void)
+{
+    fprintf(stderr,
+            "usage: %s-native-host [--socket PATH]\n"
+            "  Validating stdio relay between the browser extension and the\n"
+            "  daemon; Chromium's origin argument is accepted and ignored.\n"
+            "  -h, --help  show this usage and exit.\n",
+            MW_PRODUCT_SLUG);
+}
+
 int main(int argc, char **argv)
 {
     char socket_path[128];
@@ -150,8 +160,17 @@ int main(int argc, char **argv)
     int i;
 
     for (i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc)
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            usage();
+            return 0;
+        }
+        if (strcmp(argv[i], "--socket") == 0) {
+            if (i + 1 >= argc) {
+                usage();
+                return 2;
+            }
             given_socket = argv[++i];
+        }
         /* Anything else (Chromium's origin argument) is ignored. */
     }
     if (given_socket) {

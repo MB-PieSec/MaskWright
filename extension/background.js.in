@@ -1,4 +1,4 @@
-/* SteadiPie extension background script (Tier 3).
+/* @MW_PRODUCT_NAME@ extension background script (Tier 3).
  *
  * WebRTC policy (M10.2, F3): force the browser privacy setting
  * webRTCIPHandlingPolicy to "disable_non_proxied_udp" -- the most
@@ -52,7 +52,7 @@ async function syncWebrtcPolicy() {
     return ok;
   } catch (err) {
     webrtcApplyPending = true;
-    console.warn("steadipie: WebRTC policy re-apply failed", err);
+    console.warn("@MW_PRODUCT_SLUG@: WebRTC policy re-apply failed", err);
     return false;
   }
 }
@@ -74,7 +74,7 @@ async function noteBrowserMode(mode) {
   if (mode === 0) {
     webrtcApplyPending = false;
     if (previous !== 0)
-      console.log("steadipie: browser mode off; WebRTC policy setting is " +
+      console.log("@MW_PRODUCT_SLUG@: browser mode off; WebRTC policy setting is " +
                   "left in place until the browser resets it");
     return;
   }
@@ -86,13 +86,13 @@ const NATIVE_HOST_NAME = "@MW_PRODUCT_SLUG@_native_host";
 
 async function applyWebrtcPolicy() {
   if (browserMode === 0) {
-    console.log("steadipie: browser mode off; WebRTC policy not applied");
+    console.log("@MW_PRODUCT_SLUG@: browser mode off; WebRTC policy not applied");
     return false;
   }
   const setting = api && api.privacy && api.privacy.network &&
     api.privacy.network.webRTCIPHandlingPolicy;
   if (!setting) {
-    console.warn("steadipie: webRTCIPHandlingPolicy unavailable in this browser");
+    console.warn("@MW_PRODUCT_SLUG@: webRTCIPHandlingPolicy unavailable in this browser");
     return false;
   }
 
@@ -100,7 +100,7 @@ async function applyWebrtcPolicy() {
   if (current.levelOfControl !== "controllable_by_this_extension" &&
       current.levelOfControl !== "controlled_by_this_extension") {
     console.warn(
-      "steadipie: webRTCIPHandlingPolicy is not controllable here " +
+      "@MW_PRODUCT_SLUG@: webRTCIPHandlingPolicy is not controllable here " +
       `(levelOfControl=${current.levelOfControl}, value=${current.value}); ` +
       "WebRTC addresses may leak until the controlling policy is removed");
     return false;
@@ -113,7 +113,7 @@ async function applyWebrtcPolicy() {
   const applied = await setting.get({});
   if (applied.value !== WEBRTC_POLICY) {
     console.warn(
-      `steadipie: WebRTC policy did not stick (value=${applied.value})`);
+      `@MW_PRODUCT_SLUG@: WebRTC policy did not stick (value=${applied.value})`);
     return false;
   }
   return true;
@@ -131,7 +131,7 @@ function fetchNative(payload) {
     try {
       port = api.runtime.connectNative(NATIVE_HOST_NAME);
     } catch (err) {
-      console.warn("steadipie: connectNative failed", err);
+      console.warn("@MW_PRODUCT_SLUG@: connectNative failed", err);
       resolve({ ok: 0 });
       return;
     }
@@ -144,20 +144,20 @@ function fetchNative(payload) {
       resolve(value);
     };
     timer = setTimeout(() => {
-      console.warn("steadipie: native host request timed out");
+      console.warn("@MW_PRODUCT_SLUG@: native host request timed out");
       done({ ok: 0 });
     }, NATIVE_TIMEOUT_MS);
     port.onMessage.addListener((reply) => done(reply));
     port.onDisconnect.addListener(() => {
       const err = api.runtime.lastError;
-      console.warn("steadipie: native host port closed",
+      console.warn("@MW_PRODUCT_SLUG@: native host port closed",
                    err ? err.message : "(no reason given)");
       done({ ok: 0 });
     });
     try {
       port.postMessage(payload);
     } catch (err) {
-      console.warn("steadipie: native host postMessage failed", err);
+      console.warn("@MW_PRODUCT_SLUG@: native host postMessage failed", err);
       done({ ok: 0 });
     }
   });
@@ -249,7 +249,7 @@ async function reconcileAcceptLanguageRule(host, locale) {
       }],
     });
   } catch (err) {
-    console.warn("steadipie: Accept-Language rule failed", err);
+    console.warn("@MW_PRODUCT_SLUG@: Accept-Language rule failed", err);
   }
 }
 
@@ -305,7 +305,7 @@ if (api && api.runtime && api.runtime.onMessage) {
               { url: interstitialUrl(reply, msg.url) });
             if (updated && updated.catch) updated.catch(() => {});
           } catch (err) {
-            console.warn("steadipie: interstitial redirect failed", err);
+            console.warn("@MW_PRODUCT_SLUG@: interstitial redirect failed", err);
           }
         }
         return reply;

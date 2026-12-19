@@ -25,9 +25,9 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53
 
 - Plain DNS over **UDP only**, one upstream, no cache, no recursion of its own.
   Queries are forwarded byte for byte, so EDNS, DNSSEC records, and every record
-  type behave exactly as the upstream says. TCP (needed for answers over 4096
-  bytes and for some resolvers) is not handled yet; clients that fall back to
-  TCP will fail until M4.3.
+  type behave exactly as the upstream says. TCP is not handled: the plain
+  listener is UDP only (TCP appears only on the DoT upstream path), so clients
+  that fall back to TCP fail.
 - Both arguments are **literal addresses** (`1.2.3.4:53`, `[2001:db8::1]:53`).
   Hostnames are rejected: the forwarder must not need DNS to find its upstream,
   or a kill switch block could never be resolved.
@@ -68,12 +68,13 @@ Not every name is a site:
 - reverse and DNS-SD names (`.arpa`, `.local`) are left alone;
 - the daemon's own endpoints (IP-check URLs, the geo URL, reputation URLs, the
   requested DoH URL and DoT host, and the active listener's DoH/DoT host during
-  a failed-rollback fallback) are **exempt**. It resolves those through this
-  very listener under DNS takeover, so checking them would block the IP check
-  itself the moment the identity changed, and the kill switch would never
-  learn the new address. The exempt list is refreshed after endpoint, geo,
-  reputation and DNS changes and on runtime commit; the active listener host
-  stays exempt when rollback leaves a different listener active.
+  a failed-rollback fallback) are **exempt**. The daemon's own endpoint
+  lookups use its separate minimal client (`src/net/dnsquery.c`, see below);
+  keeping these names exempt also avoids blocking them if any local tool
+  resolves them through this listener, which would break the very next IP
+  check. The exempt list is refreshed after endpoint, geo, reputation and DNS
+  changes and on runtime commit; the active listener host stays exempt when
+  rollback leaves a different listener active.
 
 Known limits: only the first question of a packet is checked; a name that is
 itself a public suffix or longer than a history record is forwarded unchecked;
@@ -124,8 +125,10 @@ steadipie-daemon --dns-listen 127.0.0.1:53 \
   only fails on queries. Peer/hostname verification stays on (see the DoT
   section for the shared policy).
 - Requests use HTTP POST with `Content-Type: application/dns-message`. Responses
-  must be HTTP 200 and a bounded DNS wire message at least 12 bytes; transaction
-  IDs, QR/opcode, and the existing reply-size rules are checked by the forwarder.
+  must be HTTP 200 and fit the listener's bounded 4096-byte receive buffer. The
+  DoH reply path currently checks only the HTTP status and buffer bound; DNS
+  transaction-ID, QR/opcode, minimum-length and reply-size validation are not
+  applied before forwarding. This is a known gap tracked as BUG-043.
 - The upstream HTTPS socket carries `MW_FW_MARK`, like the marked plain-DNS
   socket, so it remains allowed while the kill-switch rules block direct DNS.
   Hostnames are supported: they are resolved through the daemon's marked DNS
@@ -222,7 +225,7 @@ steadipie-daemon --dns-listen 127.0.0.1:53 --dns-upstream 203.0.113.9:53 \
   unchanged. With a backup it
   validates, restores, unlinks the backup and fsyncs the directory; if that
   directory fsync fails after the unlink it recreates the backup and returns
-  `MW_ERR_IO` for a retry. `dns-restore --help|-h` prints usage and exits 2.
+  `MW_ERR_IO` for a retry. `dns-restore --help|-h` prints usage and exits 0.
 - `--allow-ipv6-tunnel` is a kill-switch firewall option for IPv6-capable VPNs.
   By default the blocked ruleset drops every IPv6 packet. The opt-in adds
   interface-name globs for `tun*`, `wg*`, `ppp*`, `tap*`, and the common Linux
@@ -370,14 +373,15 @@ The daemon still resolves its IP-check endpoints with its own minimal marked
 client (`src/net/dnsquery.c`), not through this listener. That keeps its checks
 independent of whether a forwarder is configured, and avoids a bootstrap loop.
 
-## Where this goes
+## Current coverage and remaining limits
 
-- **M4.2c** NetworkManager suppression is implemented (see above); managers
-  that rewrite `resolv.conf` outside NetworkManager/resolved remain uncovered.
-- **M4.3** blocks the resolver ports for everything except this listener and
-  makes the policy (site rules, site memory) live here. (Done; site memory in
-  M7.3.)
-- **M4.5a/b** provide DoH and DoT upstreams on the same data path.
+- NetworkManager suppression is implemented (see above); managers that
+  rewrite `/etc/resolv.conf` outside NetworkManager/systemd-resolved remain
+  uncovered.
+- Leak rules block direct port 53/853 traffic when takeover is active, while
+  configured resolver policy and site memory run in this listener.
+- DoH and DoT upstreams use the same data path; DoH reply-header validation
+  remains the known gap noted above.
 
 ## Testing
 

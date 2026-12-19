@@ -41,14 +41,21 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
 cmake --build build -j
 ctest --test-dir build --output-on-failure
 
-./build/steadipie-daemon --endpoint https://your-ip-echo.example/ &
+# Replace 203.0.113.10 with your real current public IP (and add --pin for
+# your VPN endpoint) before starting; a wrong value blocks traffic until
+# `steadipiectl disarm`.
+./build/steadipie-daemon --kill-switch --expect-ip 203.0.113.10 \
+    --endpoint https://your-ip-echo.example/ &
 ./build/steadipie
 ```
 
-> Pick your own IP-check endpoints in **Settings → Network** on first run
-> ([why](docs/IP_ENDPOINTS.md)) — by default the app contacts nothing. The
-> kill switch refuses to arm without an expected IP and pinned VPN
-> endpoints; the UI exposes the same settings.
+> The daemon refuses `--kill-switch` without `--expect-ip`. Starting it without
+> `--kill-switch` means no firewall backend is opened, so kill-switch actions
+> cannot arm until you restart it with the flag once you know the IP.
+> `--pin` entries are optional and recommended for VPN reconnect. Pick your own
+> IP-check endpoints in **Settings → Network** on first run
+> ([why](docs/IP_ENDPOINTS.md)) — by default the app contacts nothing; the UI
+> exposes the same settings.
 
 ## Install
 
@@ -74,6 +81,21 @@ add your uid (`id -u`), keep the file root-owned and not group/world-
 writable, and add yourself to the socket group (`sudo usermod -aG
 steadipie <user>`, then log out and back in). Restart the service after
 changing `users.conf` — it is read once at startup.
+
+The unit always passes `--kill-switch` and reads `MW_DAEMON_ARGS` from
+`/etc/steadipie/daemon.conf`. Create that file (root-owned) before enabling,
+using your real expected IP and VPN endpoint — a wrong expected IP leaves the
+machine offline until `steadipiectl disarm`:
+
+```
+MW_DAEMON_ARGS=--endpoint https://your-ip-echo.example/ --expect-ip 203.0.113.10 --pin 203.0.113.10:51820
+```
+
+Then enable and start it deliberately:
+
+```bash
+sudo systemctl enable --now steadipie.service
+```
 
 ---
 
@@ -118,7 +140,7 @@ changing `users.conf` — it is read once at startup.
 | [Windows build](docs/WINDOWS.md) | WFP backend, service, named-pipe IPC, timezone — and what's unverified |
 | [Threat model](docs/THREAT_MODEL.md) | What SteadiPie protects against, and honestly what it does not |
 | [Progress](docs/PROGRESS.md) | Milestone/task status |
-| [Screenshots](docs/screenshots/) | 180+ generated UI captures of every state |
+| [Screenshots](docs/screenshots/) | 200+ generated UI captures of every state |
 
 ---
 

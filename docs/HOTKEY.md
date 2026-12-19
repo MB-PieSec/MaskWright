@@ -50,7 +50,8 @@ It prints `panic sent: all traffic blocked until you resume` on success.
 
 ## Honest limits
 
-- The helper must be running; nothing autostarts it (packaging is M13.2).
+- The helper must be running; nothing autostarts it. The package installs the
+  `steadipie-hotkey` binary, but you still start it from Settings or by hand.
   If another program already owns Super+Shift+P, the helper reports the
   combo as taken and exits.
 - The grab fires for the combo itself; CapsLock/NumLock states do not

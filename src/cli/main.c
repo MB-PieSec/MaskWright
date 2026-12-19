@@ -21,10 +21,18 @@
 
 #define MW_CTL_ID 1u
 
+static int is_help(const char *arg)
+{
+    return strcmp(arg, "-h") == 0 || strcmp(arg, "--help") == 0;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
             "usage: %sctl [--socket PATH] status\n"
+            "       %sctl [--socket PATH] selftest [--drill]\n"
+            "       %sctl [--socket PATH] panic\n"
+            "       %sctl [--socket PATH] events-export [FILE]\n"
             "       %sctl fw dry-run [--pin IP:PORT]... [--allow-lan]"
             " [--dns-takeover] [--allow-ipv6-tunnel]\n"
             "       %sctl fw apply --dev-revert-after SEC"
@@ -33,9 +41,7 @@ static void usage(void)
             "       %sctl fw status\n"
             "       %sctl disarm\n"
             "       %sctl dns-restore [PATH]\n"
-            "       %sctl selftest [--drill]\n"
-            "       %sctl panic\n"
-            "       %sctl events-export [FILE]\n",
+            "  -h, --help  show this usage and exit.\n",
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG,
             MW_PRODUCT_SLUG, MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
@@ -313,6 +319,14 @@ static int fw_status_cmd(int argc, char **argv)
 
 static int fw_cmd(int argc, char **argv)
 {
+    int i;
+
+    for (i = 0; i < argc; i++) {
+        if (is_help(argv[i])) {
+            usage();
+            return 0;
+        }
+    }
     if (argc < 1) {
         usage();
         return 2;
@@ -338,9 +352,12 @@ static int dns_restore_cmd(int argc, char **argv)
     mw_err err;
     int recovered = 0;
 
-    if (argc > 1 ||
-        (argc == 1 && (strcmp(argv[0], "-h") == 0 ||
-                       strcmp(argv[0], "--help") == 0))) {
+    if (argc == 1 && (strcmp(argv[0], "-h") == 0 ||
+                      strcmp(argv[0], "--help") == 0)) {
+        usage();
+        return 0;
+    }
+    if (argc > 1) {
         usage();
         return 2;
     }
@@ -406,7 +423,10 @@ static int disarm_cmd(int argc, char **argv)
     mw_fw_backend *fw = NULL;
     mw_err rc;
 
-    (void)argv;
+    if (argc == 1 && is_help(argv[0])) {
+        usage();
+        return 0;
+    }
     if (argc != 0) {
         usage();
         return 2;
@@ -633,8 +653,7 @@ int main(int argc, char **argv)
                 sock_opt = argv[++i];
             } else if (strcmp(argv[i], "--drill") == 0) {
                 drill = 1;
-            } else if (strcmp(argv[i], "-h") == 0 ||
-                       strcmp(argv[i], "--help") == 0) {
+            } else if (is_help(argv[i])) {
                 usage();
                 return 0;
             } else if (!cmd) {

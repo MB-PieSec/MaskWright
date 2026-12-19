@@ -2,10 +2,10 @@
 
 The extension is the Tier 3 half of the product: policy and overrides that
 only a browser can apply. It talks to the daemon **only** through the
-native messaging host (`steadipie-native-host`, M10.1) — never to the
-network directly, and never through a local HTTP endpoint.
+native messaging host (M10.1) — never to the network directly, and never
+through a local HTTP endpoint.
 
-Builds are generated from the `*.json.in` templates (product name and ids
+Builds are generated from the `.in` templates (product name, slug and ids
 come from CMake variables, not literals) into both
 `<build>/extension/{chromium,firefox}/` and the gitignored
 `extension/{chromium,firefox}/` folders in the source tree — re-run CMake
@@ -114,12 +114,15 @@ the same values every session):
 
 ## Limits
 
-- No live-browser test yet: script logic is covered by
-  `tests/test_extension_webrtc.js` and `tests/test_extension_context.js`
-  (stubbed APIs under Node). First real load test happens with a browser
-  installed (noted as gaps in the M10.2/M10.3 reports).
+- Live-browser coverage is partial: Chromium/Brave were exercised during
+  M10.6 for the Accept-Language rule (headless local host and the owner's
+  Brave profile), while the script logic stays covered by
+  `tests/test_extension_webrtc.js`, `tests/test_extension_context.js` and
+  `tests/test_extension_interstitial.js` (stubbed APIs under Node). Firefox
+  and general browser load paths still need live verification; see
+  `docs/BROWSER.md` for the Brave public-host known issue.
 - The setting is per browser profile and resettable outside the extension.
-  Browser mode changes made in SteadiPie reach a running browser on the next
+  Browser mode changes made in the UI reach a running browser on the next
   context lookup: enabling re-applies the WebRTC policy; disabling stops
   overrides, header-rule installation and further policy application while
   existing header rules are removed for fetched hosts, but does not clear an

@@ -197,7 +197,8 @@ static void usage(void)
     fprintf(stderr,
             "usage: %s-hotkey [--socket PATH] [--combo TEXT]\n"
             "  combo: modifiers plus one key, e.g. Super+Shift+P "
-            "(default %s)\n",
+            "(default %s)\n"
+            "  -h, --help  show this usage and exit.\n",
             MW_PRODUCT_SLUG, MW_HOTKEY_DEFAULT_COMBO);
 }
 

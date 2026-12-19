@@ -337,10 +337,10 @@ if(NOT MW_POSTINST_CHMOD EQUAL 0)
     message(FATAL_ERROR "cannot chmod generated postinst")
 endif()
 
-# Browser extension (Tier 3, M10+): manifests are generated from templates
-# (product name/ids come from the variables above, never literals in the
-# templates) into per-browser folders the user can load unpacked. The
-# background script is copied verbatim; no build step transforms it.
+# Browser extension (Tier 3, M10+): templates are configured with @ONLY so
+# branding placeholders and JS template literals survive into per-browser
+# folders the user can load unpacked; product name/slug come from the
+# variables above, never literals in the templates.
 configure_file(
     extension/manifest.chromium.json.in
     ${CMAKE_BINARY_DIR}/extension/chromium/manifest.json
@@ -358,11 +358,13 @@ configure_file(
     ${CMAKE_BINARY_DIR}/extension/firefox/background.js
     @ONLY)
 configure_file(
-    extension/content.js
-    ${CMAKE_BINARY_DIR}/extension/chromium/content.js COPYONLY)
+    extension/content.js.in
+    ${CMAKE_BINARY_DIR}/extension/chromium/content.js
+    @ONLY)
 configure_file(
-    extension/content.js
-    ${CMAKE_BINARY_DIR}/extension/firefox/content.js COPYONLY)
+    extension/content.js.in
+    ${CMAKE_BINARY_DIR}/extension/firefox/content.js
+    @ONLY)
 configure_file(
     extension/overrides.js
     ${CMAKE_BINARY_DIR}/extension/chromium/overrides.js COPYONLY)
@@ -390,11 +392,13 @@ configure_file(
     ${CMAKE_SOURCE_DIR}/extension/firefox/background.js
     @ONLY)
 configure_file(
-    extension/content.js
-    ${CMAKE_SOURCE_DIR}/extension/chromium/content.js COPYONLY)
+    extension/content.js.in
+    ${CMAKE_SOURCE_DIR}/extension/chromium/content.js
+    @ONLY)
 configure_file(
-    extension/content.js
-    ${CMAKE_SOURCE_DIR}/extension/firefox/content.js COPYONLY)
+    extension/content.js.in
+    ${CMAKE_SOURCE_DIR}/extension/firefox/content.js
+    @ONLY)
 configure_file(
     extension/overrides.js
     ${CMAKE_SOURCE_DIR}/extension/chromium/overrides.js COPYONLY)
@@ -402,17 +406,21 @@ configure_file(
     extension/overrides.js
     ${CMAKE_SOURCE_DIR}/extension/firefox/overrides.js COPYONLY)
 configure_file(
-    extension/interstitial.html
-    ${CMAKE_BINARY_DIR}/extension/chromium/interstitial.html COPYONLY)
+    extension/interstitial.html.in
+    ${CMAKE_BINARY_DIR}/extension/chromium/interstitial.html
+    @ONLY)
 configure_file(
-    extension/interstitial.html
-    ${CMAKE_BINARY_DIR}/extension/firefox/interstitial.html COPYONLY)
+    extension/interstitial.html.in
+    ${CMAKE_BINARY_DIR}/extension/firefox/interstitial.html
+    @ONLY)
 configure_file(
-    extension/interstitial.html
-    ${CMAKE_SOURCE_DIR}/extension/chromium/interstitial.html COPYONLY)
+    extension/interstitial.html.in
+    ${CMAKE_SOURCE_DIR}/extension/chromium/interstitial.html
+    @ONLY)
 configure_file(
-    extension/interstitial.html
-    ${CMAKE_SOURCE_DIR}/extension/firefox/interstitial.html COPYONLY)
+    extension/interstitial.html.in
+    ${CMAKE_SOURCE_DIR}/extension/firefox/interstitial.html
+    @ONLY)
 configure_file(
     extension/interstitial.js
     ${CMAKE_BINARY_DIR}/extension/chromium/interstitial.js COPYONLY)

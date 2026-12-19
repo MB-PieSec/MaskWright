@@ -13,10 +13,10 @@ steadipiectl selftest --drill  # also prove a simulated drop blocks
 The command exits `0` when no check failed (warnings do not fail) and `1` when
 a check failed or the daemon is unreachable, so scripts can use it.
 
-There is no installed system service yet (packaging is M13.2), so `systemctl`
-will not find the daemon. Run it from the build directory on a throwaway
-socket with the mock firewall backend -- safe to copy-paste, it never touches
-your real firewall:
+The package installs the systemd unit but does not enable it. For a throwaway
+check that never touches your real firewall, run the daemon from the build
+directory on a private socket with the mock firewall backend -- safe to
+copy-paste:
 
 ```
 d=/tmp/mw-selftest && rm -rf $d && mkdir -p $d

@@ -767,7 +767,7 @@ int main(int argc, char **argv)
     }
 
     /* dns-restore refuses while the product lock is held and its --help is a
-     * usage error (exit 2), not a pathname. */
+     * successful help request (exit 0), not a pathname or usage error. */
     {
         char run_dir[64], lock_file[96], recpath[512], backup[600];
         mw_resolvconf rc;
@@ -832,7 +832,7 @@ int main(int argc, char **argv)
                 MW_CHECK(pid2 > 0);
                 if (pid2 > 0) {
                     MW_CHECK(wait_child_exit(pid2, &wst));
-                    MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 2);
+                    MW_CHECK(WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
                 }
             }
         }

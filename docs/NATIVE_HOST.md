@@ -72,5 +72,6 @@ browser refuses the connection rather than talking to the wrong host.
   reports and `site-action` interstitial buttons.
 - Messages are limited to the daemon parser's flat shape (≤18 members,
   string/uint values); nested payloads need a different encoding.
-- There is no extension yet, so nothing connects to this host in normal
-  use until M10.2+. The browser-protection UI is M10.7.
+- The extension (M10.2+) is the host's only client; the browser-protection
+  panel (M10.7, Tools -> Browser) shows its activity counters, mode choice and
+  hardened-launch controls.

@@ -1,7 +1,8 @@
-# Threat Model (stub)
+# Threat Model
 
-This is a stub. It is expanded as the architecture is built and must be kept
-honest (AGENTS.md §8).
+This living document records what SteadiPie protects against, what it does
+not cover, and the current trust boundaries. It must stay honest and is
+updated whenever the architecture changes (AGENTS.md §8).
 
 ## What this project is
 
@@ -82,11 +83,13 @@ public IP. It does not change the IP; it aligns everything around it.
   this does not cover: a caller who controls the daemon environment can still
   install a valid CA file and intercept these connections; the environment is
   trusted operator configuration.
-- The DNS forwarder (M4.1) answers whoever can reach its listen address and
-  forwards verbatim. It is off unless configured, the intended address is
-  loopback, and the daemon makes no policy decision there yet: anything that
-  can send a query to it can resolve anything that reachable upstream can
-  (M4.3).
+- The DNS forwarder (M4.1) answers whoever can reach its listen address. It is
+  off unless configured, and the intended address is loopback; binding it to a
+  non-loopback address makes it an open resolver. It applies configured
+  resolver/site rules and site-memory halting, and forwards allowed queries
+  verbatim over plain UDP only (there is no TCP listener). Anything that can
+  reach it can resolve what the upstream allows except names the configured
+  policy refuses.
 - The resolver takeover (M4.2a/M4.2b) edits `/etc/resolv.conf`, a
   NetworkManager drop-in, and `resolvectl` per-link DNS through helpers that
   return errors and retain undo state. `/etc/resolv.conf` is written only when
@@ -122,7 +125,7 @@ public IP. It does not change the IP; it aligns everything around it.
   directory or lock cannot be created, opened, validated or acquired (no
   unlocked fallback), refuses with `MW_ERR_BUSY` while the lock is held by a
   live daemon, is a no-op without a backup, and `dns-restore --help|-h`
-  prints usage and exits 2. A failed marker write puts the captured original back before dropping the
+  prints usage and exits 0. A failed marker write puts the captured original back before dropping the
   backup; if that restore fails, the backup and captured state stay for the
   next start or `dns-restore`. A crash leaves the system pointed at a dead
   forwarder: DNS stops rather than falling back to a resolver outside the
@@ -393,8 +396,9 @@ public IP. It does not change the IP; it aligns everything around it.
 
 - WebRTC handling policy (M10.2): the extension forces
   `webRTCIPHandlingPolicy` to `disable_non_proxied_udp` via the browser
-  privacy API (the `privacy` permission, the extension's only one so far),
-  so pages see no local/private ICE candidates. `proxy_only` is more
+  privacy API (with the `privacy`, `nativeMessaging`, per-host dNR and
+  `<all_urls>` permissions described in `extension/README.md`), so pages see
+  no local/private ICE candidates. `proxy_only` is more
   restrictive still but breaks peer connections without TURN-over-TCP, so
   it is not forced. What this does not cover: the setting is per profile
   and resettable outside the extension, another extension or enterprise
@@ -404,8 +408,9 @@ public IP. It does not change the IP; it aligns everything around it.
   fact as SKIP, it is not assumed here.
 
 - Hardened browser launch (M10.5): `steadipie-run --browser …` starts
-  Firefox/Chromium through the Tier 2 launcher with a dedicated
-  per-profile browser directory (mode 0700) and preset prefs/flags
+  Firefox/Chromium through the Tier 2 launcher with a dedicated per-profile
+  browser directory (validated without following a final symlink, tightened
+  to exact mode 0700 and kept pinned by fd) and preset prefs/flags
   (Firefox `user.js`; Chromium `--user-data-dir`/`--lang` only — its
   Preferences file is deliberately not edited).
   `privacy.resistFingerprinting` is never set: it forces UTC and would
@@ -447,10 +452,12 @@ public IP. It does not change the IP; it aligns everything around it.
   mode (`browser_mode` in the settings file) and memory-only extension
   activity counters (last-seen, contexts, visits — the native host is
   the extension's only path, so its traffic is extension activity by
-  construction). Mode off stops site recording, overrides, and the
-  WebRTC policy; hardened-only suppresses extension overrides. Both off and
-  hardened-only prevent Accept-Language header-rule installation and remove
-  an existing rule for a host when its context is fetched. The panel
+  construction). Mode off disables site-memory recording, overrides and
+  WebRTC policy application; lookup traffic still reaches the native host and
+  increments the memory-only activity counters. Hardened-only suppresses
+  extension overrides. Both off and hardened-only prevent Accept-Language
+  header-rule installation and remove an existing rule for a host when its
+  context is fetched. The panel
   launches hardened browsers through the same user-side launcher
   as the Apps screen (never from the daemon). Mode changes reported in
   browser-context replies affect a running browser without restart (WebRTC
@@ -489,9 +496,10 @@ public IP. It does not change the IP; it aligns everything around it.
   and sends the daemon the ordinary panic command over IPC — same trust as
   the UI button, no new daemon surface. It runs as the user's own session,
   is visible as its own process, and stops on SIGTERM. What this does not
-  cover: autostart/packaging (M13.2), and Wayland, where the grab cannot
-  see the session (the documented path there is a desktop shortcut bound
-  to `steadipiectl panic`, see `docs/HOTKEY.md`).
+  cover: autostart (the package installs the helper binary but no session
+  autostart unit exists), and Wayland, where the grab cannot see the session
+  (the documented path there is a desktop shortcut bound to `steadipiectl
+  panic`, see `docs/HOTKEY.md`).
 
 - Windows window (M12.1 smoke build, extended in M12.3): `steadipie-win.exe`
   is a CUI window linked against the named-pipe IPC and timezone code. It
@@ -532,20 +540,20 @@ public IP. It does not change the IP; it aligns everything around it.
   the SCM install/start/stop path and live timezone setting were not run on
   a real Windows machine (MinGW compile + Wine pipe/timezone tests only),
   and interactive-user access to the pipe means any local interactive
-  process can ask for a timezone change — the same trust level as the Linux
-  UI socket, not a boundary against malware already running as the user.
-- Security review pass (M13.1): no forbidden functions (`gets`, `strcpy`,
-  `strcat`, `sprintf`, `system`, `popen`) in `src/`; randomness is libsodium
-  `randombytes_buf`; the product name no longer appears as string literals
-  in code (the UI strings that hardcoded it now use the branding macros —
-  comments and docs still mention the temporary name, and the final rename
-  is M13.3). The libFuzzer harnesses ran clean for 60 s each (IPC framing
-  ~1.22M executions, JSON parser ~7.06M, no crashes); a Clang-only
-  `-Werror` build break in the netlink reader was found and fixed by that
-  run. Still unverified at this point: every Windows-only path (WFP apply,
-  SCM service lifecycle, live timezone setting, pipe DACL against real
-  tokens) — cross-compiled and Wine-tested only. The owner plans to verify
-  on a VPS; until then treat the Windows backend as unproven on a live BFE.
+  process can ask for a timezone change; unlike the Linux daemon there is no
+  per-uid IPC allow-list on Windows yet (BUG-108), so the pipe DACL is the
+  current boundary, not a boundary against malware already running as the
+  user.
+- Security review pass (M13.1, historical note): no forbidden functions
+  (`gets`, `strcpy`, `strcat`, `sprintf`, `system`, `popen`) in `src/`;
+  randomness is libsodium `randombytes_buf`; the libFuzzer harnesses ran clean
+  for 60 s each (IPC framing ~1.22M executions, JSON parser ~7.06M, no
+  crashes); a Clang-only `-Werror` build break in the netlink reader was found
+  and fixed by that run. The final product rename to SteadiPie followed in
+  M13.3; the only old-name references are the intentional cleanup guide and
+  historical records. Every Windows-only path (WFP apply, SCM service
+  lifecycle, live timezone setting, pipe DACL against real tokens) remains
+  cross-compiled and Wine-tested only, not verified on a real Windows machine.
 
 - Fingerprint consistency (M10.6): the daemon derives a deterministic
   per-profile seed (profile name hash); the extension derives stable
@@ -564,14 +572,17 @@ public IP. It does not change the IP; it aligns everything around it.
   from the daemon (`browser-context`: rule-matched or identity-matched
   profile, resolved timezone, locale, jittered city coordinates) through
   the native host and injects overrides into the page (geolocation,
-  `Date`/`Intl` timezone defaults, `navigator.language(s)`, Intl locales).
-  Empty fields mean no override. What this does not cover: the async
-  round-trip can lose the race against fast page scripts, locked-down
-  page CSPs can block the injection script, explicit-instant `Date`
-  getters still use the system zone, and the `Accept-Language` header is
-  unchanged (M10.6). Advanced fingerprinting can still detect
-  script-level overrides; this aligns the common signals, it does not
-  promise invisibility (see F17).
+  `Date`/`Intl` timezone defaults and explicit instants, `navigator.language(s)`,
+  Intl locales). Empty fields mean no override. What this does not cover: the
+  async round-trip can lose the race against fast page scripts, and on Firefox
+  a locked-down page CSP can block the injection `<script>` (Chromium uses the
+  declared MAIN-world script). Local `Date` getters and explicit instants are
+  computed in the target zone, while `set*()` methods keep system-zone
+  semantics and the subclassed `Date` remains fingerprint-detectable.
+  `Accept-Language` is aligned separately by the per-host rule above (with
+  the Brave public-host caveat); advanced fingerprinting can still detect
+  script-level overrides, so this aligns common signals and does not promise
+  invisibility (see F17).
 
 - The native messaging host (M10.1) is the browser extension's only bridge
   to the daemon. It validates framing and JSON shape, accepts only the
@@ -580,11 +591,11 @@ public IP. It does not change the IP; it aligns everything around it.
   host-side), forwards to the daemon byte for byte, and checks the reply
   id; the daemon re-validates everything and authenticates the peer uid
   (TD2), so the host adds no privilege beyond the IPC any authorized
-  local client already has. Oversized frames exit the host (fail closed). What this does
-  not cover: it is request/response only (no daemon push events forwarded
-  yet), and there is no extension connected to it until M10.2+, so the
-  browser-side trust story is completed by those tasks and the M10.7
-  browser-protection panel (extension status, mode choice).
+  local client already has. Oversized frames exit the host (fail closed). What
+  this does not cover: it is request/response only (no daemon push events
+  forwarded yet). The browser extension (M10.2+) is its only client, and the
+  Tools -> Browser panel (M10.7) exposes extension activity, mode choice and
+  hardened-launch controls.
 
 ## Update policy
 

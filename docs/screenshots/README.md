@@ -13,16 +13,19 @@ The data is made up: every address comes from the documentation ranges
 
 Captures, since R9 (the full matrix of observability):
 
-- 45 demo states × {1280x800 dark, 1280x800 light, 900x600 dark, 900x600 light}
-  = 180 images (plus the two hand-made hero images below). Names: `<state>.png`, `<state>-light.png`, `<state>-min.png`,
-  `<state>-min-light.png`.
-- States: the eight dashboard states (including `dashboard-loading` and
-  `dashboard-reduced-motion`), the event log normal/empty/loading/unsafe,
-  settings kill-switch/DNS/network/appearance/timezone/unsaved/loading/unreachable,
-  profiles normal/empty/loading/unsaved, rules normal/empty/loading/unsaved,
-  apps normal/empty/loading/unsaved, browser normal/empty/loading/unsaved,
-  and history normal/empty/loading/unlocked/unreachable/list/mismatch
-  (`eventlog-unsafe-empty` and `settings-network-unsaved` are also rendered).
+- 50 demo states × {1280x800 dark, 1280x800 light, 900x600 dark, 900x600 light}
+  = 200 state images, plus the two `hero-c-*` images and `win-hello.png`
+  (203 PNGs total). Names: `<state>.png`, `<state>-light.png`,
+  `<state>-min.png`, `<state>-min-light.png`.
+- States: the nine dashboard states (`dashboard-unreachable`, `loading`,
+  `inactive`, `protected`, `reduced-motion`, `paused`, `blocked-ip`,
+  `blocked-no-connection`, `reputation-flagged`), event log
+  normal/empty/loading/unsafe/unsafe-empty, settings
+  normal/DNS/loading/unsaved/network/network-unsaved/appearance/timezone/
+  reconnect/unreachable, profiles normal/empty/loading/unsaved, rules
+  normal/empty/loading/unsaved, apps normal/empty/loading/unsaved, browser
+  normal/empty/loading/unsaved, leak normal/empty/loading, and history
+  normal/empty/loading/unlocked/unreachable/list/mismatch.
 
 The shell default is 1100 x 720 (R4); the script sizes the window per capture
 via `MW_UI_WINDOW_SIZE`. On a display smaller than 1280x800 the script starts

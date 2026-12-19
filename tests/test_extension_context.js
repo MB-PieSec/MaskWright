@@ -293,7 +293,7 @@ async function testContentScript() {
   sandbox.document.defaultView = sandbox;
   // Make sendMessage callback-style (no promise) to exercise that branch.
   vm.createContext(sandbox);
-  vm.runInContext(extFile("content.js"), sandbox);
+  vm.runInContext(extFile("content.js.in"), sandbox);
   await tick();
   check(JSON.stringify(delivered) === JSON.stringify(["visit", "context"]),
         `content: callback mode delivered wrong times: ` +
@@ -342,7 +342,7 @@ async function testContentCspBlocked() {
   sandbox.window = sandbox;
   sandbox.document.defaultView = sandbox; // defaultView exists but no __mzCfg
   vm.createContext(sandbox);
-  vm.runInContext(extFile("content.js"), sandbox);
+  vm.runInContext(extFile("content.js.in"), sandbox);
   await tick();
   check(injected.length === 1, "content CSP: script not attempted");
   check(!sandbox.__mzCfg,
@@ -378,7 +378,7 @@ async function testContentPromiseStyle() {
   };
   sandbox.globalThis = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(extFile("content.js"), sandbox);
+  vm.runInContext(extFile("content.js.in"), sandbox);
   await tick();
   check(sent === 2, `content promise: expected visit+context, got ${sent}`);
   check(injected.length === 1,
@@ -409,7 +409,7 @@ async function testContentPromiseStyle() {
   };
   sandbox2.globalThis = sandbox2;
   vm.createContext(sandbox2);
-  vm.runInContext(extFile("content.js"), sandbox2);
+  vm.runInContext(extFile("content.js.in"), sandbox2);
   await tick();
   check(injectedRejected.length === 0,
         "content rejected promise: injected overrides anyway");
@@ -459,7 +459,7 @@ async function testContentMainBridge() {
     sandbox.dispatchEvent = (e) => { events.push(e); return true; };
     sandbox.globalThis = sandbox;
     vm.createContext(sandbox);
-    vm.runInContext(extFile("content.js"), sandbox);
+    vm.runInContext(extFile("content.js.in"), sandbox);
     await tick();
     check(events.length === 1 && events[0].type === "mz:cfg" &&
           events[0].detail.tz === "Europe/Berlin",
@@ -507,7 +507,7 @@ async function testContentModeGate() {
     sandbox.dispatchEvent = (e) => { events.push(e); return true; };
     sandbox.globalThis = sandbox;
     vm.createContext(sandbox);
-    vm.runInContext(extFile("content.js"), sandbox);
+    vm.runInContext(extFile("content.js.in"), sandbox);
     await tick();
     check(events.length === 0,
           `content mode ${mode}: overrides dispatched despite gate`);

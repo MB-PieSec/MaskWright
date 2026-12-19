@@ -1,9 +1,8 @@
 # Recovery guide
 
 Everything the app changes can be undone locally, without the app running.
-Binary names below use the current product slug (`steadipie`); substitute
-the final name after the rename (M13.3) — `systemctl`, file paths and
-commands follow the slug.
+Binary names below use the product slug (`steadipie`, defined once in
+`CMakeLists.txt`); systemd units, file paths and commands follow the slug.
 
 ## 1. No internet after the kill switch fired (Linux)
 
@@ -32,8 +31,9 @@ steadipiectl disarm
 systemctl disable steadipie.service   # until your config is fixed
 ```
 
-The daemon refuses `--kill-switch` without `--expect-ip`; check
-`/etc/steadipie/daemon.conf` (`MW_DAEMON_ARGS`) for a stale expected IP,
+The daemon refuses `--kill-switch` without `--expect-ip`; create or check
+`/etc/steadipie/daemon.conf` (`MW_DAEMON_ARGS`, see the README Install section)
+for a stale expected IP,
 pinned endpoint or endpoint URL, fix it, then re-enable. Full logs:
 `journalctl -u steadipie.service` and `/var/log/steadipie/events.log`.
 
@@ -69,7 +69,7 @@ pids are swept when a temp write/replace starts and during standalone recovery
 with a backup, while the current pid's temp names are skipped.
 For a custom `--resolvconf PATH` run, pass that path:
 `steadipiectl dns-restore /path/to/resolv.conf`. (`dns-restore --help|-h`
-prints usage and exits 2.)
+prints usage and exits 0.)
 
 The same command is the recovery path for a retained backup after a failed
 shutdown restore. `resolv.conf` is never restored through a symlink or a
