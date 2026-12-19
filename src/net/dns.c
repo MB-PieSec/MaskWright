@@ -1,5 +1,6 @@
 /* Local UDP DNS listener with plain UDP, DoH, or DoT upstreams; no cache. */
 
+#define _POSIX_C_SOURCE 200809L
 #define _DEFAULT_SOURCE /* SO_MARK */
 
 #include <mw/dns.h>
@@ -14,14 +15,18 @@
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #include <errno.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
 
+/* Total readiness budget for one query across every upstream address and
+ * connect/TLS/read/write stage (plain UDP and DoT). */
 #define MW_DNS_UPSTREAM_WAIT_MS 2000
 
 struct mw_dns {
@@ -340,17 +345,51 @@ static void mark_socket(int fd)
     (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
 }
 
-static mw_err wait_socket(int fd, short events)
+static uint64_t mono_ms(void)
+{
+    struct timespec ts;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (uint64_t)ts.tv_sec * 1000u +
+           (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static uint64_t deadline_after_ms(unsigned ms)
+{
+    return mono_ms() + ms;
+}
+
+static int remaining_ms(uint64_t deadline, int *out)
+{
+    uint64_t now = mono_ms();
+    uint64_t rem;
+
+    if (now >= deadline)
+        return 0;
+    rem = deadline - now;
+    if (rem > (uint64_t)INT_MAX)
+        rem = (uint64_t)INT_MAX;
+    *out = (int)rem;
+    return 1;
+}
+
+static mw_err wait_socket(int fd, short events, uint64_t deadline)
 {
     struct pollfd pfd;
-    int rc;
+    int rc, rem;
 
     pfd.fd = fd;
     pfd.events = events;
-    pfd.revents = 0;
-    do {
-        rc = poll(&pfd, 1, MW_DNS_UPSTREAM_WAIT_MS);
-    } while (rc < 0 && errno == EINTR);
+    for (;;) {
+        if (!remaining_ms(deadline, &rem))
+            return MW_ERR_TIMEOUT;
+        pfd.revents = 0;
+        rc = poll(&pfd, 1, rem);
+        if (rc < 0 && errno == EINTR)
+            continue;
+        break;
+    }
     if (rc == 0)
         return MW_ERR_TIMEOUT;
     if (rc < 0 || (pfd.revents & events) == 0)
@@ -358,19 +397,19 @@ static mw_err wait_socket(int fd, short events)
     return MW_OK;
 }
 
-static mw_err ssl_wait(SSL *ssl, int fd, int result)
+static mw_err ssl_wait(SSL *ssl, int fd, int result, uint64_t deadline)
 {
     int err = SSL_get_error(ssl, result);
 
     if (err == SSL_ERROR_WANT_READ)
-        return wait_socket(fd, POLLIN);
+        return wait_socket(fd, POLLIN, deadline);
     if (err == SSL_ERROR_WANT_WRITE)
-        return wait_socket(fd, POLLOUT);
+        return wait_socket(fd, POLLOUT, deadline);
     return MW_ERR_IO;
 }
 
 static mw_err ssl_write_all(SSL *ssl, int fd, const unsigned char *buf,
-                            size_t len)
+                            size_t len, uint64_t deadline)
 {
     size_t off = 0;
 
@@ -381,7 +420,7 @@ static mw_err ssl_write_all(SSL *ssl, int fd, const unsigned char *buf,
         if (rc == 1 && written > 0) {
             off += written;
         } else {
-            mw_err err = ssl_wait(ssl, fd, rc);
+            mw_err err = ssl_wait(ssl, fd, rc, deadline);
 
             if (err != MW_OK)
                 return err;
@@ -390,7 +429,8 @@ static mw_err ssl_write_all(SSL *ssl, int fd, const unsigned char *buf,
     return MW_OK;
 }
 
-static mw_err ssl_read_all(SSL *ssl, int fd, unsigned char *buf, size_t len)
+static mw_err ssl_read_all(SSL *ssl, int fd, unsigned char *buf, size_t len,
+                           uint64_t deadline)
 {
     size_t off = 0;
 
@@ -401,7 +441,7 @@ static mw_err ssl_read_all(SSL *ssl, int fd, unsigned char *buf, size_t len)
         if (rc == 1 && got > 0) {
             off += got;
         } else {
-            mw_err err = ssl_wait(ssl, fd, rc);
+            mw_err err = ssl_wait(ssl, fd, rc, deadline);
 
             if (err != MW_OK)
                 return err;
@@ -412,7 +452,8 @@ static mw_err ssl_read_all(SSL *ssl, int fd, unsigned char *buf, size_t len)
 
 static mw_err dot_exchange(const mw_dns *dns, const char *address,
                            const unsigned char *q, size_t qlen,
-                           unsigned char *reply, size_t cap, size_t *rlen)
+                           unsigned char *reply, size_t cap, size_t *rlen,
+                           uint64_t deadline)
 {
     struct sockaddr_storage remote;
     socklen_t remote_len;
@@ -437,7 +478,7 @@ static mw_err dot_exchange(const mw_dns *dns, const char *address,
         goto done;
     }
     if (rc != 0) {
-        result = wait_socket(fd, POLLOUT);
+        result = wait_socket(fd, POLLOUT, deadline);
         if (result != MW_OK ||
             getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_error, &so_len) != 0 ||
             so_error != 0) {
@@ -468,7 +509,7 @@ static mw_err dot_exchange(const mw_dns *dns, const char *address,
         rc = SSL_connect(ssl);
         if (rc == 1)
             break;
-        result = ssl_wait(ssl, fd, rc);
+        result = ssl_wait(ssl, fd, rc, deadline);
         if (result != MW_OK)
             goto done;
     }
@@ -480,10 +521,10 @@ static mw_err dot_exchange(const mw_dns *dns, const char *address,
     frame[0] = (unsigned char)(qlen >> 8);
     frame[1] = (unsigned char)qlen;
     memcpy(frame + 2, q, qlen);
-    result = ssl_write_all(ssl, fd, frame, qlen + 2);
+    result = ssl_write_all(ssl, fd, frame, qlen + 2, deadline);
     if (result != MW_OK)
         goto done;
-    result = ssl_read_all(ssl, fd, header, sizeof header);
+    result = ssl_read_all(ssl, fd, header, sizeof header, deadline);
     if (result != MW_OK)
         goto done;
     *rlen = (size_t)(header[0] << 8 | header[1]);
@@ -491,11 +532,7 @@ static mw_err dot_exchange(const mw_dns *dns, const char *address,
         result = MW_ERR_RANGE;
         goto done;
     }
-    result = ssl_read_all(ssl, fd, reply, *rlen);
-    if (result != MW_OK)
-        goto done;
-    if ((reply[2] & 0x80) == 0 || reply[0] != q[0] || reply[1] != q[1])
-        result = MW_ERR_PARSE;
+    result = ssl_read_all(ssl, fd, reply, *rlen, deadline);
 
 done:
     SSL_free(ssl);
@@ -505,17 +542,37 @@ done:
 }
 
 static mw_err ask_dot(const mw_dns *dns, const unsigned char *q, size_t qlen,
-                      unsigned char *reply, size_t cap, size_t *rlen)
+                      unsigned char *reply, size_t cap, size_t *rlen,
+                      uint64_t deadline)
 {
     size_t i;
     mw_err rc = MW_ERR_NOTFOUND;
 
     for (i = 0; i < dns->dot_addr_count; i++) {
-        rc = dot_exchange(dns, dns->dot_addrs[i], q, qlen, reply, cap, rlen);
+        if (mono_ms() >= deadline)
+            return MW_ERR_TIMEOUT;
+        rc = dot_exchange(dns, dns->dot_addrs[i], q, qlen, reply, cap, rlen,
+                          deadline);
         if (rc == MW_OK || rc == MW_ERR_PARSE || rc == MW_ERR_RANGE)
             return rc;
     }
     return rc;
+}
+
+/* Shared reply validation for plain UDP, DoT and DoH: a bounded DNS message
+ * with QR set, standard-query opcode and the client's transaction ID. */
+static mw_err validate_reply(const unsigned char *q, const unsigned char *reply,
+                             size_t len, size_t cap)
+{
+    if (len > cap)
+        return MW_ERR_RANGE;
+    if (len < 12)
+        return MW_ERR_PARSE;
+    if ((reply[2] & 0x80) == 0 || ((reply[2] >> 3) & 0x0f) != 0)
+        return MW_ERR_PARSE;
+    if (reply[0] != q[0] || reply[1] != q[1])
+        return MW_ERR_PARSE;
+    return MW_OK;
 }
 
 /* Sends q upstream and waits for the reply. A fresh connected socket per query
@@ -525,16 +582,25 @@ static mw_err ask_upstream(const mw_dns *dns, const unsigned char *q,
                            size_t qlen, unsigned char *reply, size_t cap,
                            size_t *rlen)
 {
-    if (dns->doh_url)
-        return mw_http_post(dns->doh_url, "application/dns-message",
-                            q, qlen, reply, cap, rlen);
-    if (dns->dot_host)
-        return ask_dot(dns, q, qlen, reply, cap, rlen);
-
+    uint64_t deadline = deadline_after_ms(MW_DNS_UPSTREAM_WAIT_MS);
     struct pollfd pfd;
     ssize_t n;
-    int fd;
-    int r;
+    int fd, r, rem;
+    mw_err rc;
+
+    if (dns->doh_url) {
+        rc = mw_http_post(dns->doh_url, "application/dns-message",
+                          q, qlen, reply, cap, rlen);
+        if (rc != MW_OK)
+            return rc;
+        return validate_reply(q, reply, *rlen, cap);
+    }
+    if (dns->dot_host) {
+        rc = ask_dot(dns, q, qlen, reply, cap, rlen, deadline);
+        if (rc != MW_OK)
+            return rc;
+        return validate_reply(q, reply, *rlen, cap);
+    }
 
     fd = socket(dns->upstream.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     if (fd < 0)
@@ -549,9 +615,13 @@ static mw_err ask_upstream(const mw_dns *dns, const unsigned char *q,
 
     pfd.fd = fd;
     pfd.events = POLLIN;
-    pfd.revents = 0;
     for (;;) {
-        r = poll(&pfd, 1, MW_DNS_UPSTREAM_WAIT_MS);
+        if (!remaining_ms(deadline, &rem)) {
+            close(fd);
+            return MW_ERR_TIMEOUT;
+        }
+        pfd.revents = 0;
+        r = poll(&pfd, 1, rem);
         if (r < 0 && errno == EINTR)
             continue;
         break;
@@ -566,9 +636,9 @@ static mw_err ask_upstream(const mw_dns *dns, const unsigned char *q,
         return MW_ERR_IO;
     if ((size_t)n > cap)
         return MW_ERR_RANGE; /* bigger than UDP should be; never truncate one */
-    if (n < 12 || (reply[2] & 0x80) == 0 || reply[0] != q[0] ||
-        reply[1] != q[1])
-        return MW_ERR_PARSE;
+    rc = validate_reply(q, reply, (size_t)n, cap);
+    if (rc != MW_OK)
+        return rc;
     *rlen = (size_t)n;
     return MW_OK;
 }

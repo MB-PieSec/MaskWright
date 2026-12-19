@@ -23,6 +23,10 @@
 
 #define MW_HTTP_CONNECT_TIMEOUT 5L
 #define MW_HTTP_TIMEOUT        10L
+/* DoH POST is called synchronously from the daemon's DNS poll loop, so it
+ * shares the forwarder's bounded per-query budget. */
+#define MW_HTTP_POST_CONNECT_TIMEOUT 2L
+#define MW_HTTP_POST_TIMEOUT         2L
 
 /* Every setopt result is checked (BUG-013): a failed security-relevant
  * option (TLS verify, protocols, proxy, timeouts) must fail the request,
@@ -351,8 +355,9 @@ mw_err mw_http_post(const char *url, const char *content_type,
     MW_HTTP_SETOPT(curl, CURLOPT_SOCKOPTDATA,
                      (void *)(intptr_t)MW_FW_MARK);
 #endif
-    MW_HTTP_SETOPT(curl, CURLOPT_CONNECTTIMEOUT, MW_HTTP_CONNECT_TIMEOUT);
-    MW_HTTP_SETOPT(curl, CURLOPT_TIMEOUT, MW_HTTP_TIMEOUT);
+    MW_HTTP_SETOPT(curl, CURLOPT_CONNECTTIMEOUT,
+                   MW_HTTP_POST_CONNECT_TIMEOUT);
+    MW_HTTP_SETOPT(curl, CURLOPT_TIMEOUT, MW_HTTP_POST_TIMEOUT);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYPEER, 1L);
     MW_HTTP_SETOPT(curl, CURLOPT_SSL_VERIFYHOST, 2L);
     if (ca_fd >= 0) {

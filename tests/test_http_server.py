@@ -40,18 +40,34 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+        if self.path == "/slow":
+            time.sleep(11)
+            body = b"too late"
         if self.headers.get("Content-Type") != "application/dns-message":
             self.send_response(400)
             self.end_headers()
             return
-        if self.path == "/doh-query" and len(body) >= 12:
+        if self.path in ("/doh-query", "/doh-wrong-id", "/doh-no-qr",
+                         "/doh-bad-opcode") and len(body) >= 12:
             answer = bytearray(body)
             answer[2] |= 0x80
             answer[6] = 0
             answer[7] = 1
             answer.extend(b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c"
                           b"\x00\x04\x0a\x09\x00\x02")
+            if self.path == "/doh-wrong-id":
+                answer[0] ^= 0xff
+            elif self.path == "/doh-no-qr":
+                answer[2] &= 0x7f
+            elif self.path == "/doh-bad-opcode":
+                answer[2] |= 0x08
             body = bytes(answer)
+        elif self.path == "/doh-short":
+            body = b"\x12\x34"
+        elif self.path == "/doh-empty":
+            body = b""
+        elif self.path == "/doh-oversize":
+            body = b"x" * 4096
         self.send_response(200)
         self.send_header("Content-Type", "application/dns-message")
         self.send_header("Content-Length", str(len(body)))
@@ -108,7 +124,14 @@ def dot_client(conn):
             resp[7] = 1
             resp.extend(b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04"
                         b"\x0a\x09\x00\x02")
-            tls.sendall(len(resp).to_bytes(2, "big") + bytes(resp))
+            if b"slows" in query:
+                tls.sendall(bytes([len(resp) >> 8]))
+                time.sleep(1.9)
+                tls.sendall(bytes([len(resp) & 0xff]))
+                time.sleep(1.9)
+                tls.sendall(bytes(resp))
+            else:
+                tls.sendall(len(resp).to_bytes(2, "big") + bytes(resp))
     except Exception:
         pass
 

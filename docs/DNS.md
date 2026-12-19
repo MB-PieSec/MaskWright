@@ -112,8 +112,11 @@ steadipie-daemon --dns-listen 127.0.0.1:53 \
   if HTTPS fails or the resolver rejects the response, the query returns no DNS
   answer; plain UDP is never tried.
 - The DoH URL must be HTTPS. libcurl verifies TLS certificates and hostnames,
-  disables proxy environment variables and redirects, and uses a five-second
-  connect / ten-second total timeout. `SSL_CERT_FILE`, when set, replaces the
+  disables proxy environment variables and redirects, and uses a two-second
+  connect / two-second total timeout for the HTTP exchange. When the URL host
+  is a hostname, its marked DNS bootstrap has its own separate bounded (~2 s)
+  query deadline, so that lookup can add up to ~2 s. `SSL_CERT_FILE`, when set,
+  replaces the
   trust store only if it is an absolute regular non-symlink, non-empty file
   owned by root or the effective uid and not group/world writable; it is
   opened `O_NOFOLLOW` and passed as `/proc/self/fd/N` while the descriptor
@@ -125,10 +128,9 @@ steadipie-daemon --dns-listen 127.0.0.1:53 \
   only fails on queries. Peer/hostname verification stays on (see the DoT
   section for the shared policy).
 - Requests use HTTP POST with `Content-Type: application/dns-message`. Responses
-  must be HTTP 200 and fit the listener's bounded 4096-byte receive buffer. The
-  DoH reply path currently checks only the HTTP status and buffer bound; DNS
-  transaction-ID, QR/opcode, minimum-length and reply-size validation are not
-  applied before forwarding. This is a known gap tracked as BUG-043.
+  must be HTTP 200 and a bounded DNS wire message; transaction ID, QR/opcode,
+  minimum length and reply-size rules are checked by the shared forwarder
+  validator before any reply is sent or a site visit is recorded.
 - The upstream HTTPS socket carries `MW_FW_MARK`, like the marked plain-DNS
   socket, so it remains allowed while the kill-switch rules block direct DNS.
   Hostnames are supported: they are resolved through the daemon's marked DNS
@@ -152,8 +154,9 @@ steadipie-daemon --dns-listen 127.0.0.1:53 \
   addresses are used until restart. TLS verifies the certificate against the
   configured hostname/IP. TLS 1.2+ and the system CA store are used.
 - Each query uses a marked TCP socket, a two-byte DNS length prefix, and a
-  bounded DNS message. Connect and TLS I/O have a two-second readiness timeout.
-  The daemon logs only whether the upstream answered, never the queried name.
+  bounded DNS message. All addresses, connect, TLS and read/write stages share
+  one two-second total readiness deadline. The daemon logs only whether the
+  upstream answered, never the queried name.
 - DNS-over-TLS uses the same validated `SSL_CERT_FILE`/`SSL_CERT_DIR` policy
   and trust-store replacement described for DoH above: the system trust store
   normally, or the validated `O_NOFOLLOW` bundle loaded via `/proc/self/fd/N`
@@ -380,8 +383,8 @@ independent of whether a forwarder is configured, and avoids a bootstrap loop.
   uncovered.
 - Leak rules block direct port 53/853 traffic when takeover is active, while
   configured resolver policy and site memory run in this listener.
-- DoH and DoT upstreams use the same data path; DoH reply-header validation
-  remains the known gap noted above.
+- DoH and DoT upstreams use the same data path and shared reply validation;
+  the marked endpoint DNS client also uses a bounded total query deadline.
 
 ## Testing
 

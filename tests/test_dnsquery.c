@@ -125,7 +125,7 @@ static void wait_ms(long ms)
         ;
 }
 
-static int tcp_dns_server(void)
+static int tcp_dns_server(int slow)
 {
     int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     struct sockaddr_in sa;
@@ -177,7 +177,17 @@ static int tcp_dns_server(void)
     resp[1] = q[1];
     hdr[0] = (unsigned char)(rlen >> 8);
     hdr[1] = (unsigned char)rlen;
-    if (send(c, hdr, 2, 0) != 2 || send(c, resp, rlen, 0) != (ssize_t)rlen)
+    if (slow) {
+        if (send(c, &hdr[0], 1, 0) != 1)
+            return 1;
+        wait_ms(1200);
+        if (send(c, &hdr[1], 1, 0) != 1)
+            return 1;
+        wait_ms(1200);
+    } else if (send(c, hdr, 2, 0) != 2) {
+        return 1;
+    }
+    if (send(c, resp, rlen, 0) != (ssize_t)rlen)
         return 1;
     (void)close(c);
     (void)close(s);
@@ -186,7 +196,16 @@ static int tcp_dns_server(void)
 
 /* Runs mw_dns_query against a loopback TCP DNS server in a private user,
  * mount and network namespace with a temporary /etc/resolv.conf. 77 = skip. */
-static int query_success_child(const char *fakeetc, const char *fakerun)
+static unsigned long long mono_ms(void)
+{
+    struct timespec ts;
+
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000ULL +
+           (unsigned long long)ts.tv_nsec / 1000000ULL;
+}
+
+static int query_child(const char *fakeetc, const char *fakerun, int slow)
 {
     char map[64];
     uid_t uid = getuid();
@@ -198,6 +217,7 @@ static int query_success_child(const char *fakeetc, const char *fakerun)
     mw_err rc;
     size_t count = 99;
     int status = 0;
+    unsigned long long start, elapsed;
 
     if (unshare(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWNET) != 0) {
         if (errno == EPERM || errno == EINVAL || errno == ENOSYS)
@@ -234,14 +254,24 @@ static int query_success_child(const char *fakeetc, const char *fakerun)
     (void)close(s);
     pid = fork();
     if (pid == 0)
-        _exit(tcp_dns_server());
+        _exit(tcp_dns_server(slow));
     if (pid < 0)
         return 1;
     wait_ms(150);
+    start = mono_ms();
     rc = mw_dns_query("a.test", addrs, MW_DNS_MAX_ADDRS, &count);
+    elapsed = mono_ms() - start;
     (void)kill(pid, SIGTERM);
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
         ;
+    if (slow) {
+        if (rc == MW_OK || elapsed >= 5000) {
+            fprintf(stderr, "dnsquery: slow tcp query rc=%d elapsed=%llu\n",
+                    (int)rc, elapsed);
+            return 1;
+        }
+        return 0;
+    }
     if (rc != MW_OK || count != 1 || strcmp(addrs[0], "192.0.2.7") != 0) {
         fprintf(stderr, "dnsquery: tcp query rc=%d count=%zu addr=%s\n",
                 (int)rc, count, count ? addrs[0] : "(none)");
@@ -250,12 +280,13 @@ static int query_success_child(const char *fakeetc, const char *fakerun)
     return 0;
 }
 
-static void test_tcp_query_success(void)
+static void test_tcp_query(int slow)
 {
     char tmpl[] = MW_TEST_TMP_DIR "/dnsquery-XXXXXX";
     char fakeetc[PATH_MAX], fakerun[PATH_MAX], resolv[PATH_MAX + 64];
     pid_t pid;
     int status = 0;
+    const char *label = slow ? "slow timeout" : "success";
 
     if (!mkdtemp(tmpl)) {
         fprintf(stderr, "dnsquery: cannot create temp dir\n");
@@ -273,13 +304,14 @@ static void test_tcp_query_success(void)
     }
     pid = fork();
     if (pid == 0)
-        _exit(query_success_child(fakeetc, fakerun));
+        _exit(query_child(fakeetc, fakerun, slow));
     MW_CHECK(pid > 0);
     if (pid > 0) {
         while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
             ;
         if (WIFEXITED(status) && WEXITSTATUS(status) == 77)
-            printf("dnsquery: SKIP TCP success path (private namespace unavailable)\n");
+            printf("dnsquery: SKIP TCP %s path (private namespace unavailable)\n",
+                   label);
         else
             MW_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
     }
@@ -390,6 +422,7 @@ int main(void)
     MW_CHECK(mw_dns_query("a.test", addrs, 0, &count) == MW_ERR_INVALID);
     MW_CHECK(mw_dns_query("a.test", addrs, 1, NULL) == MW_ERR_INVALID);
 
-    test_tcp_query_success();
+    test_tcp_query(0);
+    test_tcp_query(1);
     return mw_test_failures ? 1 : 0;
 }

@@ -19,8 +19,10 @@ size_t mw_dns_answer_addrs(const unsigned char *pkt, size_t len,
  * everything else. Uses systemd-resolved's upstream list when it exists,
  * because its 127.0.0.53 stub forwards over unmarked sockets. This is only for
  * the daemon's own endpoint lookups; user traffic goes to the forwarder in
- * mw/dns.h once the system is pointed at it (M4.2). Returns MW_ERR_IO when
- * nothing answers; *count is then 0. */
+ * mw/dns.h once the system is pointed at it (M4.2). All nameservers and
+ * A/AAAA attempts share one bounded (~2s) query deadline, so a slow or
+ * trickling server cannot stall the caller indefinitely. Returns MW_ERR_IO
+ * when nothing answers; *count is then 0. */
 mw_err mw_dns_query(const char *host, char addrs[][MW_DNS_ADDR_MAX],
                     size_t max, size_t *count);
 

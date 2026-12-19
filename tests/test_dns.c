@@ -16,6 +16,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef MW_TEST_TMP_DIR
@@ -101,10 +102,18 @@ static size_t make_query(unsigned char *b, unsigned id)
     return make_named_query(b, id, "a.test");
 }
 
-/* Forked fake upstream: read one datagram on fd, answer with the same message
- * marked as a response, then exit. flip_id corrupts the transaction ID so the
- * forwarder must reject it. */
-static pid_t fake_upstream(int fd, int flip_id)
+static unsigned long long mono_ms(void)
+{
+    struct timespec ts;
+
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000ULL +
+           (unsigned long long)ts.tv_nsec / 1000000ULL;
+}
+
+/* Forked fake upstream: mode 0 answers validly, 1 corrupts the transaction
+ * ID, 2 stays silent and 3 sets a non-QUERY opcode. */
+static pid_t fake_upstream(int fd, int mode)
 {
     pid_t pid = fork();
 
@@ -124,10 +133,12 @@ static pid_t fake_upstream(int fd, int flip_id)
         n = recvfrom(fd, buf, sizeof buf, 0, (struct sockaddr *)&from,
                      &from_len);
 
-        if (n >= 12) {
+        if (n >= 12 && mode != 2) {
             buf[2] = (unsigned char)(buf[2] | 0x80);
-            if (flip_id)
+            if (mode == 1)
                 buf[0] = (unsigned char)(buf[0] ^ 0xff);
+            else if (mode == 3)
+                buf[2] = (unsigned char)(buf[2] | 0x08);
             (void)sendto(fd, buf, (size_t)n, 0, (struct sockaddr *)&from,
                          from_len);
         }
@@ -243,6 +254,33 @@ int main(void)
     MW_CHECK(wait_ok(pid));
     n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
     MW_CHECK(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+
+    /* A non-standard reply opcode is rejected by the shared validator. */
+    qlen = make_query(q, 0x1abc);
+    MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to, sizeof to) ==
+             (ssize_t)qlen);
+    pid = fake_upstream(up, 3);
+    MW_CHECK(mw_dns_handle(dns) == MW_ERR_PARSE);
+    MW_CHECK(wait_ok(pid));
+    n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+    MW_CHECK(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+
+    /* A silent UDP upstream is bounded by the per-query deadline. */
+    {
+        unsigned long long start, elapsed;
+
+        qlen = make_query(q, 0x2bcd);
+        MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                        sizeof to) == (ssize_t)qlen);
+        pid = fake_upstream(up, 2);
+        start = mono_ms();
+        MW_CHECK(mw_dns_handle(dns) == MW_ERR_TIMEOUT);
+        elapsed = mono_ms() - start;
+        MW_CHECK(elapsed < 5000);
+        MW_CHECK(wait_ok(pid));
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+    }
 
     /* Responses, short packets and oversized ones are dropped without being
      * forwarded: the fake upstream must never see them. */
@@ -417,6 +455,19 @@ int main(void)
         MW_CHECK(log.visits == 1 && log.mismatches == 2);
         MW_CHECK(strcmp(log.site, "new.test") == 0);
         MW_CHECK(strcmp(log.now_ip, "203.0.113.9") == 0);
+
+        /* A malformed upstream reply is not forwarded and does not record a
+         * new site visit. */
+        qlen = make_named_query(q, 0x4a4a, "badreply.test");
+        MW_CHECK(sendto(client, q, qlen, 0, (struct sockaddr *)&to,
+                        sizeof to) == (ssize_t)qlen);
+        pid = fake_upstream(up, 3);
+        MW_CHECK(mw_dns_handle(dns) == MW_ERR_PARSE);
+        MW_CHECK(wait_ok(pid));
+        n = recv(client, reply, sizeof reply, MSG_DONTWAIT);
+        MW_CHECK(n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+        MW_CHECK(log.visits == 1 && log.mismatches == 2);
+        MW_CHECK(strcmp(log.site, "new.test") == 0);
 
         /* The daemon's own hosts are exempt: forwarded despite the mismatch. */
         exempt[0] = "seen.test";

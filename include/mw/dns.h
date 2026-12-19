@@ -52,9 +52,12 @@ unsigned mw_dns_port(const mw_dns *dns);
 mw_err mw_dns_nameserver(const mw_dns *dns, char *out, size_t cap);
 
 /* Reads one pending datagram, forwards it, and sends the reply back to the
- * sender. Blocks for at most ~2s per query, so it is safe to call from the
- * poll loop. Invalid or oversized queries are dropped and count as success;
- * MW_ERR_TIMEOUT/IO means the upstream did not answer. */
+ * sender. Blocks for a bounded time per query (plain UDP and DoT share one
+ * ~2s deadline; DoH uses a 2s HTTP cap, plus its separate marked-DNS client
+ * bootstrap when the URL is a hostname), so it is safe to call from the poll
+ * loop. Invalid or oversized queries are dropped and count as success;
+ * MW_ERR_TIMEOUT/IO means the upstream did not answer, and malformed/short
+ * upstream replies return MW_ERR_PARSE without sending anything back. */
 mw_err mw_dns_handle(mw_dns *dns);
 
 /* Installs the resolver identity used to enforce site/domain rules

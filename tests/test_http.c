@@ -307,7 +307,8 @@ static void expect_dns_startup_fail(void)
     MW_CHECK(dns == NULL);
 }
 
-static int dot_send_query(mw_dns *dns, int *out_fd)
+static int send_dns_query(mw_dns *dns, const unsigned char *query,
+                          size_t qlen, int *out_fd)
 {
     int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     struct sockaddr_in to;
@@ -325,13 +326,32 @@ static int dot_send_query(mw_dns *dns, int *out_fd)
     if (port == 0 ||
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv) != 0 ||
         connect(fd, (struct sockaddr *)&to, sizeof to) != 0 ||
-        send(fd, dot_query, sizeof dot_query, 0) !=
-            (ssize_t)sizeof dot_query) {
+        send(fd, query, qlen, 0) != (ssize_t)qlen) {
         close(fd);
         return 0;
     }
     *out_fd = fd;
     return 1;
+}
+
+static int dot_send_query(mw_dns *dns, int *out_fd)
+{
+    return send_dns_query(dns, dot_query, sizeof dot_query, out_fd);
+}
+
+static void make_slow_dot_query(unsigned char *q)
+{
+    memcpy(q, dot_query, sizeof dot_query);
+    memcpy(q + 13, "slows", 5);
+}
+
+static unsigned long long mono_ms(void)
+{
+    struct timespec ts;
+
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000ULL +
+           (unsigned long long)ts.tv_nsec / 1000000ULL;
 }
 
 static void expect_dns_reply(const unsigned char *resp, ssize_t n)
@@ -430,6 +450,114 @@ static void expect_doh_fail(const char *ca, unsigned httpport)
     if (fd >= 0) {
         rc = mw_dns_handle(dns);
         MW_CHECK(rc != MW_OK);
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        pr = poll(&pfd, 1, 200);
+        MW_CHECK(pr == 0);
+        if (pr > 0)
+            (void)recv(fd, resp, sizeof resp, MSG_DONTWAIT);
+        close(fd);
+    }
+    mw_dns_close(dns);
+}
+
+static void expect_doh_reject(const char *ca, unsigned httpport,
+                              const char *path, mw_err expected)
+{
+    char url[160];
+    mw_dns *dns = NULL;
+    int fd = -1;
+    unsigned char resp[256];
+    struct pollfd pfd;
+    mw_err rc;
+    int pr;
+
+    MW_CHECK(setenv("SSL_CERT_FILE", ca, 1) == 0);
+    (void)snprintf(url, sizeof url, "https://127.0.0.1:%u%s", httpport,
+                   path);
+    MW_CHECK(mw_dns_open_doh("127.0.0.1:0", url, &dns) == MW_OK);
+    MW_CHECK(dns != NULL);
+    if (!dns)
+        return;
+    MW_CHECK(dot_send_query(dns, &fd) == 1);
+    if (fd >= 0) {
+        rc = mw_dns_handle(dns);
+        MW_CHECK(rc == expected);
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        pr = poll(&pfd, 1, 200);
+        MW_CHECK(pr == 0);
+        if (pr > 0)
+            (void)recv(fd, resp, sizeof resp, MSG_DONTWAIT);
+        close(fd);
+    }
+    mw_dns_close(dns);
+}
+
+static void expect_doh_timeout(const char *ca, unsigned httpport)
+{
+    char url[160];
+    mw_dns *dns = NULL;
+    int fd = -1;
+    unsigned char resp[256];
+    struct pollfd pfd;
+    unsigned long long start, elapsed;
+    mw_err rc;
+    int pr;
+
+    MW_CHECK(setenv("SSL_CERT_FILE", ca, 1) == 0);
+    (void)snprintf(url, sizeof url, "https://127.0.0.1:%u/slow", httpport);
+    MW_CHECK(mw_dns_open_doh("127.0.0.1:0", url, &dns) == MW_OK);
+    MW_CHECK(dns != NULL);
+    if (!dns)
+        return;
+    MW_CHECK(dot_send_query(dns, &fd) == 1);
+    if (fd >= 0) {
+        start = mono_ms();
+        rc = mw_dns_handle(dns);
+        elapsed = mono_ms() - start;
+        MW_CHECK(rc == MW_ERR_TIMEOUT);
+        MW_CHECK(elapsed < 5000);
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        pr = poll(&pfd, 1, 200);
+        MW_CHECK(pr == 0);
+        if (pr > 0)
+            (void)recv(fd, resp, sizeof resp, MSG_DONTWAIT);
+        close(fd);
+    }
+    mw_dns_close(dns);
+}
+
+static void expect_dot_slow(const char *ca, unsigned dotport)
+{
+    char spec[64];
+    unsigned char slow_query[sizeof dot_query];
+    mw_dns *dns = NULL;
+    int fd = -1;
+    unsigned char resp[256];
+    struct pollfd pfd;
+    unsigned long long start, elapsed;
+    mw_err rc;
+    int pr;
+
+    make_slow_dot_query(slow_query);
+    MW_CHECK(setenv("SSL_CERT_FILE", ca, 1) == 0);
+    (void)snprintf(spec, sizeof spec, "127.0.0.1:%u", dotport);
+    MW_CHECK(mw_dns_open_dot("127.0.0.1:0", spec, &dns) == MW_OK);
+    MW_CHECK(dns != NULL);
+    if (!dns)
+        return;
+    MW_CHECK(send_dns_query(dns, slow_query, sizeof slow_query, &fd) == 1);
+    if (fd >= 0) {
+        start = mono_ms();
+        rc = mw_dns_handle(dns);
+        elapsed = mono_ms() - start;
+        MW_CHECK(rc == MW_ERR_TIMEOUT);
+        MW_CHECK(elapsed < 5000);
         pfd.fd = fd;
         pfd.events = POLLIN;
         pfd.revents = 0;
@@ -895,6 +1023,12 @@ int main(int argc, char **argv)
         MW_CHECK(unsetenv("SSL_CERT_DIR") == 0);
         MW_CHECK(check_trusted(port, "/ip", buf, sizeof buf, &len));
         expect_doh_ok(ca_cert, port);
+        expect_doh_reject(ca_cert, port, "/doh-wrong-id", MW_ERR_PARSE);
+        expect_doh_reject(ca_cert, port, "/doh-no-qr", MW_ERR_PARSE);
+        expect_doh_reject(ca_cert, port, "/doh-bad-opcode", MW_ERR_PARSE);
+        expect_doh_reject(ca_cert, port, "/doh-short", MW_ERR_PARSE);
+        expect_doh_reject(ca_cert, port, "/doh-empty", MW_ERR_PARSE);
+        expect_doh_reject(ca_cert, port, "/doh-oversize", MW_ERR_RANGE);
         MW_CHECK(setenv("SSL_CERT_FILE", ca2_cert, 1) == 0);
         expect_doh_fail(ca2_cert, port);
         MW_CHECK(setenv("SSL_CERT_FILE", ca_cert, 1) == 0);
@@ -954,6 +1088,18 @@ int main(int argc, char **argv)
         MW_CHECK(started);
         if (started) {
             expect_dot_fail(ca_cert, dotport);
+            stop_server();
+        }
+    }
+
+    /* Slow DoH POST and slow-drip DoT are bounded by the forwarder deadline. */
+    {
+        int started = start_server(srv_cert, srv_key, &port, &dotport);
+
+        MW_CHECK(started);
+        if (started) {
+            expect_doh_timeout(ca_cert, port);
+            expect_dot_slow(ca_cert, dotport);
             stop_server();
         }
     }

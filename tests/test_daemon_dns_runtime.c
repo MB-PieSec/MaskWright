@@ -44,6 +44,45 @@ static void wait_ms(long ms)
         ;
 }
 
+static unsigned long long mono_ms(void)
+{
+    struct timespec ts;
+
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (unsigned long long)ts.tv_sec * 1000ULL +
+           (unsigned long long)ts.tv_nsec / 1000000ULL;
+}
+
+static size_t make_a_query(unsigned char *b, unsigned id)
+{
+    static const char name[] = "a.test";
+    size_t n = 12;
+    const char *p = name;
+
+    memset(b, 0, 12);
+    b[0] = (unsigned char)(id >> 8);
+    b[1] = (unsigned char)(id & 0xff);
+    b[2] = 0x01; /* recursion desired, a query */
+    b[5] = 1;    /* one question */
+    for (;;) {
+        const char *dot = strchr(p, '.');
+        size_t len = dot ? (size_t)(dot - p) : strlen(p);
+
+        b[n++] = (unsigned char)len;
+        memcpy(b + n, p, len);
+        n += len;
+        if (!dot)
+            break;
+        p = dot + 1;
+    }
+    b[n++] = 0;
+    b[n++] = 0;
+    b[n++] = 1; /* A */
+    b[n++] = 0;
+    b[n++] = 1; /* IN */
+    return n;
+}
+
 static int wait_listen(const char *socket_path)
 {
     int i;
@@ -708,6 +747,58 @@ int main(int argc, char **argv)
             MW_CHECK(bytes_contain(bbuf, (size_t)blen, "192.0.2.53"));
             MW_CHECK(!bytes_contain(bbuf, (size_t)blen, "DNS takeover"));
         }
+    }
+
+    /* Event-loop responsiveness (BUG-044): a query stuck on a silent upstream
+     * has a bounded total wait, and queued IPC still makes progress. */
+    {
+        struct sockaddr_in sa;
+        socklen_t slen = sizeof sa;
+        unsigned char query[64];
+        size_t qlen = make_a_query(query, 0x3456);
+        char upstream[64];
+        int fake, cli;
+        unsigned port;
+        unsigned long long start, elapsed;
+
+        fake = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        cli = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        MW_CHECK(fake >= 0 && cli >= 0);
+        if (fake >= 0 && cli >= 0) {
+            memset(&sa, 0, sizeof sa);
+            sa.sin_family = AF_INET;
+            sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            MW_CHECK(bind(fake, (struct sockaddr *)&sa, sizeof sa) == 0);
+            MW_CHECK(getsockname(fake, (struct sockaddr *)&sa, &slen) == 0);
+            port = ntohs(sa.sin_port);
+            MW_CHECK(snprintf(upstream, sizeof upstream, "127.0.0.1:%u",
+                               port) > 0);
+            MW_CHECK(set_dns(socket_path, 1, 1, "127.0.0.1:53",
+                             upstream) == 1);
+            MW_CHECK(connect(cli, (struct sockaddr *)&sa, sizeof sa) == 0);
+            MW_CHECK(sa.sin_port != htons(53));
+            memset(&sa, 0, sizeof sa);
+            sa.sin_family = AF_INET;
+            sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            sa.sin_port = htons(53);
+            MW_CHECK(connect(cli, (struct sockaddr *)&sa, sizeof sa) == 0);
+            MW_CHECK(send(cli, query, qlen, 0) == (ssize_t)qlen);
+            wait_ms(1000);
+            start = mono_ms();
+            MW_CHECK(dns_settings(socket_path, &reply) == 1);
+            elapsed = mono_ms() - start;
+            MW_CHECK(elapsed < 2500);
+            {
+                unsigned char resp[64];
+                ssize_t r = recv(cli, resp, sizeof resp, MSG_DONTWAIT);
+
+                MW_CHECK(r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK));
+            }
+        }
+        if (fake >= 0)
+            (void)close(fake);
+        if (cli >= 0)
+            (void)close(cli);
     }
 
     (void)kill(pid, SIGTERM);

@@ -14,6 +14,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdint.h>
@@ -27,21 +28,50 @@
 #define MW_DNS_NS_MAX       3
 #define MW_DNS_CONNECT_MS   800
 #define MW_DNS_IO_MS        1500
+#define MW_DNS_QUERY_BUDGET_MS 2000
 #define MW_DNS_QUERY_MAX    512
 #define MW_DNS_ANSWER_MAX   1400
 #define MW_DNS_TYPE_A       1
 #define MW_DNS_TYPE_AAAA    28
 
-static mw_err wait_fd(int fd, short events, int timeout_ms)
+static uint64_t mono_ms(void)
+{
+    struct timespec ts;
+
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
+        return 0;
+    return (uint64_t)ts.tv_sec * 1000u +
+           (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static int remaining_ms(uint64_t deadline, int *out)
+{
+    uint64_t now = mono_ms();
+    uint64_t rem;
+
+    if (now >= deadline)
+        return 0;
+    rem = deadline - now;
+    if (rem > (uint64_t)INT_MAX)
+        rem = (uint64_t)INT_MAX;
+    *out = (int)rem;
+    return 1;
+}
+
+static mw_err wait_fd(int fd, short events, int timeout_ms, uint64_t deadline)
 {
     struct pollfd pfd;
-    int r;
+    int r, rem;
 
     pfd.fd = fd;
     pfd.events = events;
-    pfd.revents = 0;
     for (;;) {
-        r = poll(&pfd, 1, timeout_ms);
+        if (!remaining_ms(deadline, &rem))
+            return MW_ERR_TIMEOUT;
+        if (timeout_ms < rem)
+            rem = timeout_ms;
+        pfd.revents = 0;
+        r = poll(&pfd, 1, rem);
         if (r < 0 && errno == EINTR)
             continue;
         if (r < 0)
@@ -52,7 +82,7 @@ static mw_err wait_fd(int fd, short events, int timeout_ms)
     }
 }
 
-static mw_err write_full(int fd, const void *buf, size_t len)
+static mw_err write_full(int fd, const void *buf, size_t len, uint64_t deadline)
 {
     const unsigned char *p = buf;
 
@@ -65,8 +95,10 @@ static mw_err write_full(int fd, const void *buf, size_t len)
             continue;
         }
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (wait_fd(fd, POLLOUT, MW_DNS_IO_MS) != MW_OK)
-                return MW_ERR_TIMEOUT;
+            mw_err rc = wait_fd(fd, POLLOUT, MW_DNS_IO_MS, deadline);
+
+            if (rc != MW_OK)
+                return rc;
             continue;
         }
         if (n < 0 && errno == EINTR)
@@ -76,7 +108,7 @@ static mw_err write_full(int fd, const void *buf, size_t len)
     return MW_OK;
 }
 
-static mw_err read_full(int fd, unsigned char *buf, size_t len)
+static mw_err read_full(int fd, unsigned char *buf, size_t len, uint64_t deadline)
 {
     size_t got = 0;
 
@@ -88,8 +120,10 @@ static mw_err read_full(int fd, unsigned char *buf, size_t len)
             continue;
         }
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-            if (wait_fd(fd, POLLIN, MW_DNS_IO_MS) != MW_OK)
-                return MW_ERR_TIMEOUT;
+            mw_err rc = wait_fd(fd, POLLIN, MW_DNS_IO_MS, deadline);
+
+            if (rc != MW_OK)
+                return rc;
             continue;
         }
         if (n < 0 && errno == EINTR)
@@ -108,19 +142,22 @@ static void mark_socket(int fd)
     (void)setsockopt(fd, SOL_SOCKET, SO_MARK, &mark, sizeof mark);
 }
 
-static mw_err connect_marked(int fd, const struct sockaddr *sa, socklen_t len)
+static mw_err connect_marked(int fd, const struct sockaddr *sa, socklen_t len,
+                             uint64_t deadline)
 {
     int flags = fcntl(fd, F_GETFL, 0);
     int err = 0;
     socklen_t elen = sizeof err;
+    mw_err rc;
 
     if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)
         return MW_ERR_IO;
     if (connect(fd, sa, len) != 0) {
         if (errno != EINPROGRESS)
             return MW_ERR_IO;
-        if (wait_fd(fd, POLLOUT, MW_DNS_CONNECT_MS) != MW_OK)
-            return MW_ERR_TIMEOUT;
+        rc = wait_fd(fd, POLLOUT, MW_DNS_CONNECT_MS, deadline);
+        if (rc != MW_OK)
+            return rc;
         if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) != 0 || err != 0)
             return MW_ERR_IO;
     }
@@ -314,7 +351,8 @@ static size_t resolv_servers(struct sockaddr_storage *ss, socklen_t *lens,
 
 static mw_err query_one(const struct sockaddr *ns, socklen_t nslen,
                         const unsigned char *q, size_t qlen,
-                        unsigned char *ans, size_t ans_cap, size_t *alen)
+                        unsigned char *ans, size_t ans_cap, size_t *alen,
+                        uint64_t deadline)
 {
     unsigned char frame[2 + MW_DNS_QUERY_MAX];
     unsigned char head[2];
@@ -329,16 +367,16 @@ static mw_err query_one(const struct sockaddr *ns, socklen_t nslen,
         return MW_ERR_IO;
     mark_socket(fd);
 
-    rc = connect_marked(fd, ns, nslen);
+    rc = connect_marked(fd, ns, nslen, deadline);
     if (rc != MW_OK)
         goto out;
     frame[0] = (unsigned char)(qlen >> 8);
     frame[1] = (unsigned char)(qlen & 0xff);
     memcpy(frame + 2, q, qlen);
-    rc = write_full(fd, frame, qlen + 2);
+    rc = write_full(fd, frame, qlen + 2, deadline);
     if (rc != MW_OK)
         goto out;
-    rc = read_full(fd, head, sizeof head);
+    rc = read_full(fd, head, sizeof head, deadline);
     if (rc != MW_OK)
         goto out;
     len = (size_t)(head[0] << 8 | head[1]);
@@ -346,7 +384,7 @@ static mw_err query_one(const struct sockaddr *ns, socklen_t nslen,
         rc = MW_ERR_RANGE;
         goto out;
     }
-    rc = read_full(fd, ans, len);
+    rc = read_full(fd, ans, len, deadline);
     if (rc != MW_OK)
         goto out;
     /* A reply for a different transaction is not ours to trust. */
@@ -380,6 +418,7 @@ mw_err mw_dns_query(const char *host, char addrs[][MW_DNS_ADDR_MAX],
     unsigned char ans[MW_DNS_ANSWER_MAX];
     size_t nns, i, t, got = 0;
     uint16_t id;
+    uint64_t deadline;
 
     if (!host || !addrs || max == 0 || !count)
         return MW_ERR_INVALID;
@@ -391,6 +430,7 @@ mw_err mw_dns_query(const char *host, char addrs[][MW_DNS_ADDR_MAX],
     if (nns == 0)
         return MW_ERR_IO;
     id = random_id();
+    deadline = mono_ms() + MW_DNS_QUERY_BUDGET_MS;
 
     /* IPv4 first: it is what most endpoints use. AAAA is the fallback for a
      * v6-only name. */
@@ -402,8 +442,10 @@ mw_err mw_dns_query(const char *host, char addrs[][MW_DNS_ADDR_MAX],
         for (i = 0; i < nns && got == 0; i++) {
             size_t alen = 0;
 
+            if (mono_ms() >= deadline)
+                break;
             if (query_one((const struct sockaddr *)&ns[i], lens[i], q, qlen,
-                          ans, sizeof ans, &alen) != MW_OK)
+                          ans, sizeof ans, &alen, deadline) != MW_OK)
                 continue;
             got = mw_dns_answer_addrs(ans, alen, addrs, max);
         }
