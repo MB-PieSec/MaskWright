@@ -2718,6 +2718,9 @@ static int decode_passphrase(const char *hex, char *out, size_t cap)
 {
     size_t len, i;
 
+    if (!out || cap == 0)
+        return 0;
+    mw_memzero(out, cap);
     if (!hex)
         return 0;
     len = strlen(hex);
@@ -2728,11 +2731,15 @@ static int decode_passphrase(const char *hex, char *out, size_t cap)
         int lo = hex_nibble(hex[i + 1]);
         int value;
 
-        if (hi < 0 || lo < 0)
+        if (hi < 0 || lo < 0) {
+            mw_memzero(out, cap);
             return 0;
+        }
         value = (hi << 4) | lo;
-        if (value < 0x20)
+        if (value < 0x20 || value >= 0x7f) {
+            mw_memzero(out, cap);
             return 0;
+        }
         out[i / 2] = (char)value;
     }
     out[len / 2] = '\0';
@@ -2750,6 +2757,7 @@ static void handle_history_pass(struct daemon *d, mw_ipc_conn *conn,
 
     if (!decode_passphrase(mw_json_str(req, "passphrase_hex"), pass,
                            sizeof pass)) {
+        mw_memzero(pass, sizeof pass);
         reply_error(d, conn, id, "bad passphrase encoding");
         return;
     }

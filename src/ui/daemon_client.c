@@ -39,6 +39,17 @@ static int call_daemon(const char *socket_path, const char *request,
     return ok == 1 ? 1 : -1;
 }
 
+/* Copies src into dst only if it fits (including the NUL). */
+static int copy_text(char *dst, size_t cap, const char *src)
+{
+    int n;
+
+    if (!dst || cap == 0 || !src)
+        return 0;
+    n = snprintf(dst, cap, "%s", src);
+    return n >= 0 && (size_t)n < cap;
+}
+
 int read_status(const char *socket_path, mw_json_obj *status)
 {
     static const char request[] = "{\"id\":1,\"cmd\":\"status\"}";
@@ -68,9 +79,10 @@ int read_events(const char *socket_path, char *events, size_t capacity)
     if (call_daemon(socket_path, request, 3, &parsed) != 1)
         return 0;
     value = mw_json_str(&parsed, "events");
-    if (!value)
+    if (!value || strlen(value) >= capacity)
         return 0;
-    return snprintf(events, capacity, "%s", value) >= 0;
+    memcpy(events, value, strlen(value) + 1);
+    return 1;
 }
 
 /* The unsafe-moments list (M5.11) is plain text, one period per line:
@@ -89,9 +101,10 @@ int read_unsafe_periods(const char *socket_path, char *periods,
     if (call_daemon(socket_path, request, 11, &parsed) != 1)
         return 0;
     value = mw_json_str(&parsed, "periods");
-    if (!value)
+    if (!value || strlen(value) >= capacity)
         return 0;
-    return snprintf(periods, capacity, "%s", value) >= 0;
+    memcpy(periods, value, strlen(value) + 1);
+    return 1;
 }
 
 /* Upper bound on pages, so a broken daemon can never loop forever. Each page
@@ -260,6 +273,7 @@ int read_settings(const char *socket_path, settings_state *settings,
 {
     static const char request[] = "{\"id\":4,\"cmd\":\"settings\"}";
     mw_json_obj parsed;
+    settings_state tmp;
     uint64_t interval = 0, count = 0, i;
     const char *value;
 
@@ -269,18 +283,21 @@ int read_settings(const char *socket_path, settings_state *settings,
         return 0;
 
     value = mw_json_str(&parsed, "interfaces");
-    if (!value || snprintf(settings->interfaces, sizeof settings->interfaces,
-                           "%s", value) < 0)
+    if (!value)
         return 0;
-
-    if (!load_form)
+    tmp = *settings;
+    if (!copy_text(tmp.interfaces, sizeof tmp.interfaces, value))
+        return 0;
+    if (!load_form) {
+        *settings = tmp;
         return 1;
+    }
     if (!mw_json_uint(&parsed, "interval", &interval) ||
         interval < MW_POLL_MIN_S || interval > MW_POLL_MAX_S ||
         !mw_json_uint(&parsed, "endpoint_count", &count) ||
         count > MW_ENDPOINT_MAX)
         return 0;
-    settings->interval = (double)interval;
+    tmp.interval = (double)interval;
     for (i = 0; i < MW_ENDPOINT_MAX; i++) {
         const char *url = NULL;
 
@@ -292,10 +309,11 @@ int read_settings(const char *socket_path, settings_state *settings,
             if (!url || strlen(url) >= MW_ENDPOINT_URL_MAX)
                 return 0;
         }
-        if (snprintf(settings->endpoints[i], sizeof settings->endpoints[i],
-                     "%s", url ? url : "") < 0)
+        if (!copy_text(tmp.endpoints[i], sizeof tmp.endpoints[i],
+                       url ? url : ""))
             return 0;
     }
+    *settings = tmp;
     return 1;
 }
 
@@ -387,6 +405,7 @@ int read_kill_switch_settings(const char *socket_path,
     static const char request[] =
         "{\"id\":6,\"cmd\":\"kill-switch-settings\"}";
     mw_json_obj parsed;
+    kill_switch_settings_state tmp;
     uint64_t enabled, allow_lan, allow_ipv6, count, auto_resume, i;
     uint64_t exempt_count;
     const char *value;
@@ -405,48 +424,47 @@ int read_kill_switch_settings(const char *socket_path,
         !mw_json_uint(&parsed, "auto_resume", &auto_resume) ||
         auto_resume > MW_KS_AUTO_RESUME_MAX)
         return 0;
-    settings->ok = 1;
-    if (!load_form)
+    if (!load_form) {
+        settings->ok = 1;
         return 1;
-    settings->enabled = (int)enabled;
-    settings->allow_lan = (int)allow_lan;
-    settings->allow_ipv6_tunnel = (int)allow_ipv6;
-    settings->pin_count = (size_t)count;
-    settings->auto_resume = (double)auto_resume;
+    }
+    tmp = *settings;
+    tmp.ok = 1;
+    tmp.enabled = (int)enabled;
+    tmp.allow_lan = (int)allow_lan;
+    tmp.allow_ipv6_tunnel = (int)allow_ipv6;
+    tmp.pin_count = (size_t)count;
+    tmp.auto_resume = (double)auto_resume;
     value = mw_json_str(&parsed, "expected");
-    if (!value)
-        return 0;
-    if (snprintf(settings->expected, sizeof settings->expected, "%s", value) < 0)
+    if (!value || !copy_text(tmp.expected, sizeof tmp.expected, value))
         return 0;
     for (i = 0; i < MW_NFT_MAX_PINS; i++) {
         char key[16];
 
-        settings->pins[i][0] = '\0';
+        tmp.pins[i][0] = '\0';
         if (i < count) {
             (void)snprintf(key, sizeof key, "pin%llu", (unsigned long long)i);
             value = mw_json_str(&parsed, key);
-            if (!value)
-                return 0;
-            if (snprintf(settings->pins[i], sizeof settings->pins[i], "%s", value) < 0)
+            if (!value ||
+                !copy_text(tmp.pins[i], sizeof tmp.pins[i], value))
                 return 0;
         }
     }
-    settings->exempt_count = (size_t)exempt_count;
+    tmp.exempt_count = (size_t)exempt_count;
     for (i = 0; i < MW_NFT_MAX_EXEMPT; i++) {
         char key[16];
 
-        settings->exempt[i][0] = '\0';
+        tmp.exempt[i][0] = '\0';
         if (i < exempt_count) {
             (void)snprintf(key, sizeof key, "exempt%llu",
                            (unsigned long long)i);
             value = mw_json_str(&parsed, key);
-            if (!value || !mw_nft_ifname_valid(value))
-                return 0;
-            if (snprintf(settings->exempt[i], sizeof settings->exempt[i],
-                         "%s", value) < 0)
+            if (!value || !mw_nft_ifname_valid(value) ||
+                !copy_text(tmp.exempt[i], sizeof tmp.exempt[i], value))
                 return 0;
         }
     }
+    *settings = tmp;
     return 1;
 }
 
@@ -549,6 +567,7 @@ int read_reconnect_settings(const char *socket_path,
 {
     static const char request[] = "{\"id\":35,\"cmd\":\"reconnect-settings\"}";
     mw_json_obj parsed;
+    reconnect_settings_state tmp;
     uint64_t enabled, argc, attempts, last_ok, last_age, i;
     const char *value;
 
@@ -563,28 +582,32 @@ int read_reconnect_settings(const char *socket_path,
         !mw_json_uint(&parsed, "last_ok", &last_ok) || last_ok > 1 ||
         !mw_json_uint(&parsed, "last_age", &last_age))
         return 0;
-    s->ok = 1;
-    if (!load_form)
+    if (!load_form) {
+        s->ok = 1;
         return 1;
-    s->enabled = (int)enabled;
-    s->attempts = (unsigned)attempts;
-    s->last_ok = (int)last_ok;
-    s->last_age = last_age;
-    s->command[0] = '\0';
+    }
+    tmp = *s;
+    tmp.ok = 1;
+    tmp.enabled = (int)enabled;
+    tmp.attempts = (unsigned)attempts;
+    tmp.last_ok = (int)last_ok;
+    tmp.last_age = last_age;
+    tmp.command[0] = '\0';
     for (i = 0; i < argc; i++) {
         char key[24];
-        size_t used = strlen(s->command);
+        size_t used = strlen(tmp.command);
         int n;
 
         (void)snprintf(key, sizeof key, "arg%llu", (unsigned long long)i);
         value = mw_json_str(&parsed, key);
         if (!value)
             return 0;
-        n = snprintf(s->command + used, sizeof s->command - used, "%s%s",
+        n = snprintf(tmp.command + used, sizeof tmp.command - used, "%s%s",
                      i == 0 ? "" : "\n", value);
-        if (n < 0 || (size_t)n >= sizeof s->command - used)
+        if (n < 0 || (size_t)n >= sizeof tmp.command - used)
             return 0;
     }
+    *s = tmp;
     return 1;
 }
 
@@ -642,6 +665,7 @@ int read_dns_settings(const char *socket_path, dns_settings_state *s,
 {
     static const char request[] = "{\"id\":7,\"cmd\":\"dns-settings\"}";
     mw_json_obj parsed;
+    dns_settings_state tmp;
     uint64_t enabled, mode, listening, takeover;
     uint64_t num;
     const char *value;
@@ -655,47 +679,53 @@ int read_dns_settings(const char *socket_path, dns_settings_state *s,
         !mw_json_uint(&parsed, "listening", &listening) || listening > 1 ||
         !mw_json_uint(&parsed, "takeover", &takeover) || takeover > 1)
         return 0;
-    s->ok = 1;
-    s->listening = (int)listening;
+    tmp = *s;
+    tmp.ok = 1;
+    tmp.listening = (int)listening;
     if (mw_json_uint(&parsed, "resolvconf_state", &num) && num <= 2)
-        s->resolvconf_state = (int)num;
+        tmp.resolvconf_state = (int)num;
     if (mw_json_uint(&parsed, "nm_state", &num) && num <= 4)
-        s->nm_state = (int)num;
+        tmp.nm_state = (int)num;
     if (mw_json_uint(&parsed, "resolved_state", &num) && num <= 4)
-        s->resolved_state = (int)num;
+        tmp.resolved_state = (int)num;
     if (mw_json_uint(&parsed, "takeover_active", &num) && num <= 1)
-        s->takeover_active = (int)num;
+        tmp.takeover_active = (int)num;
     value = mw_json_str(&parsed, "takeover_state");
     if (!value)
         value = "ok";
-    (void)snprintf(s->takeover_state, sizeof s->takeover_state, "%s", value);
+    if (!copy_text(tmp.takeover_state, sizeof tmp.takeover_state, value))
+        return 0;
     value = mw_json_str(&parsed, "active_config");
-    (void)snprintf(s->active_config, sizeof s->active_config, "%s",
-                   value ? value : "");
+    if (!copy_text(tmp.active_config, sizeof tmp.active_config,
+                   value ? value : ""))
+        return 0;
     value = mw_json_str(&parsed, "last_error");
-    (void)snprintf(s->last_error, sizeof s->last_error, "%s",
-                   value ? value : "");
-    if (!load_form)
+    if (!copy_text(tmp.last_error, sizeof tmp.last_error, value ? value : ""))
+        return 0;
+    if (!load_form) {
+        *s = tmp;
         return 1;
-    s->enabled = (int)enabled;
-    s->mode = (int)mode;
-    s->takeover = (int)takeover;
+    }
+    tmp.enabled = (int)enabled;
+    tmp.mode = (int)mode;
+    tmp.takeover = (int)takeover;
     if (mw_json_uint(&parsed, "requested_takeover", &num) && num <= 1)
-        s->requested_takeover = (int)num;
+        tmp.requested_takeover = (int)num;
     else
-        s->requested_takeover = (int)takeover;
+        tmp.requested_takeover = (int)takeover;
     value = mw_json_str(&parsed, "listen");
-    if (!value || snprintf(s->listen, sizeof s->listen, "%s", value) < 0)
+    if (!value || !copy_text(tmp.listen, sizeof tmp.listen, value))
         return 0;
     value = mw_json_str(&parsed, "upstream");
-    if (!value || snprintf(s->upstream, sizeof s->upstream, "%s", value) < 0)
+    if (!value || !copy_text(tmp.upstream, sizeof tmp.upstream, value))
         return 0;
     value = mw_json_str(&parsed, "doh");
-    if (!value || snprintf(s->doh, sizeof s->doh, "%s", value) < 0)
+    if (!value || !copy_text(tmp.doh, sizeof tmp.doh, value))
         return 0;
     value = mw_json_str(&parsed, "dot");
-    if (!value || snprintf(s->dot, sizeof s->dot, "%s", value) < 0)
+    if (!value || !copy_text(tmp.dot, sizeof tmp.dot, value))
         return 0;
+    *s = tmp;
     return 1;
 }
 
@@ -739,6 +769,7 @@ int read_geo_settings(const char *socket_path, geo_settings_state *s,
 {
     static const char request[] = "{\"id\":8,\"cmd\":\"geo-settings\"}";
     mw_json_obj parsed;
+    geo_settings_state tmp;
     uint64_t mode;
     const char *value;
 
@@ -748,16 +779,20 @@ int read_geo_settings(const char *socket_path, geo_settings_state *s,
         return 0;
     if (!mw_json_uint(&parsed, "mode", &mode) || mode > 2)
         return 0;
-    s->ok = 1;
-    if (!load_form)
+    if (!load_form) {
+        s->ok = 1;
         return 1;
-    s->mode = (int)mode;
+    }
+    tmp = *s;
+    tmp.ok = 1;
+    tmp.mode = (int)mode;
     value = mw_json_str(&parsed, "url");
-    if (!value || snprintf(s->url, sizeof s->url, "%s", value) < 0)
+    if (!value || !copy_text(tmp.url, sizeof tmp.url, value))
         return 0;
     value = mw_json_str(&parsed, "path");
-    if (!value || snprintf(s->path, sizeof s->path, "%s", value) < 0)
+    if (!value || !copy_text(tmp.path, sizeof tmp.path, value))
         return 0;
+    *s = tmp;
     return 1;
 }
 
@@ -801,6 +836,7 @@ int read_reputation_settings(const char *socket_path,
     static const char request[] =
         "{\"id\":37,\"cmd\":\"reputation-settings\"}";
     mw_json_obj parsed;
+    reputation_settings_state tmp;
     uint64_t enabled, checked, age, at, count, i;
     const char *value;
     int result;
@@ -817,35 +853,39 @@ int read_reputation_settings(const char *socket_path,
         (result = reputation_state_from_name(
                       mw_json_str(&parsed, "result"))) < 0)
         return 0;
-    s->ok = 1;
-    if (!load_form)
+    if (!load_form) {
+        s->ok = 1;
         return 1;
-    s->enabled = (int)enabled;
-    s->result = (mw_reputation_state)result;
-    s->checked = (int)checked;
-    s->last_age = age;
-    s->at = at;
-    s->sources[0] = '\0';
+    }
+    tmp = *s;
+    tmp.ok = 1;
+    tmp.enabled = (int)enabled;
+    tmp.result = (mw_reputation_state)result;
+    tmp.checked = (int)checked;
+    tmp.last_age = age;
+    tmp.at = at;
+    tmp.sources[0] = '\0';
     for (i = 0; i < count; i++) {
         char key[24];
-        size_t used = strlen(s->sources);
+        size_t used = strlen(tmp.sources);
         int n;
 
         (void)snprintf(key, sizeof key, "url%llu", (unsigned long long)i);
         value = mw_json_str(&parsed, key);
         if (!value)
             return 0;
-        n = snprintf(s->sources + used, sizeof s->sources - used, "%s%s",
+        n = snprintf(tmp.sources + used, sizeof tmp.sources - used, "%s%s",
                      i == 0 ? "" : "\n", value);
-        if (n < 0 || (size_t)n >= sizeof s->sources - used)
+        if (n < 0 || (size_t)n >= sizeof tmp.sources - used)
             return 0;
     }
     value = mw_json_str(&parsed, "detail");
-    if (!value || snprintf(s->detail, sizeof s->detail, "%s", value) < 0)
+    if (!value || !copy_text(tmp.detail, sizeof tmp.detail, value))
         return 0;
     value = mw_json_str(&parsed, "ip");
-    if (!value || snprintf(s->ip, sizeof s->ip, "%s", value) < 0)
+    if (!value || !copy_text(tmp.ip, sizeof tmp.ip, value))
         return 0;
+    *s = tmp;
     return 1;
 }
 
@@ -1048,6 +1088,7 @@ int read_selftest_check(const char *socket_path, uint64_t index, int drill,
     mw_json_obj parsed;
     const char *name, *status, *title, *detail, *fix;
     uint64_t got_index, total;
+    mw_leak_check tmp;
     mw_leak_status st;
     int n;
 
@@ -1081,12 +1122,14 @@ int read_selftest_check(const char *socket_path, uint64_t index, int drill,
         st = MW_LEAK_SKIP;
     else
         return 0;
-    memset(check, 0, sizeof *check);
-    (void)snprintf(check->name, sizeof check->name, "%s", name);
-    check->status = st;
-    (void)snprintf(check->title, sizeof check->title, "%s", title);
-    (void)snprintf(check->detail, sizeof check->detail, "%s", detail);
-    (void)snprintf(check->fix, sizeof check->fix, "%s", fix);
+    memset(&tmp, 0, sizeof tmp);
+    if (!copy_text(tmp.name, sizeof tmp.name, name) ||
+        !copy_text(tmp.title, sizeof tmp.title, title) ||
+        !copy_text(tmp.detail, sizeof tmp.detail, detail) ||
+        !copy_text(tmp.fix, sizeof tmp.fix, fix))
+        return 0;
+    tmp.status = st;
+    *check = tmp;
     *count = total;
     return 1;
 }
@@ -1239,17 +1282,21 @@ int read_mismatch(const char *socket_path, site_mismatch *mismatch)
     seen_where = mw_json_str(&reply, "seen_where");
     now_ip = mw_json_str(&reply, "now_ip");
     now_where = mw_json_str(&reply, "now_where");
-    mismatch->seq = seq;
-    (void)snprintf(mismatch->site, sizeof mismatch->site, "%s",
-                   site ? site : "");
-    (void)snprintf(mismatch->seen_ip, sizeof mismatch->seen_ip, "%s",
-                   seen_ip ? seen_ip : "");
-    (void)snprintf(mismatch->seen_where, sizeof mismatch->seen_where, "%s",
-                   seen_where ? seen_where : "");
-    (void)snprintf(mismatch->now_ip, sizeof mismatch->now_ip, "%s",
-                   now_ip ? now_ip : "");
-    (void)snprintf(mismatch->now_where, sizeof mismatch->now_where, "%s",
-                   now_where ? now_where : "");
+    {
+        site_mismatch tmp = *mismatch;
+
+        tmp.seq = seq;
+        if (!copy_text(tmp.site, sizeof tmp.site, site ? site : "") ||
+            !copy_text(tmp.seen_ip, sizeof tmp.seen_ip,
+                       seen_ip ? seen_ip : "") ||
+            !copy_text(tmp.seen_where, sizeof tmp.seen_where,
+                       seen_where ? seen_where : "") ||
+            !copy_text(tmp.now_ip, sizeof tmp.now_ip, now_ip ? now_ip : "") ||
+            !copy_text(tmp.now_where, sizeof tmp.now_where,
+                       now_where ? now_where : ""))
+            return 0;
+        *mismatch = tmp;
+    }
     return 1;
 }
 
@@ -1280,10 +1327,12 @@ static int history_call(const char *socket_path, const char *cmd,
                  "{\"id\":%llu,\"cmd\":\"%s\",\"passphrase_hex\":\"%s\"}",
                  (unsigned long long)id, cmd, hex);
     if (n < 0 || (size_t)n >= sizeof request)
-        return 0;
-    n = send_control(socket_path, request, id);
+        n = 0;
+    else
+        n = send_control(socket_path, request, id);
     /* The encoded passphrase is still on this stack frame; do not leave it
-     * behind for a core dump or a later reuse of the memory. */
+     * behind for a core dump or a later reuse of the memory. Every path
+     * after hex encoding reaches this single cleanup. */
     mw_memzero(request, sizeof request);
     mw_memzero(hex, sizeof hex);
     return n;
@@ -1430,6 +1479,7 @@ int read_tz_status(const char *socket_path, tz_state *s, int load_form)
 {
     static const char request[] = "{\"id\":22,\"cmd\":\"tz-status\"}";
     mw_json_obj parsed;
+    tz_state tmp;
     uint64_t readable, changed, revert_on_exit, follow_profile;
     const char *value;
 
@@ -1444,22 +1494,24 @@ int read_tz_status(const char *socket_path, tz_state *s, int load_form)
         !mw_json_uint(&parsed, "follow_profile", &follow_profile) ||
         follow_profile > 1)
         return 0;
-    s->ok = 1;
-    s->readable = (int)readable;
-    s->changed = (int)changed;
+    tmp = *s;
+    tmp.ok = 1;
+    tmp.readable = (int)readable;
+    tmp.changed = (int)changed;
     value = mw_json_str(&parsed, "original");
-    if (!value || snprintf(s->original, sizeof s->original, "%s", value) < 0)
+    if (!value || !copy_text(tmp.original, sizeof tmp.original, value))
         return 0;
     value = mw_json_str(&parsed, "applied");
-    if (!value || snprintf(s->applied, sizeof s->applied, "%s", value) < 0)
+    if (!value || !copy_text(tmp.applied, sizeof tmp.applied, value))
         return 0;
     value = mw_json_str(&parsed, "current");
-    if (!value || snprintf(s->current, sizeof s->current, "%s", value) < 0)
+    if (!value || !copy_text(tmp.current, sizeof tmp.current, value))
         return 0;
     if (load_form) {
-        s->revert_on_exit = (int)revert_on_exit;
-        s->follow_profile = (int)follow_profile;
+        tmp.revert_on_exit = (int)revert_on_exit;
+        tmp.follow_profile = (int)follow_profile;
     }
+    *s = tmp;
     return 1;
 }
 

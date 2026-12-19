@@ -201,6 +201,20 @@ sequence number, while allow/remember late no-ops are preserved. The resolver ex
 exemption now share one collector, including configured reputation source hosts
 when enabled plus requested and active DNS DoH/DoT hosts.
 
+Updated 2026-12-19 for Batch S (awaiting confirmation):
+The Event log page keeps the newest 24 non-empty lines of the daemon tail
+(skipping oldest overflow) instead of the oldest 24. `MW_UI_WINDOW_SIZE` is
+guarded alongside `MW_UI_DEMO_STATE` by `#ifndef NDEBUG` so Release builds
+ignore both debug-only UI env vars. Demo `fill_profiles` only populates the
+second profile when count >= 2. `decode_passphrase` rejects bytes >= 0x7f as
+well as controls and wipes the destination on decode failure; the UI
+`history_call` wipes hex/request buffers on every exit after encoding
+(including snprintf failure/truncation). UI IPC readers reject truncated
+replies and validate into temporary state before committing, so malformed
+replies leave live settings/mismatch state untouched; `read_selftest_check`,
+`read_tz_status` and `read_reputation_settings` follow the same transactional
+pattern.
+
 Updated 2026-12-19 for Batch R (awaiting confirmation):
 Extension manifest/background `configure_file` calls use `@ONLY`, preserving
 JS template literals in generated files. The Chromium extension manifest
@@ -794,8 +808,8 @@ No CLI arguments used. Environment variables:
 - `MW_UI_DEMO_STATE` (debug builds only): one of the 50 demo state names in
   §1; unknown prints `unknown MW_UI_DEMO_STATE: <name>` and exits 1. In demo
   mode no daemon socket is opened.
-- `MW_UI_WINDOW_SIZE`: `"WxH"`, 900..4096 each, default 1100x720; invalid
-  ignored.
+- `MW_UI_WINDOW_SIZE` (debug builds only): `"WxH"`, 900..4096 each, default
+  1100x720; invalid ignored.
 - CUI library env vars observed in use: `CUI_THEME` (`dark`/`light`),
   `CUI_ACCENT`, `CUI_RENDERER` (`software`, `gpu`, `opengl`, backend name),
   `CUI_GPU`, `CUI_SCALE`, `CUI_SCREENSHOT`, `CUI_SCREENSHOT_FRAMES`.

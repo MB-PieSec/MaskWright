@@ -171,6 +171,8 @@ static void fill_profiles(dashboard_state *d, int count)
     (void)snprintf(p->tz, sizeof p->tz, "%s", "Europe/Amsterdam");
     (void)snprintf(p->locale, sizeof p->locale, "%s", "nl-NL,en");
 
+    if (count < 2)
+        return;
     p = &d->profiles.set.items[1];
     (void)snprintf(p->name, sizeof p->name, "%s", "united-states");
     (void)snprintf(p->expect_ip, sizeof p->expect_ip, "%s", "198.51.100.7");

@@ -85,9 +85,10 @@ static cui_log_level level_of(const char *level)
 }
 
 /* Rebuilds the log console buffer from the daemon's current tail text.
- * The text is up to MW_JSON_STR_MAX/2 raw bytes (capped to 24 lines), so the
- * buffer is rebuilt from scratch on every refresh instead of diffed; the
- * console owns the view state across rebuilds. */
+ * The text is up to MW_JSON_STR_MAX/2 raw bytes; when it holds more than the
+ * 24-line console budget the oldest lines are skipped so the newest events
+ * stay visible. The buffer is rebuilt from scratch on every refresh instead
+ * of diffed; the console owns the view state across rebuilds. */
 /* The console's Clear button empties the buffer CUI owns, but the daemon's
  * tail is re-fetched here every frame, so cleared lines would reappear on
  * the next frame. fill_log keeps a copy of the last tail it showed; when
@@ -105,7 +106,8 @@ static void fill_log(cui_ctx *ui, dashboard_state *dashboard)
                                     sizeof(cui_log_buffer));
     char work[MW_JSON_STR_MAX];
     char *line;
-    size_t count = 0;
+    size_t count = 0, total = 0, skip = 0;
+    const char *scan;
 
     if (!log) {
         /* cui_state allocates; on the (never expected) failure the page
@@ -121,6 +123,21 @@ static void fill_log(cui_ctx *ui, dashboard_state *dashboard)
     cui_log_init(log, lines, (int)(sizeof lines / sizeof lines[0]), text,
                  sizeof text);
     (void)snprintf(work, sizeof work, "%s", dashboard->events);
+    /* Count non-empty lines first, then skip the oldest overflow so the
+     * newest MW_UI_MAX_EVENT_LINES remain. */
+    scan = work;
+    while (*scan) {
+        const char *nl = strchr(scan, '\n');
+        size_t len = nl ? (size_t)(nl - scan) : strlen(scan);
+
+        if (len > 0)
+            total++;
+        if (!nl)
+            break;
+        scan = nl + 1;
+    }
+    if (total > MW_UI_MAX_EVENT_LINES)
+        skip = total - MW_UI_MAX_EVENT_LINES;
     line = work;
     while (line && *line && count < MW_UI_MAX_EVENT_LINES) {
         char *nl = strchr(line, '\n');
@@ -128,13 +145,17 @@ static void fill_log(cui_ctx *ui, dashboard_state *dashboard)
         if (nl)
             *nl = '\0';
         if (line[0]) {
-            if (parse_line(line, &stamp, &level, &message)) {
-                cui_log_append_text(log, level_of(level),
-                                    stamp_seconds(stamp), message, -1);
+            if (skip > 0) {
+                skip--;
             } else {
-                cui_log_append_text(log, CUI_LOG_INFO, 0.0, line, -1);
+                if (parse_line(line, &stamp, &level, &message)) {
+                    cui_log_append_text(log, level_of(level),
+                                        stamp_seconds(stamp), message, -1);
+                } else {
+                    cui_log_append_text(log, CUI_LOG_INFO, 0.0, line, -1);
+                }
+                count++;
             }
-            count++;
         }
         if (!nl)
             break;

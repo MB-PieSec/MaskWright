@@ -1372,11 +1372,35 @@ int main(int argc, char **argv)
         MW_CHECK(history_status(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "locked", &value) && value == 1);
 
-        /* Malformed hex is rejected before any decryption. */
+        /* Malformed hex is rejected before any decryption; non-text bytes
+         * (DEL and high bytes) are refused by decode_passphrase too. */
         MW_CHECK(send_json(socket_path,
                            "{\"id\":14,\"cmd\":\"unlock-history\","
                            "\"passphrase_hex\":\"abc\"}",
                            14, &reply) == -1);
+        {
+            const char *err = mw_json_str(&reply, "error");
+
+            MW_CHECK(err && strcmp(err, "bad passphrase encoding") == 0);
+        }
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":14,\"cmd\":\"unlock-history\","
+                           "\"passphrase_hex\":\"7465737420706173737068726173657f\"}",
+                           14, &reply) == -1);
+        {
+            const char *err = mw_json_str(&reply, "error");
+
+            MW_CHECK(err && strcmp(err, "bad passphrase encoding") == 0);
+        }
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":15,\"cmd\":\"create-history\","
+                           "\"passphrase_hex\":\"74657374207061737370687261736580\"}",
+                           15, &reply) == -1);
+        {
+            const char *err = mw_json_str(&reply, "error");
+
+            MW_CHECK(err && strcmp(err, "bad passphrase encoding") == 0);
+        }
         MW_CHECK(send_json(socket_path,
                            "{\"id\":14,\"cmd\":\"unlock-history\"}",
                            14, &reply) == -1);

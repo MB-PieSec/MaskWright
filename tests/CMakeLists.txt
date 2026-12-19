@@ -303,6 +303,16 @@ target_compile_definitions(test_history_ui PRIVATE
     MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME history_ui COMMAND test_history_ui)
 
+add_executable(test_demo test_demo.c)
+target_link_libraries(test_demo PRIVATE mw_common mw_hardening cui::cui)
+add_test(NAME demo COMMAND test_demo)
+
+add_executable(test_ui_readers test_ui_readers.c)
+target_link_libraries(test_ui_readers PRIVATE mw_common mw_hardening cui::cui)
+target_compile_definitions(test_ui_readers PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
+add_test(NAME ui_readers COMMAND test_ui_readers)
+
 add_executable(test_profiles_ui test_profiles_ui.c)
 target_link_libraries(test_profiles_ui PRIVATE mw_common mw_hardening cui::cui)
 target_compile_definitions(test_profiles_ui PRIVATE

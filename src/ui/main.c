@@ -38,6 +38,7 @@ static void apply_appearance(cui_app *app, cui_ctx *ui,
     }
 }
 
+#ifndef NDEBUG
 /* Harness-only window size, "1280x800". The screenshot script uses it for
  * the wide and minimum-size captures; invalid values keep the default. */
 static int window_size(const char *value, int *width, int *height)
@@ -53,6 +54,7 @@ static int window_size(const char *value, int *width, int *height)
     *height = h;
     return 1;
 }
+#endif
 
 int main(void)
 {
@@ -72,8 +74,8 @@ int main(void)
 
 #ifndef NDEBUG
     demo = getenv("MW_UI_DEMO_STATE");
-#endif
     (void)window_size(getenv("MW_UI_WINDOW_SIZE"), &width, &height);
+#endif
 
     if (mw_ipc_default_path(socket_path, sizeof socket_path) != MW_OK)
         return 1;

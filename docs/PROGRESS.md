@@ -144,6 +144,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Fix-O | Fix batch O: extension Date/toLocale semantics, Firefox manifest permissions, mode-gated Accept-Language (BUG-065/063/064/066) | confirmed |
 | Fix-P | Fix batch P: live WebRTC mode refresh, one-shot message relays, native timeout, serialized dNR rule sync (BUG-067/068/069/070) | confirmed |
 | Fix-R | Fix batch R: extension @ONLY, Chromium key/id, desktop entry + icon, Chrome/Chromium manifests, logrotate (BUG-022/076/077/078/080) | confirmed |
+| Fix-S | Fix batch S: event-log newest lines, debug-only window env, demo guard, passphrase wipe/validation, transactional UI IPC readers (BUG-060/061/062/026/027/039) | confirmed |
 | Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | confirmed |
 | Fix-B1 | Batch B rework 1: daemon-reload, ProtectSystem decision, deb test (BUG-111..115) | confirmed |
 | Fix-B2 | Batch B rework 2: strict deb inspection, anchored order checks, owner-confirmed decisions (BUG-116/117) | confirmed |
@@ -199,6 +200,7 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 | Batch O | confirmed |
 | Batch P | confirmed |
 | Batch R | confirmed |
+| Batch S | confirmed |
 
 ## Open decisions
 

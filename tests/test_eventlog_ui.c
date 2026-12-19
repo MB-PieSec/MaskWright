@@ -129,6 +129,40 @@ int main(void)
     d.events_ok = 0;
     frames(ui, &d, 3);
 
+    /* BUG-060: a tail with more than the 24-line console budget keeps the
+     * newest lines, not the oldest ones. */
+    {
+        char tail[4096];
+        size_t used = 0;
+        int i;
+
+        memset(&d, 0, sizeof d);
+        d.events_ok = 1;
+        d.events_checked = 1;
+        for (i = 1; i <= 30; i++) {
+            int n = snprintf(tail + used, sizeof tail - used,
+                             "2026-03-14T09:12:%02dZ INFO  event %02d\n",
+                             i % 60, i);
+            CHECK(n > 0 && (size_t)n < sizeof tail - used);
+            used += (size_t)n;
+        }
+        (void)snprintf(d.events, sizeof d.events, "%s", tail);
+        frames(ui, &d, 3);
+        {
+            cui_log_buffer *log = cui_state(
+                ui, cui_make_id(ui, "events-log"), sizeof(cui_log_buffer));
+            const char *first = NULL, *last = NULL;
+
+            CHECK(log != NULL && log->count == MW_UI_MAX_EVENT_LINES);
+            if (log && log->count == MW_UI_MAX_EVENT_LINES) {
+                cui_log_get(log, 0, &first);
+                cui_log_get(log, log->count - 1, &last);
+                CHECK(first && strcmp(first, "event 07") == 0);
+                CHECK(last && strcmp(last, "event 30") == 0);
+            }
+        }
+    }
+
     /* Export against an unreachable daemon fails cleanly: no file, no
      * leftover temp (M5.10 must never leave a silent partial export). */
     CHECK(export_events("/tmp/no-such-socket",
