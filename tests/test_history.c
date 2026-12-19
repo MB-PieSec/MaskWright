@@ -25,38 +25,52 @@ static size_t file_size(const char *path)
 
 /* Flips the last byte of the ciphertext, which breaks the whole
  * secretstream message but leaves the magic readable. */
-static void corrupt_byte(const char *path)
+static int corrupt_byte(const char *path)
 {
     unsigned char byte = 0;
     int fd = open(path, O_RDWR | O_CLOEXEC);
+    int ok = 0;
 
     if (fd < 0)
-        return;
+        return 0;
     if (lseek(fd, -1, SEEK_END) >= 0 && read(fd, &byte, 1) == 1) {
         byte ^= 0x01;
-        (void)lseek(fd, -1, SEEK_END);
-        if (write(fd, &byte, 1) != 1) {
-            /* best-effort corruption helper; nothing to report */
-        }
+        if (lseek(fd, -1, SEEK_END) >= 0 && write(fd, &byte, 1) == 1)
+            ok = 1;
     }
-    (void)close(fd);
+    if (close(fd) != 0)
+        ok = 0;
+    return ok;
 }
 
-static void copy_file(const char *from, const char *to)
+static int copy_file(const char *from, const char *to)
 {
     char buf[4096];
     int in = open(from, O_RDONLY | O_CLOEXEC);
     int out = open(to, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     ssize_t n;
+    int ok = 1;
 
-    if (in < 0 || out < 0)
-        return;
-    while ((n = read(in, buf, sizeof buf)) > 0) {
-        if (write(out, buf, (size_t)n) < 0)
-            break;
+    if (in < 0 || out < 0) {
+        if (in >= 0)
+            (void)close(in);
+        if (out >= 0)
+            (void)close(out);
+        return 0;
     }
-    (void)close(in);
-    (void)close(out);
+    while ((n = read(in, buf, sizeof buf)) > 0) {
+        if (write(out, buf, (size_t)n) < 0) {
+            ok = 0;
+            break;
+        }
+    }
+    if (n < 0)
+        ok = 0;
+    if (close(in) != 0)
+        ok = 0;
+    if (close(out) != 0)
+        ok = 0;
+    return ok;
 }
 
 int main(void)
@@ -67,6 +81,14 @@ int main(void)
     int i;
 
     (void)unlink(TEST_FILE);
+
+    /* NULL arguments are refused before touching any file. */
+    MW_CHECK(mw_history_open(NULL, "x") == MW_ERR_INVALID);
+    MW_CHECK(mw_history_open(&h, NULL) == MW_ERR_INVALID);
+    MW_CHECK(mw_history_create(NULL, passphrase) == MW_ERR_INVALID);
+    MW_CHECK(mw_history_unlock(NULL, passphrase) == MW_ERR_INVALID);
+    MW_CHECK(mw_history_lock(NULL) == MW_ERR_INVALID);
+    MW_CHECK(mw_history_save(NULL) == MW_ERR_INVALID);
 
     /* A missing file is not an error until an unlock is attempted. */
     MW_CHECK(mw_history_open(&h, TEST_FILE) == MW_OK);
@@ -104,6 +126,9 @@ int main(void)
     MW_CHECK(mw_history_put(&h, "bad\nhost", "") == MW_ERR_INVALID);
     MW_CHECK(mw_history_put(&h, "bad\thost", "") == MW_ERR_INVALID);
     MW_CHECK(mw_history_put(&h, "", "") == MW_ERR_INVALID);
+    MW_CHECK(mw_history_put(&h, "example.com", "bad\nip") ==
+             MW_ERR_INVALID);
+    MW_CHECK(mw_history_put(&h, "example.com", "bad ip") == MW_ERR_INVALID);
 
     /* Forget drops one record (M7.4); wipe drops the rest but keeps the key so
      * the empty store can still be saved. */
@@ -165,8 +190,8 @@ int main(void)
         char corrupt[256];
 
         (void)snprintf(corrupt, sizeof corrupt, "%s.bad", TEST_FILE);
-        copy_file(TEST_FILE, corrupt);
-        corrupt_byte(corrupt);
+        MW_CHECK(copy_file(TEST_FILE, corrupt));
+        MW_CHECK(corrupt_byte(corrupt));
         MW_CHECK(mw_history_lock(&h) == MW_OK);
         MW_CHECK(mw_history_open(&h, corrupt) == MW_OK);
         MW_CHECK(mw_history_unlock(&h, passphrase) == MW_ERR_INVALID);
@@ -180,7 +205,7 @@ int main(void)
         int fd;
 
         (void)snprintf(cut, sizeof cut, "%s.cut", TEST_FILE);
-        copy_file(TEST_FILE, cut);
+        MW_CHECK(copy_file(TEST_FILE, cut));
         fd = open(cut, O_WRONLY | O_TRUNC | O_CLOEXEC);
         if (fd >= 0)
             (void)close(fd);
@@ -188,6 +213,26 @@ int main(void)
         MW_CHECK(mw_history_open(&h, cut) == MW_OK);
         MW_CHECK(mw_history_unlock(&h, passphrase) == MW_ERR_PARSE);
         (void)unlink(cut);
+    }
+
+    /* A wrong magic is rejected even when the length is valid. */
+    {
+        char badmagic[256];
+        int fd;
+
+        (void)snprintf(badmagic, sizeof badmagic, "%s.magic", TEST_FILE);
+        MW_CHECK(copy_file(TEST_FILE, badmagic));
+        fd = open(badmagic, O_WRONLY | O_CLOEXEC);
+        MW_CHECK(fd >= 0);
+        if (fd >= 0) {
+            MW_CHECK(write(fd, "BADMAGIC", 8) == 8);
+            MW_CHECK(close(fd) == 0);
+        }
+        MW_CHECK(mw_history_lock(&h) == MW_OK);
+        MW_CHECK(mw_history_open(&h, badmagic) == MW_OK);
+        MW_CHECK(mw_history_unlock(&h, passphrase) == MW_ERR_PARSE);
+        MW_CHECK(!mw_history_unlocked(&h));
+        (void)unlink(badmagic);
     }
 
     /* A second create is refused: only an unlock can open an existing file. */
@@ -248,6 +293,10 @@ int main(void)
         MW_CHECK(mw_history_count(&tx) == 2);
         MW_CHECK(mw_history_wipe_save(&tx) == MW_ERR_IO);
         MW_CHECK(mw_history_count(&tx) == 2);
+        /* Direct save after unlock also fails without dropping memory. */
+        MW_CHECK(mw_history_save(&tx) == MW_ERR_IO);
+        MW_CHECK(mw_history_count(&tx) == 2);
+        MW_CHECK(mw_history_unlocked(&tx));
         (void)unlink(txdir);
         MW_CHECK(rename(txold, txdir) == 0);
 

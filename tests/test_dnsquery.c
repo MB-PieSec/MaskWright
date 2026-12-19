@@ -1,6 +1,29 @@
+#define _GNU_SOURCE
+
 #include "mw_test.h"
 #include <mw/dnsquery.h>
+#include <arpa/inet.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <net/if.h>
+#include <netinet/in.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
+#include <sys/mount.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#ifndef MW_TEST_TMP_DIR
+#error "MW_TEST_TMP_DIR must be defined by CMake"
+#endif
 
 /* Handcrafted DNS responses. The parser is the security-sensitive half here
  * (replies come from the network), so every case below is byte-exact. */
@@ -51,6 +74,220 @@ static size_t put_answer(unsigned char *b, size_t n, unsigned type,
 
 static unsigned char answer[512];
 static char addrs[MW_DNS_MAX_ADDRS][MW_DNS_ADDR_MAX];
+
+static int write_proc_text(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    size_t len = strlen(text), off = 0;
+
+    if (fd < 0)
+        return 0;
+    while (off < len) {
+        ssize_t n = write(fd, text + off, len - off);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0) {
+            (void)close(fd);
+            return 0;
+        }
+        off += (size_t)n;
+    }
+    return close(fd) == 0;
+}
+
+static int write_text_file(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    size_t len = strlen(text), off = 0;
+
+    if (fd < 0)
+        return 0;
+    while (off < len) {
+        ssize_t n = write(fd, text + off, len - off);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0) {
+            (void)close(fd);
+            return 0;
+        }
+        off += (size_t)n;
+    }
+    return close(fd) == 0;
+}
+
+static void wait_ms(long ms)
+{
+    struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
+        ;
+}
+
+static int tcp_dns_server(void)
+{
+    int s = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    struct sockaddr_in sa;
+    int one = 1;
+    int c;
+    unsigned char q[512], resp[512];
+    unsigned char hdr[2];
+    size_t got = 0;
+    size_t qlen;
+    size_t rlen;
+    ssize_t n;
+
+    if (s < 0)
+        return 1;
+    (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    memset(&sa, 0, sizeof sa);
+    sa.sin_family = AF_INET;
+    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    sa.sin_port = htons(53);
+    if (bind(s, (struct sockaddr *)&sa, sizeof sa) != 0 || listen(s, 4) != 0)
+        return 1;
+    c = accept(s, NULL, NULL);
+    if (c < 0)
+        return 1;
+    while (got < 2) {
+        n = recv(c, hdr + got, 2 - got, 0);
+        if (n <= 0)
+            return 1;
+        got += (size_t)n;
+    }
+    qlen = (size_t)(hdr[0] << 8 | hdr[1]);
+    if (qlen < 12 || qlen > sizeof q)
+        return 1;
+    got = 0;
+    while (got < qlen) {
+        n = recv(c, q + got, qlen - got, 0);
+        if (n <= 0)
+            return 1;
+        got += (size_t)n;
+    }
+    memcpy(resp, q, qlen);
+    resp[2] |= 0x80;
+    resp[6] = 0;
+    resp[7] = 1;
+    memcpy(resp + qlen, "\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c"
+                        "\x00\x04\xc0\x00\x02\x07", 16);
+    rlen = qlen + 16;
+    resp[0] = q[0];
+    resp[1] = q[1];
+    hdr[0] = (unsigned char)(rlen >> 8);
+    hdr[1] = (unsigned char)rlen;
+    if (send(c, hdr, 2, 0) != 2 || send(c, resp, rlen, 0) != (ssize_t)rlen)
+        return 1;
+    (void)close(c);
+    (void)close(s);
+    return 0;
+}
+
+/* Runs mw_dns_query against a loopback TCP DNS server in a private user,
+ * mount and network namespace with a temporary /etc/resolv.conf. 77 = skip. */
+static int query_success_child(const char *fakeetc, const char *fakerun)
+{
+    char map[64];
+    uid_t uid = getuid();
+    gid_t gid = getgid();
+    int n;
+    int s;
+    struct ifreq req;
+    pid_t pid;
+    mw_err rc;
+    size_t count = 99;
+    int status = 0;
+
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWNET) != 0) {
+        if (errno == EPERM || errno == EINVAL || errno == ENOSYS)
+            return 77;
+        return 1;
+    }
+    if (!write_proc_text("/proc/self/setgroups", "deny") &&
+        errno != ENOENT)
+        return 1;
+    n = snprintf(map, sizeof map, "%lu %lu 1\n", (unsigned long)uid,
+                 (unsigned long)uid);
+    if (n < 0 || (size_t)n >= sizeof map ||
+        !write_proc_text("/proc/self/uid_map", map))
+        return 1;
+    n = snprintf(map, sizeof map, "%lu %lu 1\n", (unsigned long)gid,
+                 (unsigned long)gid);
+    if (n < 0 || (size_t)n >= sizeof map ||
+        !write_proc_text("/proc/self/gid_map", map))
+        return 1;
+    if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0 ||
+        mount(fakeetc, "/etc", NULL, MS_BIND | MS_REC, NULL) != 0 ||
+        mount(fakerun, "/run", NULL, MS_BIND | MS_REC, NULL) != 0)
+        return 1;
+    s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0)
+        return 1;
+    memset(&req, 0, sizeof req);
+    (void)snprintf(req.ifr_name, sizeof req.ifr_name, "%s", "lo");
+    req.ifr_flags = IFF_UP | IFF_RUNNING;
+    if (ioctl(s, SIOCSIFFLAGS, &req) != 0) {
+        (void)close(s);
+        return 1;
+    }
+    (void)close(s);
+    pid = fork();
+    if (pid == 0)
+        _exit(tcp_dns_server());
+    if (pid < 0)
+        return 1;
+    wait_ms(150);
+    rc = mw_dns_query("a.test", addrs, MW_DNS_MAX_ADDRS, &count);
+    (void)kill(pid, SIGTERM);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    if (rc != MW_OK || count != 1 || strcmp(addrs[0], "192.0.2.7") != 0) {
+        fprintf(stderr, "dnsquery: tcp query rc=%d count=%zu addr=%s\n",
+                (int)rc, count, count ? addrs[0] : "(none)");
+        return 1;
+    }
+    return 0;
+}
+
+static void test_tcp_query_success(void)
+{
+    char tmpl[] = MW_TEST_TMP_DIR "/dnsquery-XXXXXX";
+    char fakeetc[PATH_MAX], fakerun[PATH_MAX], resolv[PATH_MAX + 64];
+    pid_t pid;
+    int status = 0;
+
+    if (!mkdtemp(tmpl)) {
+        fprintf(stderr, "dnsquery: cannot create temp dir\n");
+        mw_test_failures++;
+        return;
+    }
+    (void)snprintf(fakeetc, sizeof fakeetc, "%s/etc", tmpl);
+    (void)snprintf(fakerun, sizeof fakerun, "%s/run", tmpl);
+    (void)snprintf(resolv, sizeof resolv, "%s/resolv.conf", fakeetc);
+    if (mkdir(fakeetc, 0700) != 0 || mkdir(fakerun, 0700) != 0 ||
+        !write_text_file(resolv, "nameserver 127.0.0.1\n")) {
+        fprintf(stderr, "dnsquery: cannot prepare temp resolv.conf\n");
+        mw_test_failures++;
+        return;
+    }
+    pid = fork();
+    if (pid == 0)
+        _exit(query_success_child(fakeetc, fakerun));
+    MW_CHECK(pid > 0);
+    if (pid > 0) {
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+            ;
+        if (WIFEXITED(status) && WEXITSTATUS(status) == 77)
+            printf("dnsquery: SKIP TCP success path (private namespace unavailable)\n");
+        else
+            MW_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+    (void)unlink(resolv);
+    (void)rmdir(fakeetc);
+    (void)rmdir(fakerun);
+    (void)rmdir(tmpl);
+}
 
 int main(void)
 {
@@ -153,5 +390,6 @@ int main(void)
     MW_CHECK(mw_dns_query("a.test", addrs, 0, &count) == MW_ERR_INVALID);
     MW_CHECK(mw_dns_query("a.test", addrs, 1, NULL) == MW_ERR_INVALID);
 
+    test_tcp_query_success();
     return mw_test_failures ? 1 : 0;
 }

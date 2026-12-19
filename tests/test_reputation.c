@@ -1,3 +1,4 @@
+#define _POSIX_C_SOURCE 200809L
 /* IP reputation verdicts (M11.4 revision 2): the three reply shapes
  * (IPFighter score block, Scamalytics fraud score, plain clean/flagged
  * text), URL validation, and multi-source aggregation. Live answers are
@@ -5,6 +6,7 @@
  * the markup those pages actually served when this was written. */
 #include "mw_test.h"
 #include <mw/reputation.h>
+#include <stdlib.h>
 #include <string.h>
 
 static const char ipf_cleanc[] =
@@ -90,6 +92,19 @@ int main(void)
     body = "<div class=\"ipl-score-num good\">101%</div>";
     MW_CHECK(mw_reputation_parse(body, strlen(body), &r) == MW_OK);
     MW_CHECK(r.state == MW_REPUTATION_UNKNOWN && r.detail[0] == '\0');
+    body = "<div class=\"ipl-score-num good\">79%</div>";
+    MW_CHECK(mw_reputation_parse(body, strlen(body), &r) == MW_OK);
+    MW_CHECK(r.state == MW_REPUTATION_FLAGGED);
+    MW_CHECK_STR(r.detail, "IPFighter 79%");
+    body = "<div class=\"ipl-score-num good\">80%</div>";
+    MW_CHECK(mw_reputation_parse(body, strlen(body), &r) == MW_OK);
+    MW_CHECK(r.state == MW_REPUTATION_CLEAN);
+    MW_CHECK_STR(r.detail, "IPFighter 80%");
+    body = "<style>.ipl-score-num > .x {}</style>"
+           "<div class=\"ipl-score-num good\">90%</div>";
+    MW_CHECK(mw_reputation_parse(body, strlen(body), &r) == MW_OK);
+    MW_CHECK(r.state == MW_REPUTATION_CLEAN);
+    MW_CHECK_STR(r.detail, "IPFighter 90%");
     body = "<div class=\"ipl-score-num good\">100%</div>";
     MW_CHECK(mw_reputation_parse(body, strlen(body), &r) == MW_OK);
     MW_CHECK(r.state == MW_REPUTATION_CLEAN);
@@ -107,6 +122,31 @@ int main(void)
     MW_CHECK(mw_reputation_parse(sca_high, strlen(sca_high), &r) == MW_OK);
     MW_CHECK(r.state == MW_REPUTATION_FLAGGED);
     MW_CHECK_STR(r.detail, "Scamalytics fraud 87 (High Risk)");
+
+    /* Score/label conflicts, missing label fallback and Very High. */
+    body = "<div class=\"panel_title\">Medium Risk</div>"
+           "<div>Fraud Score: 10</div>";
+    MW_CHECK(mw_reputation_parse(body, strlen(body), &r) == MW_OK);
+    MW_CHECK(r.state == MW_REPUTATION_FLAGGED);
+    MW_CHECK_STR(r.detail, "Scamalytics fraud 10 (Medium Risk)");
+    body = "<div class=\"panel_title\">Low Risk</div>"
+           "<div>Fraud Score: 60</div>";
+    MW_CHECK(mw_reputation_parse(body, strlen(body), &r) == MW_OK);
+    MW_CHECK(r.state == MW_REPUTATION_FLAGGED);
+    MW_CHECK_STR(r.detail, "Scamalytics fraud 60 (Low Risk)");
+    body = "<div>Fraud Score: 10</div>";
+    MW_CHECK(mw_reputation_parse(body, strlen(body), &r) == MW_OK);
+    MW_CHECK(r.state == MW_REPUTATION_CLEAN);
+    MW_CHECK_STR(r.detail, "Scamalytics fraud 10 (Low Risk)");
+    body = "<div>Fraud Score: 50</div>";
+    MW_CHECK(mw_reputation_parse(body, strlen(body), &r) == MW_OK);
+    MW_CHECK(r.state == MW_REPUTATION_FLAGGED);
+    MW_CHECK_STR(r.detail, "Scamalytics fraud 50 (High Risk)");
+    body = "<div class=\"panel_title\">Very High Risk</div>"
+           "<div>Fraud Score: 0</div>";
+    MW_CHECK(mw_reputation_parse(body, strlen(body), &r) == MW_OK);
+    MW_CHECK(r.state == MW_REPUTATION_FLAGGED);
+    MW_CHECK_STR(r.detail, "Scamalytics fraud 0 (Very High Risk)");
 
     /* Plain-text convention still works for the owner's own endpoint. */
     body = "clean";
@@ -155,11 +195,22 @@ int main(void)
     MW_CHECK(mw_reputation_check(one, 1, "203.0.113.7", NULL) ==
              MW_ERR_INVALID);
 
-    /* ...and a refused connection is a failed check, not a verdict: the
-     * result is filled (unknown, ip recorded) and the error returned. */
-    MW_CHECK(mw_reputation_check(one, 1, "203.0.113.7", &r) != MW_OK);
-    MW_CHECK(r.state == MW_REPUTATION_UNKNOWN);
-    MW_CHECK_STR(r.ip, "203.0.113.7");
+    /* ...and a failing transport is a failed check, not a verdict: the
+     * result is filled (unknown, ip recorded) and the error returned. The
+     * trust-store override points at a missing file so this never connects. */
+    {
+        const char *old_ca = getenv("SSL_CERT_FILE");
+
+        MW_CHECK(setenv("SSL_CERT_FILE", "/no/such/reputation-ca.pem", 1) ==
+                 0);
+        MW_CHECK(mw_reputation_check(one, 1, "203.0.113.7", &r) != MW_OK);
+        MW_CHECK(r.state == MW_REPUTATION_UNKNOWN);
+        MW_CHECK_STR(r.ip, "203.0.113.7");
+        if (old_ca)
+            (void)setenv("SSL_CERT_FILE", old_ca, 1);
+        else
+            (void)unsetenv("SSL_CERT_FILE");
+    }
 
     return mw_test_failures ? 1 : 0;
 }

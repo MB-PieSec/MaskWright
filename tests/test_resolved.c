@@ -115,19 +115,28 @@ static void test_live_tables(void)
     size_t i;
     FILE *f = fopen("/proc/net/route", "r");
 
-    if (!f)
+    if (!f) {
+        printf("resolved: SKIP live /proc route tables (not readable here)\n");
         return;
+    }
     if (fread(v4buf, 1, sizeof v4buf - 1, f) == 0) {
-        /* empty route table; the scan below just finds nothing */
+        printf("resolved: SKIP live /proc/net/route (empty or unreadable)\n");
     }
     fclose(f);
     f = fopen("/proc/net/ipv6_route", "r");
     if (f) {
         if (fread(v6buf, 1, sizeof v6buf - 1, f) == 0) {
+            /* IPv6 may be absent or quiet; fixture tests cover the parser. */
         }
         fclose(f);
     }
+    if (v4buf[0] == '\0' && v6buf[0] == '\0') {
+        printf("resolved: SKIP live /proc route scan (no live tables)\n");
+        return;
+    }
     n = mw_resolved_scan(v4buf, v6buf, names, MW_RESOLVED_MAX_LINKS);
+    if (n == 0)
+        printf("resolved: SKIP live default-route check (no default routes in live tables)\n");
     for (i = 0; i < n; i++)
         MW_CHECK(if_nametoindex(names[i]) != 0);
 }

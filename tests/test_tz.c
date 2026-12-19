@@ -317,13 +317,19 @@ int main(void)
     MW_CHECK(mw_tz_capture(NULL) == MW_ERR_INVALID);
     MW_CHECK(!mw_tz_changed(NULL));
 
-    /* The real Linux backend reads this host's zone (or honestly reports that
-     * it cannot); whatever it returns must be a valid id. */
+    /* The zoneinfo tree is what mw_tz_validate checks; require it readable
+     * instead of assuming it, then make the host's real-backend outcome
+     * follow the actual /etc files rather than accepting either result. */
+    MW_CHECK(access("/usr/share/zoneinfo", R_OK | X_OK) == 0);
     rc = mw_tz_backend_linux.get(id, sizeof id);
-    if (rc == MW_OK)
-        MW_CHECK(mw_tz_validate(id) == MW_OK);
-    else
+    if (access("/etc/localtime", F_OK) == 0 ||
+        access("/etc/timezone", F_OK) == 0) {
+        MW_CHECK(rc == MW_OK);
+        if (rc == MW_OK)
+            MW_CHECK(mw_tz_validate(id) == MW_OK);
+    } else {
         MW_CHECK(rc == MW_ERR_NOTFOUND);
+    }
 
     if (mw_test_failures) {
         fprintf(stderr, "tz: %d check(s) failed\n", mw_test_failures);

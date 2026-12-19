@@ -33,6 +33,28 @@ int main(void)
     /* Escapes, including an escaped quote and slash. */
     MW_CHECK(parse("{\"s\":\"a\\\"b\\\\c\\/d\\n\\t\"}", &obj) == MW_OK);
     MW_CHECK_STR(mw_json_str(&obj, "s"), "a\"b\\c/d\n\t");
+    MW_CHECK(parse("{\"s\":\"\\b\\f\\r\"}", &obj) == MW_OK);
+    MW_CHECK_STR(mw_json_str(&obj, "s"), "\b\f\r");
+
+    /* Top-level non-objects are rejected. */
+    MW_CHECK(parse("[]", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("1", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("true", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("null", &obj) == MW_ERR_PARSE);
+    MW_CHECK(parse("\"string\"", &obj) == MW_ERR_PARSE);
+
+    /* Length-based API: embedded NUL is data, not an early terminator. */
+    {
+        const char embedded[] = "{\"s\":\"a\0b\"}";
+        const char trailing[] = "{\"a\":1}\0garbage";
+
+        MW_CHECK(mw_json_parse(embedded, sizeof embedded - 1, &obj) ==
+                 MW_ERR_PARSE);
+        MW_CHECK(mw_json_parse(trailing, sizeof trailing - 1, &obj) ==
+                 MW_ERR_PARSE);
+        MW_CHECK(mw_json_parse(trailing, 7, &obj) == MW_OK);
+        MW_CHECK(mw_json_uint(&obj, "a", &n) && n == 1);
+    }
 
     /* Duplicate keys are ambiguous: rejected. */
     MW_CHECK(parse("{\"a\":1,\"a\":2}", &obj) == MW_ERR_PARSE);

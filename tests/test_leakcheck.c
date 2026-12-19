@@ -25,6 +25,7 @@ static void healthy_input(mw_leak_input *in)
     (void)snprintf(in->expected, sizeof in->expected, "203.0.113.9");
     in->ks_enabled = 1;
     in->ks_state = "armed-ok";
+    in->fw_armed = 1;
     in->dns_up = 1;
     in->dns_takeover_active = 1;
     (void)snprintf(in->dns_upstream, sizeof in->dns_upstream, "10.0.0.1:53");
@@ -55,6 +56,7 @@ int main(void)
     MW_CHECK(checks[2].status == MW_LEAK_PASS); /* DNS */
     MW_CHECK(checks[3].status == MW_LEAK_PASS); /* timezone */
     MW_CHECK(checks[4].status == MW_LEAK_PASS); /* kill switch */
+    MW_CHECK(strstr(checks[4].detail, "has rules installed") != NULL);
     MW_CHECK(checks[5].status == MW_LEAK_SKIP); /* WebRTC */
     MW_CHECK(checks[6].status == MW_LEAK_SKIP); /* locale */
     MW_CHECK(strstr(checks[5].detail, "ICE candidates") != NULL);
@@ -93,6 +95,7 @@ int main(void)
     mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
     c = find(checks, count, "dns");
     MW_CHECK(c && c->status == MW_LEAK_FAIL);
+    MW_CHECK(c && strstr(c->detail, "not listening") != NULL);
     in.dns_takeover_requested = 0;
     mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
     c = find(checks, count, "dns");
@@ -119,6 +122,38 @@ int main(void)
     mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
     c = find(checks, count, "timezone");
     MW_CHECK(c && c->status == MW_LEAK_PASS); /* no expectation */
+    healthy_input(&in);
+
+    /* Unknown IP warning, empty current zone skip, and init +/- armed. */
+    in.ip_known = 0;
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
+    c = find(checks, count, "public-ip");
+    MW_CHECK(c && c->status == MW_LEAK_WARN);
+    healthy_input(&in);
+    in.tz_current[0] = '\0';
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
+    c = find(checks, count, "timezone");
+    MW_CHECK(c && c->status == MW_LEAK_SKIP);
+    MW_CHECK(c && c->detail[0] != '\0');
+    healthy_input(&in);
+    in.ks_state = "init";
+    in.fw_armed = 0;
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
+    c = find(checks, count, "kill-switch");
+    MW_CHECK(c && c->status == MW_LEAK_FAIL);
+    in.fw_armed = 1;
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
+    c = find(checks, count, "kill-switch");
+    MW_CHECK(c && c->status == MW_LEAK_WARN);
+    healthy_input(&in);
+
+    /* Armed but idle backend is an intentional PASS; the detail says idle so
+     * a future change to that behavior is deliberate. */
+    in.fw_armed = 0;
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
+    c = find(checks, count, "kill-switch");
+    MW_CHECK(c && c->status == MW_LEAK_PASS);
+    MW_CHECK(c && strstr(c->detail, "idle") != NULL);
     healthy_input(&in);
 
     /* Kill switch: off, paused, and blocked-without-rules. */
@@ -197,7 +232,41 @@ int main(void)
         (void)snprintf(expected.address, sizeof expected.address, "1.2.3.4");
         mw_leakcheck_drill(&cfg, &expected, &drill);
         MW_CHECK(drill.status == MW_LEAK_FAIL);
+
+        /* Invalid configuration, bad literal and NULL arguments. */
+        expected.family = MW_IP_V4;
+        (void)snprintf(expected.address, sizeof expected.address,
+                       "203.0.113.9");
+        cfg.pin_count = MW_NFT_MAX_PINS + 1;
+        mw_leakcheck_drill(&cfg, &expected, &drill);
+        MW_CHECK(drill.status == MW_LEAK_FAIL);
+        cfg.pin_count = 0;
+        (void)snprintf(expected.address, sizeof expected.address, "bad ip");
+        mw_leakcheck_drill(&cfg, &expected, &drill);
+        MW_CHECK(drill.status == MW_LEAK_FAIL);
+        memset(&drill, 0, sizeof drill);
+        mw_leakcheck_drill(NULL, &expected, &drill);
+        mw_leakcheck_drill(&cfg, NULL, &drill);
+        mw_leakcheck_drill(&cfg, &expected, NULL);
+        MW_CHECK(drill.name[0] == '\0'); /* untouched by NULL calls */
     }
+
+    /* Run bounds and NULL outputs. */
+    MW_CHECK_STR(mw_leak_status_name((mw_leak_status)99), "skip");
+    healthy_input(&in);
+    count = 77;
+    mw_leakcheck_run(NULL, checks, MW_LEAK_MAX, &count);
+    MW_CHECK(count == 77);
+    mw_leakcheck_run(&in, NULL, MW_LEAK_MAX, &count);
+    MW_CHECK(count == 77);
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, NULL);
+    count = 77;
+    mw_leakcheck_run(&in, checks, 0, &count);
+    MW_CHECK(count == 0);
+    mw_leakcheck_run(&in, checks, 3, &count);
+    MW_CHECK(count == 3);
+    mw_leakcheck_run(&in, checks, MW_LEAK_MAX, &count);
+    MW_CHECK(count == 7);
 
     /* /proc/net/if_inet6 parsing: loopback, link-local, global, malformed. */
     {

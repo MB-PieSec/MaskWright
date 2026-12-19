@@ -1,7 +1,113 @@
+#define _GNU_SOURCE
 #include "mw_test.h"
 #include <mw/netmon.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <sched.h>
+#include <signal.h>
+#include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+static void wait_ms(long ms)
+{
+    struct timespec delay = { ms / 1000, (ms % 1000) * 1000000L };
+
+    while (nanosleep(&delay, &delay) != 0 && errno == EINTR)
+        ;
+}
+
+static int write_proc_text(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    size_t len = strlen(text), off = 0;
+
+    if (fd < 0)
+        return 0;
+    while (off < len) {
+        ssize_t n = write(fd, text + off, len - off);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0) {
+            (void)close(fd);
+            return 0;
+        }
+        off += (size_t)n;
+    }
+    return close(fd) == 0;
+}
+
+/* Induce a real RTM_NEWLINK event in a private user+network namespace by
+ * creating a dummy interface, and require mw_netmon_poll to report LINK.
+ * 77 = namespaces or ip unavailable/refused on this host (skip, not pass). */
+static int induced_event_child(void)
+{
+    char map[64];
+    uid_t uid = getuid();
+    gid_t gid = getgid();
+    mw_netmon *mon = NULL;
+    pid_t ip;
+    int status = 0;
+    int n;
+    unsigned events = 0;
+    int i;
+
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNET) != 0) {
+        if (errno == EPERM || errno == EINVAL || errno == ENOSYS)
+            return 77;
+        return 1;
+    }
+    if (!write_proc_text("/proc/self/setgroups", "deny"))
+        return 1;
+    n = snprintf(map, sizeof map, "0 %lu 1\n", (unsigned long)uid);
+    if (n < 0 || (size_t)n >= sizeof map ||
+        !write_proc_text("/proc/self/uid_map", map))
+        return 1;
+    n = snprintf(map, sizeof map, "0 %lu 1\n", (unsigned long)gid);
+    if (n < 0 || (size_t)n >= sizeof map ||
+        !write_proc_text("/proc/self/gid_map", map))
+        return 1;
+    if (setgid(0) != 0 || setuid(0) != 0)
+        return 1;
+    if (mw_netmon_open(&mon) != MW_OK)
+        return 1;
+    ip = fork();
+    if (ip == 0) {
+        execlp("ip", "ip", "link", "add", "mwmon0", "type", "dummy",
+               (char *)NULL);
+        _exit(127);
+    }
+    if (ip < 0) {
+        mw_netmon_close(mon);
+        return 1;
+    }
+    while (waitpid(ip, &status, 0) < 0 && errno == EINTR)
+        ;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) == 127) {
+        mw_netmon_close(mon);
+        return 77;
+    }
+    if (WEXITSTATUS(status) != 0) {
+        mw_netmon_close(mon);
+        return 1;
+    }
+    for (i = 0; i < 100; i++) {
+        if (mw_netmon_poll(mon, &events) != MW_OK) {
+            mw_netmon_close(mon);
+            return 1;
+        }
+        if (events & MW_NET_EVENT_LINK) {
+            mw_netmon_close(mon);
+            return 0;
+        }
+        wait_ms(10);
+    }
+    mw_netmon_close(mon);
+    return 1;
+}
 
 int main(void)
 {
@@ -91,7 +197,9 @@ int main(void)
     MW_CHECK(mw_iface_list(&list, NULL) == MW_ERR_INVALID);
     MW_CHECK(mw_netmon_fd(NULL) == -1);
 
-    /* Monitor: opens unprivileged, is non-blocking, and drains cleanly. */
+    /* Monitor: opens unprivileged, is non-blocking, and drains cleanly.
+     * A quiet host may legitimately have no event pending yet; say so rather
+     * than presenting the zero-iteration poll as proof of decoding. */
     MW_CHECK(mw_netmon_open(&mon) == MW_OK);
     MW_CHECK(mon != NULL);
     MW_CHECK(mw_netmon_fd(mon) >= 0);
@@ -99,10 +207,29 @@ int main(void)
     MW_CHECK(mw_netmon_poll(mon, &events) == MW_OK);
     MW_CHECK((events & ~(MW_NET_EVENT_LINK | MW_NET_EVENT_ADDR |
                          MW_NET_EVENT_ROUTE)) == 0);
+    if (events == 0)
+        printf("netmon: SKIP pending live events (none at open)\n");
     MW_CHECK(mw_netmon_poll(NULL, &events) == MW_ERR_INVALID);
     MW_CHECK(mw_netmon_poll(mon, NULL) == MW_ERR_INVALID);
     mw_netmon_close(mon);
     mw_netmon_close(NULL);
 
+    /* Induced RTM_NEWLINK in a private namespace (no host interfaces). */
+    {
+        pid_t pid = fork();
+        int status = 0;
+
+        MW_CHECK(pid >= 0);
+        if (pid == 0)
+            _exit(induced_event_child());
+        if (pid > 0) {
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                ;
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 77)
+                printf("netmon: SKIP induced link event (private namespace/ip unavailable)\n");
+            else
+                MW_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        }
+    }
     return mw_test_failures ? 1 : 0;
 }

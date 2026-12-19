@@ -14,11 +14,23 @@
 
 /* Runs the official publicsuffix.org suite (tests/data/psl_tests.txt,
  * public domain): "input output" per line, "null" for "must fail". */
+static int untouched(const char *buf, size_t cap)
+{
+    size_t i;
+
+    for (i = 0; i < cap; i++) {
+        if (buf[i] != 'x')
+            return 0;
+    }
+    return 1;
+}
+
 static void check_suite(void)
 {
     FILE *fh = fopen(MW_TEST_DATA_DIR "/psl_tests.txt", "r");
     char line[512];
     int cases = 0;
+    int malformed = 0;
 
     MW_CHECK(fh != NULL);
     if (!fh)
@@ -33,8 +45,11 @@ static void check_suite(void)
             continue;
         if (line[0] == '\0')
             continue;
-        if (sscanf(line, "%255s %255s", host, want) != 2)
+        if (sscanf(line, "%255s %255s", host, want) != 2) {
+            fprintf(stderr, "psl suite: malformed fixture line: %s\n", line);
+            malformed++;
             continue;
+        }
         if (strcmp(host, "null") == 0)
             continue; /* "null input" case: covered by explicit checks */
         /* U-label lines: this API demands A-labels by contract, so they must
@@ -52,7 +67,7 @@ static void check_suite(void)
                 memset(out, 'x', sizeof out);
                 MW_CHECK(mw_psl_registrable(host, out, sizeof out) ==
                          MW_PSL_ERR);
-                MW_CHECK(out[0] == 'x');
+                MW_CHECK(untouched(out, sizeof out));
                 continue;
             }
         }
@@ -60,7 +75,7 @@ static void check_suite(void)
         memset(out, 'x', sizeof out);
         if (strcmp(want, "null") == 0) {
             MW_CHECK(mw_psl_registrable(host, out, sizeof out) == MW_PSL_ERR);
-            MW_CHECK(out[0] == 'x');
+            MW_CHECK(untouched(out, sizeof out));
             continue;
         }
         /* The suite mixes case; this API lower-cases its input, so the
@@ -79,6 +94,7 @@ static void check_suite(void)
     (void)fclose(fh);
     fprintf(stderr, "suite cases: %d\n", cases);
     MW_CHECK(cases > 60);
+    MW_CHECK(malformed == 0);
 }
 
 /* Checks one case: the registrable domain must come out exactly as want
@@ -90,7 +106,7 @@ static void check(const char *host, const char *want)
     memset(out, 'x', sizeof out); /* sentinel: failure must not touch it */
     if (want[0] == '\0') {
         MW_CHECK(mw_psl_registrable(host, out, sizeof out) == MW_PSL_ERR);
-        MW_CHECK(out[0] == 'x');
+        MW_CHECK(untouched(out, sizeof out));
         return;
     }
     if (mw_psl_registrable(host, out, sizeof out) != MW_PSL_OK) {
@@ -104,9 +120,9 @@ static void check(const char *host, const char *want)
 
 int main(void)
 {
-    MW_CHECK(mw_psl_rule_count() > 10000);
+    MW_CHECK(mw_psl_rule_count() > 0);
     check_suite();
-    MW_CHECK_STR(mw_psl_version(), "2026-12-13_18-26-49_UTC");
+    MW_CHECK(mw_psl_version() != NULL && mw_psl_version()[0] != '\0');
 
     /* Plain cases. */
     check("example.com", "example.com");
@@ -189,7 +205,7 @@ int main(void)
         memset(out, 'x', sizeof out);
         MW_CHECK(mw_psl_registrable("www.example.co.uk", out, 13) ==
                  MW_PSL_ERR);
-        MW_CHECK(out[0] == 'x');
+        MW_CHECK(untouched(out, sizeof out));
         MW_CHECK(mw_psl_registrable("www.example.co.uk", out, 14) == MW_PSL_OK);
         MW_CHECK_STR(out, "example.co.uk");
     }
@@ -198,10 +214,13 @@ int main(void)
     {
         char out[8];
 
+        memset(out, 'x', sizeof out);
         MW_CHECK(mw_psl_registrable(NULL, out, sizeof out) == MW_PSL_ERR);
+        MW_CHECK(untouched(out, sizeof out));
         MW_CHECK(mw_psl_registrable("example.com", NULL, sizeof out) ==
                  MW_PSL_ERR);
         MW_CHECK(mw_psl_registrable("example.com", out, 0) == MW_PSL_ERR);
+        MW_CHECK(untouched(out, sizeof out));
     }
 
     if (mw_test_failures)

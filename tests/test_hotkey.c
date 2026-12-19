@@ -117,5 +117,6 @@ int main(void)
                                   detectable, &press) == 0);
     }
 
+    printf("hotkey: SKIP live X11 grab/panic delivery (no X display in unit tier; parser and repeat logic covered)\n");
     return mw_test_failures ? 1 : 0;
 }

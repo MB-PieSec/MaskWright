@@ -334,6 +334,23 @@ static int dot_send_query(mw_dns *dns, int *out_fd)
     return 1;
 }
 
+static void expect_dns_reply(const unsigned char *resp, ssize_t n)
+{
+    MW_CHECK(n == (ssize_t)(sizeof dot_query + sizeof dot_answer));
+    if (n != (ssize_t)(sizeof dot_query + sizeof dot_answer))
+        return;
+    MW_CHECK(resp[0] == dot_query[0] && resp[1] == dot_query[1]);
+    MW_CHECK(resp[2] == (unsigned char)(dot_query[2] | 0x80));
+    MW_CHECK(resp[3] == dot_query[3] && resp[4] == dot_query[4] &&
+             resp[5] == dot_query[5]);
+    MW_CHECK(resp[6] == 0 && resp[7] == 1);
+    MW_CHECK(memcmp(resp + 8, dot_query + 8, 4) == 0);
+    MW_CHECK(memcmp(resp + 12, dot_query + 12,
+                    sizeof dot_query - 12) == 0);
+    MW_CHECK(memcmp(resp + sizeof dot_query, dot_answer,
+                    sizeof dot_answer) == 0);
+}
+
 static void expect_dot_ok(const char *ca, unsigned dotport)
 {
     char spec[64];
@@ -355,26 +372,101 @@ static void expect_dot_ok(const char *ca, unsigned dotport)
         MW_CHECK(rc == MW_OK);
         if (rc == MW_OK) {
             n = recv(fd, resp, sizeof resp, 0);
-            MW_CHECK(n ==
-                     (ssize_t)(sizeof dot_query + sizeof dot_answer));
-            if (n == (ssize_t)(sizeof dot_query + sizeof dot_answer)) {
-                MW_CHECK(resp[0] == dot_query[0] &&
-                         resp[1] == dot_query[1]);
-                MW_CHECK(resp[2] == (unsigned char)(dot_query[2] | 0x80));
-                MW_CHECK(resp[3] == dot_query[3] &&
-                         resp[4] == dot_query[4] &&
-                         resp[5] == dot_query[5]);
-                MW_CHECK(resp[6] == 0 && resp[7] == 1);
-                MW_CHECK(memcmp(resp + 8, dot_query + 8, 4) == 0);
-                MW_CHECK(memcmp(resp + 12, dot_query + 12,
-                                sizeof dot_query - 12) == 0);
-                MW_CHECK(memcmp(resp + sizeof dot_query, dot_answer,
-                                sizeof dot_answer) == 0);
-            }
+            expect_dns_reply(resp, n);
         }
         close(fd);
     }
     mw_dns_close(dns);
+}
+
+/* DoH query path through the local forwarder and the fake HTTPS endpoint. */
+static void expect_doh_ok(const char *ca, unsigned httpport)
+{
+    char url[128];
+    mw_dns *dns = NULL;
+    int fd = -1;
+    unsigned char resp[256];
+    ssize_t n;
+    mw_err rc;
+
+    MW_CHECK(setenv("SSL_CERT_FILE", ca, 1) == 0);
+    (void)snprintf(url, sizeof url, "https://127.0.0.1:%u/doh-query",
+                   httpport);
+    MW_CHECK(mw_dns_open_doh("127.0.0.1:0", url, &dns) == MW_OK);
+    MW_CHECK(dns != NULL);
+    if (!dns)
+        return;
+    MW_CHECK(dot_send_query(dns, &fd) == 1);
+    if (fd >= 0) {
+        rc = mw_dns_handle(dns);
+        MW_CHECK(rc == MW_OK);
+        if (rc == MW_OK) {
+            n = recv(fd, resp, sizeof resp, 0);
+            expect_dns_reply(resp, n);
+        }
+        close(fd);
+    }
+    mw_dns_close(dns);
+}
+
+static void expect_doh_fail(const char *ca, unsigned httpport)
+{
+    char url[128];
+    mw_dns *dns = NULL;
+    int fd = -1;
+    unsigned char resp[256];
+    struct pollfd pfd;
+    mw_err rc;
+    int pr;
+
+    MW_CHECK(setenv("SSL_CERT_FILE", ca, 1) == 0);
+    (void)snprintf(url, sizeof url, "https://127.0.0.1:%u/doh-query",
+                   httpport);
+    MW_CHECK(mw_dns_open_doh("127.0.0.1:0", url, &dns) == MW_OK);
+    MW_CHECK(dns != NULL);
+    if (!dns)
+        return;
+    MW_CHECK(dot_send_query(dns, &fd) == 1);
+    if (fd >= 0) {
+        rc = mw_dns_handle(dns);
+        MW_CHECK(rc != MW_OK);
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        pr = poll(&pfd, 1, 200);
+        MW_CHECK(pr == 0);
+        if (pr > 0)
+            (void)recv(fd, resp, sizeof resp, MSG_DONTWAIT);
+        close(fd);
+    }
+    mw_dns_close(dns);
+}
+
+static void expect_http_errors(unsigned port)
+{
+    char url[128];
+    unsigned char small[64];
+    size_t len = 99;
+
+    (void)snprintf(url, sizeof url, "https://127.0.0.1:%u/status500", port);
+    MW_CHECK(mw_http_get(url, (char *)small, sizeof small, &len) ==
+             MW_ERR_HTTP);
+    MW_CHECK(len == 0);
+    len = 99;
+    MW_CHECK(mw_http_post(url, "application/dns-message",
+                          dot_query, sizeof dot_query, small, sizeof small,
+                          &len) == MW_ERR_HTTP);
+    MW_CHECK(len == 0);
+    (void)snprintf(url, sizeof url, "https://127.0.0.1:%u/oversize", port);
+    len = 99;
+    MW_CHECK(mw_http_get(url, (char *)small, sizeof small, &len) ==
+             MW_ERR_RANGE);
+    MW_CHECK(len == 0);
+    (void)snprintf(url, sizeof url, "https://127.0.0.1:%u/slow", port);
+    len = 99;
+    MW_CHECK(mw_http_get(url, (char *)small, sizeof small, &len) ==
+             MW_ERR_TIMEOUT);
+    MW_CHECK(len == 0);
 }
 
 static const char *strace_path(void)
@@ -747,6 +839,7 @@ int main(int argc, char **argv)
         MW_CHECK(setenv("SSL_CERT_FILE", ca2_cert, 1) == 0);
         expect_fail_get_post(port, post_body, sizeof post_body, buf,
                              sizeof buf);
+        expect_doh_fail(ca2_cert, port);
 
         /* Invalid overrides fail closed for HTTP and at DoH/DoT startup. */
         {
@@ -801,6 +894,11 @@ int main(int argc, char **argv)
         }
         MW_CHECK(unsetenv("SSL_CERT_DIR") == 0);
         MW_CHECK(check_trusted(port, "/ip", buf, sizeof buf, &len));
+        expect_doh_ok(ca_cert, port);
+        MW_CHECK(setenv("SSL_CERT_FILE", ca2_cert, 1) == 0);
+        expect_doh_fail(ca2_cert, port);
+        MW_CHECK(setenv("SSL_CERT_FILE", ca_cert, 1) == 0);
+        expect_http_errors(port);
         stop_server();
         }
     }
@@ -822,6 +920,7 @@ int main(int argc, char **argv)
                               sizeof post_body, buf, sizeof buf, &len) ==
                  MW_ERR_IO);
         MW_CHECK(len == 0);
+        expect_doh_fail(ca_cert, port);
         stop_server();
         }
     }

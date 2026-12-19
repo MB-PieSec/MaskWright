@@ -7,6 +7,7 @@ import socket
 import ssl
 import sys
 import threading
+import time
 
 CERT, KEY, PORTFILE = sys.argv[1], sys.argv[2], sys.argv[3]
 DOT_PORTFILE = sys.argv[4] if len(sys.argv) > 4 else None
@@ -14,7 +15,18 @@ DOT_PORTFILE = sys.argv[4] if len(sys.argv) > 4 else None
 
 class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
-        body = b"203.0.113.10\n"
+        if self.path == "/status500":
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if self.path == "/oversize":
+            body = b"x" * 4096
+        elif self.path == "/slow":
+            time.sleep(11)
+            body = b"too late"
+        else:
+            body = b"203.0.113.10\n"
         self.send_response(200)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -23,10 +35,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(length)
+        if self.path == "/status500":
+            self.send_response(500)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if self.headers.get("Content-Type") != "application/dns-message":
             self.send_response(400)
             self.end_headers()
             return
+        if self.path == "/doh-query" and len(body) >= 12:
+            answer = bytearray(body)
+            answer[2] |= 0x80
+            answer[6] = 0
+            answer[7] = 1
+            answer.extend(b"\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c"
+                          b"\x00\x04\x0a\x09\x00\x02")
+            body = bytes(answer)
         self.send_response(200)
         self.send_header("Content-Type", "application/dns-message")
         self.send_header("Content-Length", str(len(body)))

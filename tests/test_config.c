@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 /* Fsync fault injection for the fd-leak regression (BUG-009): the test
@@ -52,6 +53,10 @@ int main(void)
     char path[256];
     int n;
 
+    MW_CHECK(mw_config_load(NULL, &cfg) == MW_ERR_INVALID);
+    MW_CHECK(mw_config_load(MW_TEST_DATA_DIR "/missing.conf", NULL) ==
+             MW_ERR_INVALID);
+    MW_CHECK(mw_config_new(NULL) == MW_ERR_INVALID);
     MW_CHECK(mw_config_load(MW_TEST_DATA_DIR "/missing.conf", &cfg) ==
              MW_ERR_NOTFOUND);
     MW_CHECK(cfg == NULL);
@@ -81,7 +86,19 @@ int main(void)
     MW_CHECK(mw_config_set(cfg, "interval", "9") == MW_OK);
     MW_CHECK(mw_config_set(cfg, "empty", "") == MW_OK);
     MW_CHECK(mw_config_set(cfg, "", "x") == MW_ERR_INVALID);
+    MW_CHECK(mw_config_set(NULL, "k", "v") == MW_ERR_INVALID);
+    MW_CHECK(mw_config_get(NULL, "k") == NULL);
+    MW_CHECK(mw_config_save(NULL, cfg) == MW_ERR_INVALID);
+    MW_CHECK(mw_config_save(MW_TEST_TMP_DIR "/config-no-such-dir/x.conf",
+                             cfg) == MW_ERR_IO);
+    mw_config_free(NULL);
     MW_CHECK(mw_config_save(path, cfg) == MW_OK);
+    {
+        struct stat st;
+
+        MW_CHECK(stat(path, &st) == 0 && S_ISREG(st.st_mode) &&
+                 (st.st_mode & 0777) == 0600);
+    }
     mw_config_free(cfg);
 
     MW_CHECK(mw_config_load(path, &out) == MW_OK);

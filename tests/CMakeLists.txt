@@ -122,6 +122,8 @@ add_test(NAME ksctl COMMAND test_ksctl)
 
 add_executable(test_dnsquery test_dnsquery.c)
 target_link_libraries(test_dnsquery PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_dnsquery PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME dnsquery COMMAND test_dnsquery)
 
 add_executable(test_dns test_dns.c)

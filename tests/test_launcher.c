@@ -468,6 +468,22 @@ int main(int argc, char **argv)
             MW_CHECK(strstr(out, "\nLANG=de_DE.UTF-8\n") != NULL);
             MW_CHECK(strstr(out, "\nLC_ALL=de_DE.UTF-8\n") != NULL);
             MW_CHECK(stat(work_group, &st) == 0 && S_ISDIR(st.st_mode));
+            {
+                char procs[512], line[64];
+                unsigned long joined = 0;
+                FILE *cf;
+
+                (void)snprintf(procs, sizeof procs, "%s/cgroup.procs",
+                               work_group);
+                cf = fopen(procs, "r");
+                MW_CHECK(cf != NULL);
+                if (cf) {
+                    if (fgets(line, sizeof line, cf) != NULL)
+                        joined = strtoul(line, NULL, 10);
+                    MW_CHECK(fclose(cf) == 0);
+                }
+                MW_CHECK(joined > 0);
+            }
         }
         /* system unsets TZ even when the parent exported one. */
         {
