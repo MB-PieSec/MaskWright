@@ -942,6 +942,10 @@ static void handle_reconnect_run(struct daemon *d, mw_ipc_conn *conn,
         reply_error(d, conn, id, "no reconnect command is set");
         return;
     }
+    if (!d->reconnect.enabled) {
+        reply_error(d, conn, id, "reconnect command is disabled");
+        return;
+    }
     ok = mw_reconnect_run(&d->reconnect, now);
     log_line(d, ok ? MW_LOG_INFO : MW_LOG_WARN,
              "reconnect command run on request: %s", ok ? "ok" : "failed");

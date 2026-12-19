@@ -515,10 +515,8 @@ mw_rules_dns_decision mw_rules_dns_decide(const mw_rule_set *set,
 {
     const mw_rule *r;
 
-    if (!current_ip)
-        current_ip = "";
-    if (!country)
-        country = "";
+    if (!set || !profiles || !qname || !current_ip || !country)
+        return MW_RULES_DNS_REFUSE; /* NULL arguments fail closed */
     r = mw_rules_site_match(set, qname);
     if (!r)
         return MW_RULES_DNS_ALLOW;

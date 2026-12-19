@@ -2184,10 +2184,25 @@ int main(int argc, char **argv)
                            "\"enabled\":0,\"argc\":1,\"arg0\":\"\"}",
                            42, &reply) == -1);
 
+        /* Disabled reconnect never runs its command, even on manual run. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":42,\"cmd\":\"set-reconnect\","
+                           "\"enabled\":0,\"argc\":1,\"arg0\":\"/bin/true\"}",
+                           42, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":36,\"cmd\":\"reconnect-run\"}",
+                           36, &reply) == -1);
+        MW_CHECK_STR(mw_json_str(&reply, "error"),
+                     "reconnect command is disabled");
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":35,\"cmd\":\"reconnect-settings\"}",
+                           35, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "attempts", &value) && value == 0);
+
         /* A non-zero exit is a real run with a failed result, not an error. */
         MW_CHECK(send_json(socket_path,
                            "{\"id\":42,\"cmd\":\"set-reconnect\","
-                           "\"enabled\":0,\"argc\":1,\"arg0\":\"/bin/false\"}",
+                           "\"enabled\":1,\"argc\":1,\"arg0\":\"/bin/false\"}",
                            42, &reply) == 1);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":36,\"cmd\":\"reconnect-run\"}",

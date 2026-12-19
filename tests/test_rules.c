@@ -193,6 +193,9 @@ int main(void)
         MW_CHECK(mw_rules_dns_decide(&set, &profiles, "pay.shop.example",
                                      "198.51.100.9", "DE") ==
                  MW_RULES_DNS_ALLOW);
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "a.b.shop.example",
+                                     "198.51.100.9", "DE") ==
+                 MW_RULES_DNS_ALLOW);
         MW_CHECK(mw_rules_dns_decide(&set, &profiles, "shop.example",
                                      "198.51.100.9", "DE") ==
                  MW_RULES_DNS_ALLOW); /* no match: default allow */
@@ -219,11 +222,48 @@ int main(void)
         MW_CHECK(mw_rules_dns_decide(&set, &profiles, "bank.example",
                                      "203.0.113.7", "DE") ==
                  MW_RULES_DNS_REFUSE);
-        /* Bad arguments fall back to allow (the forwarder's default). */
-        MW_CHECK(mw_rules_dns_decide(NULL, NULL, "bank.example", "", "") ==
-                 MW_RULES_DNS_ALLOW);
-        MW_CHECK(mw_rules_dns_decide(&set, NULL, NULL, "203.0.113.7", "DE") ==
-                 MW_RULES_DNS_ALLOW);
+        /* First-match ordering: an earlier wildcard block beats a later
+         * direct site rule, and reversing them lets the site through. */
+        {
+            static const char order_block_first[] =
+                "domain|*.shop.example|block|\n"
+                "site|pay.shop.example|direct|\n";
+            static const char order_direct_first[] =
+                "site|pay.shop.example|direct|\n"
+                "domain|*.shop.example|block|\n";
+            mw_rule_set ordered;
+
+            MW_CHECK(mw_rules_parse(&ordered, order_block_first,
+                                    sizeof order_block_first - 1) == MW_OK);
+            MW_CHECK(mw_rules_dns_decide(&ordered, &profiles,
+                                         "pay.shop.example", "", "") ==
+                     MW_RULES_DNS_REFUSE);
+            MW_CHECK(mw_rules_dns_decide(&ordered, &profiles,
+                                         "a.b.shop.example", "", "") ==
+                     MW_RULES_DNS_REFUSE);
+            MW_CHECK(mw_rules_dns_decide(&ordered, &profiles, "shop.example",
+                                         "", "") == MW_RULES_DNS_ALLOW);
+            MW_CHECK(mw_rules_parse(&ordered, order_direct_first,
+                                    sizeof order_direct_first - 1) == MW_OK);
+            MW_CHECK(mw_rules_dns_decide(&ordered, &profiles,
+                                         "pay.shop.example", "", "") ==
+                     MW_RULES_DNS_ALLOW);
+            MW_CHECK(mw_rules_dns_decide(&ordered, &profiles,
+                                         "a.b.shop.example", "", "") ==
+                     MW_RULES_DNS_REFUSE);
+        }
+        /* NULL rule-engine arguments fail closed (deny), even for a direct
+         * rule that would otherwise allow without consulting profiles. */
+        MW_CHECK(mw_rules_dns_decide(NULL, &profiles, "open.example", "", "") ==
+                 MW_RULES_DNS_REFUSE);
+        MW_CHECK(mw_rules_dns_decide(&set, NULL, "open.example", "", "") ==
+                 MW_RULES_DNS_REFUSE);
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, NULL, "", "") ==
+                 MW_RULES_DNS_REFUSE);
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "open.example", NULL,
+                                     "") == MW_RULES_DNS_REFUSE);
+        MW_CHECK(mw_rules_dns_decide(&set, &profiles, "open.example", "",
+                                     NULL) == MW_RULES_DNS_REFUSE);
     }
 
     /* Missing file: an empty set, not an error. */

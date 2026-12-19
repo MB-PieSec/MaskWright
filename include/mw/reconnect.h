@@ -38,7 +38,9 @@ int mw_reconnect_due(const mw_reconnect *r, unsigned long long now);
 
 /* Runs the command without a shell (fork + execvp, no shell, no expansion),
  * kills it after MW_RECONNECT_TIMEOUT_MS, and records time, count and result
- * so a slow VPN command cannot stall the daemon forever. 1 when it exited 0. */
+ * so a slow VPN command cannot stall the daemon forever. Disabled or invalid
+ * state returns 0 without forking or changing the attempt history.
+ * 1 when it exited 0. */
 int mw_reconnect_run(mw_reconnect *r, unsigned long long now);
 
 #endif /* MW_RECONNECT_H */

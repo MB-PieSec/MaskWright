@@ -291,7 +291,8 @@ static void reconnect_tab(cui_ctx *ui, const char *socket_path,
                 /* Runs the saved command, so unsaved edits must be saved
                  * first; otherwise the user cannot tell what ran. */
                 if (cui_button(ui, text.rc_run,
-                               .disabled = rc->dirty || rc->command[0] == '\0'))
+                               .disabled = rc->dirty || !rc->enabled ||
+                                           rc->command[0] == '\0'))
                     run_clicked = 1;
             }
             if (apply_row(ui, text.rc_save, rc->dirty)) {

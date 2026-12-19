@@ -79,7 +79,8 @@ int mw_reconnect_run(mw_reconnect *r, unsigned long long now)
     int status = 0;
     size_t i;
 
-    if (!r || r->argc == 0 || r->argc > MW_RECONNECT_MAX_ARGS)
+    if (!r || !r->enabled || r->argc == 0 ||
+        r->argc > MW_RECONNECT_MAX_ARGS)
         return 0;
     for (i = 0; i < r->argc; i++)
         argv[i] = r->args[i];

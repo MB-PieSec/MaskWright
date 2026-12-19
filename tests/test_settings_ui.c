@@ -273,7 +273,7 @@ int main(void)
     d.reconnect.notice = NULL;
 
     /* Run now runs the saved command, so it is disabled while the form has
-     * unsaved edits and when no command is set at all. */
+     * unsaved edits, while reconnect is disabled, and with no command. */
     click(ui, &d, text.rc_run);
     CHECK(d.reconnect.notice == NULL);
     d.reconnect.dirty = 0;
@@ -281,6 +281,12 @@ int main(void)
     click(ui, &d, text.rc_run);
     CHECK(d.reconnect.notice == text.rc_run_unavailable);
     d.reconnect.notice = NULL;
+    d.reconnect.enabled = 0;
+    frames(ui, &d, 2);
+    click(ui, &d, text.rc_run);
+    CHECK(d.reconnect.notice == NULL);
+    d.reconnect.enabled = 1;
+    frames(ui, &d, 2);
     d.reconnect.command[0] = '\0';
     frames(ui, &d, 2);
     click(ui, &d, text.rc_run);

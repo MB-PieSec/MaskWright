@@ -108,7 +108,8 @@ typedef enum mw_rules_dns_decision {
  * unless the current IP/country satisfy the target (an unknown current IP
  * or country never satisfies a pinned expectation). No match allows, which
  * preserves the forwarder's default behaviour. A require-profile rule whose
- * profile no longer exists refuses: dangling references fail closed. */
+ * profile no longer exists refuses: dangling references fail closed. NULL
+ * arguments are invalid and fail closed (REFUSE). */
 mw_rules_dns_decision mw_rules_dns_decide(const mw_rule_set *set,
                                           const mw_profile_set *profiles,
                                           const char *qname,
