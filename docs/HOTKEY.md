@@ -24,6 +24,10 @@ At least one modifier is required, so a plain letter is never swallowed
 system-wide. The Settings screen always shows and starts the default
 Super+Shift+P.
 
+Holding the combo sends one panic request, not one per auto-repeat; release
+and press again for another. Panic is idempotent, so extra requests would only
+re-sync the firewall and add log noise.
+
 ## Wayland
 
 There is no X11 grab under Wayland: the helper detects `WAYLAND_DISPLAY`,

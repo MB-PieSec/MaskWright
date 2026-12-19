@@ -63,10 +63,10 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-053 | S2 | triaged-fix | src/core/tz.c, src/net/tz_linux.c | Timezone capture/restore and Linux set accept unvalidated ids; invalid original can fail to restore |
 | BUG-054 | S2 | confirmed | include/mw/rules.h, src/core/rules.c, src/daemon/main.c, src/ui | per owner decision, reject `app` match rules at save time: parser returns MW_ERR_UNSUPPORTED, set-rules replies `app match rules are not supported`; removed from Rules UI/header and documented as not enforced (cgroup rules remain); tests assert parse rejection, daemon error and UI hints |
 | BUG-055 | S3 | triaged-fix | src/net/reputation.c | IPFighter score parser overflows on long digit runs and accepts wrapped score |
-| BUG-056 | S3 | triaged-fix | src/launcher/main.c | `mkdir_p` accepts a non-directory or loose-mode path as the browser profile directory |
-| BUG-057 | S3 | triaged-fix | src/launcher/main.c | `join_cgroup` ignores write/close failures and launches ungrouped without a warning |
-| BUG-058 | S3 | triaged-fix | src/launcher/main.c | `waitpid` failure is turned into exit status 0 |
-| BUG-059 | S3 | triaged-fix | src/hotkey/main.c | Panic request sent on every auto-repeat KeyPress while the combo is held |
+| BUG-056 | S3 | confirmed | src/launcher/main.c | browser-profile `mkdir_p` rejects non-directory components and final symlinks, opens final dir with O_DIRECTORY and O_NOFOLLOW, tightens openable existing dir to exact 07777 mode 0700, leaves parents as-is, and returns the validated dirfd; Firefox `user.js` written openat relative to that fd (O_NOFOLLOW, 0600), browser profile arg pinned via `/proc/self/fd/N` inherited across exec so post-validation swaps cannot redirect prefs/launch; tests cover regular-file refusal with no browser exec, sticky/0777-to-0700 tightening, nested 0700, final symlink refusal, and path-swap prefs/launch-pin regression |
+| BUG-057 | S3 | confirmed | src/launcher/main.c | `join_cgroup` checks fputs/fclose failures, preserves errno and warns `cannot join cgroup ... launching without grouping`; /dev/full cgroup.procs test asserts warning and continued launch |
+| BUG-058 | S3 | confirmed | src/launcher/main.c | non-EINTR/unknown waitpid failure prints `cannot wait for child` and returns 1 instead of fabricating status 0; regression runs launcher with inherited SIGCHLD=SIG_IGN expecting exit 1 |
+| BUG-059 | S3 | confirmed | src/hotkey/main.c | enables XkbSetDetectableAutoRepeat and tracks pressed key state; ignores held repeat KeyPress and same-timestamp release+press fallback pairs, resets on real KeyRelease; unit regression covers detectable and non-detectable sequences |
 | BUG-060 | S3 | triaged-fix | src/ui/page_eventlog.c | Event log page keeps first 24 lines of daemon tail, silently dropping newest events |
 | BUG-061 | S4 | triaged-fix | src/ui/main.c | `MW_UI_WINDOW_SIZE` remains active in release builds despite baseline saying it is NDEBUG-compiled-out |
 | BUG-062 | S4 | triaged-fix | src/ui/demo.c | `fill_profiles` writes second profile without `count < 2` guard unlike `fill_rules`/`fill_apps` |
@@ -146,4 +146,4 @@ Status: open, triaged-fix, fixed-awaiting-confirmation, confirmed, deferred, won
 | BUG-133 | S3  | open        | src/fw/fw_nft.c                       | `nft_armed` maps every `nft list table` failure other than NOTFOUND to unarmed, so fw status and daemon selftest can report unarmed on permission/exec/transient probe errors (documented pre-existing shortcut; Batch H rework review) |
 
 | BUG-134 | S2  | open        | src/daemon/main.c                     | `reply_geo_settings` buffer `MW_GEO_URL_MAX * 2 + 512` (1024 bytes) is too small for maximum escaped url+path (~1082 bytes), so valid mode-0 geo settings can return "geo settings reply too large" (Batch K review outside-scope candidate) |
-Open S0: 0. Open S1: 4. Open S2: 24. Open S3: 33. Open S4: 19. (Unresolved = open + triaged-fix + deferred + fixed-awaiting-confirmation.)
+Open S0: 0. Open S1: 4. Open S2: 22. Open S3: 33. Open S4: 19. (Unresolved = open + triaged-fix + deferred + fixed-awaiting-confirmation.)

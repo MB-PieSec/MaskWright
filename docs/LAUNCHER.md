@@ -19,13 +19,15 @@ for the profile list (the daemon is the authority), then:
   (`cgroup|steadipie-run/<profile>|block|`) match that group with nftables'
   `socket cgroupv2` expression. An `app|...` match rule is not supported:
   the daemon rejects it at save time because it would not be enforced; use a
-  cgroup rule instead. If preparation or joining fails, the launcher
-  warns and runs with only the environment: grouping is best effort because
+  cgroup rule instead. If preparation or joining fails (including a failed
+  write/close of `cgroup.procs`), the launcher warns and runs with only the
+  environment: grouping is best effort because
   the cgroup tree is normally root-owned and delegation has to be arranged by
   the (root) daemon. A profile whose name contains `/` cannot be a group and
   always launches environment-only.
 
-The exit status is the command's (128+signal when killed). The command is run
+The exit status is the command's (128+signal when killed); if the launcher
+cannot collect the status from `waitpid`, it warns and exits 1. The command is run
 with `execvp` and an argument array — never through a shell — so arguments
 can contain spaces and metacharacters safely.
 

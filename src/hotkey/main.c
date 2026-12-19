@@ -13,6 +13,7 @@
 #include <mw/json.h>
 #include <mw/mem.h>
 #include <X11/Xlib.h>
+#include <X11/XKBlib.h>
 #include <X11/keysym.h>
 #include <ctype.h>
 #include <signal.h>
@@ -151,6 +152,46 @@ static int send_panic(const char *socket_path)
     return 0;
 }
 
+/* One panic per physical press: with detectable auto-repeat the server sends
+ * repeated KeyPress events without a release, so `pressed` suppresses them
+ * until the real KeyRelease. If the server lacks detectable repeat, its
+ * synthetic repeat pairs share one timestamp; ignore a matching press that
+ * immediately follows a release at the same time. */
+typedef struct hotkey_press_state {
+    int pressed;
+    int have_release;
+    Time last_release;
+} hotkey_press_state;
+
+static int hotkey_key_event(int type, KeyCode keycode, unsigned state,
+                            Time time, KeyCode want_keycode,
+                            unsigned want_modifiers, int detectable,
+                            hotkey_press_state *press)
+{
+    const unsigned mask = ShiftMask | ControlMask | Mod1Mask | Mod4Mask;
+
+    if (!press)
+        return 0;
+    if (type == KeyRelease) {
+        if (keycode != want_keycode)
+            return 0;
+        press->pressed = 0;
+        press->have_release = 1;
+        press->last_release = time;
+        return 0;
+    }
+    if (type != KeyPress || keycode != want_keycode)
+        return 0;
+    if ((state & mask) != want_modifiers)
+        return 0;
+    if (press->pressed)
+        return 0;
+    if (!detectable && press->have_release && time == press->last_release)
+        return 0;
+    press->pressed = 1;
+    return 1;
+}
+
 static void usage(void)
 {
     fprintf(stderr,
@@ -171,6 +212,8 @@ int main(int argc, char **argv)
     Display *display;
     Window root;
     KeyCode keycode;
+    Bool detectable = False;
+    hotkey_press_state press;
     int i;
 
     for (i = 1; i < argc; i++) {
@@ -221,6 +264,8 @@ int main(int argc, char **argv)
                 "bind `%sctl panic` in your desktop's shortcut settings.\n",
                 MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
     }
+    memset(&press, 0, sizeof press);
+    (void)XkbSetDetectableAutoRepeat(display, True, &detectable);
     keycode = XKeysymToKeycode(display, keysym);
     if (keycode == 0) {
         fprintf(stderr, "%s-hotkey: key '%s' has no keycode on this "
@@ -272,11 +317,10 @@ int main(int argc, char **argv)
             XEvent event;
 
             XNextEvent(display, &event);
-            if (event.type == KeyPress &&
-                event.xkey.keycode == keycode &&
-                (event.xkey.state &
-                 (ShiftMask | ControlMask | Mod1Mask | Mod4Mask)) ==
-                    modifiers)
+            if ((event.type == KeyPress || event.type == KeyRelease) &&
+                hotkey_key_event(event.type, event.xkey.keycode,
+                                 event.xkey.state, event.xkey.time, keycode,
+                                 modifiers, detectable ? 1 : 0, &press))
                 (void)send_panic(socket_path);
         }
         (void)nanosleep(&tick, NULL);

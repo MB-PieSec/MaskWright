@@ -36,39 +36,72 @@ static void wait_ms(long ms)
         ;
 }
 
-/* Runs the launcher with stdout captured. Returns the exit code (128+sig
- * when signalled, -1 on harness trouble) and the captured output. */
-static int run_launcher(char *const argv[], char *out, size_t cap)
+static void drain_fd(int fd, char *buf, size_t cap)
 {
-    int fds[2], status = 0;
-    pid_t pid;
     size_t used = 0;
 
-    if (pipe(fds) != 0)
-        return -1;
-    pid = fork();
-    if (pid == 0) {
-        (void)close(fds[0]);
-        (void)dup2(fds[1], STDOUT_FILENO);
-        (void)close(fds[1]);
-        execv(argv[0], argv);
-        _exit(127);
-    }
-    (void)close(fds[1]);
     for (;;) {
         ssize_t n;
 
         if (used + 1 >= cap)
             break;
-        n = read(fds[0], out + used, cap - 1 - used);
+        n = read(fd, buf + used, cap - 1 - used);
         if (n < 0 && errno == EINTR)
             continue;
         if (n <= 0)
             break;
         used += (size_t)n;
     }
-    out[used] = '\0';
-    (void)close(fds[0]);
+    if (cap > 0)
+        buf[used] = '\0';
+}
+
+/* Runs the launcher with stdout and stderr captured. Returns the exit code
+ * (128+sig when signalled, -1 on harness trouble). ignore_sigchld gives the
+ * launcher process SIG_IGN for SIGCHLD before exec, testing its wait path. */
+static int run_launcher_capture(char *const argv[], char *out, size_t cap,
+                                char *err, size_t errcap, int ignore_sigchld)
+{
+    int out_pipe[2], err_pipe[2], status = 0;
+    pid_t pid;
+
+    if (cap == 0 || pipe(out_pipe) != 0)
+        return -1;
+    if (pipe(err_pipe) != 0) {
+        (void)close(out_pipe[0]);
+        (void)close(out_pipe[1]);
+        return -1;
+    }
+    pid = fork();
+    if (pid == 0) {
+        (void)close(out_pipe[0]);
+        (void)close(err_pipe[0]);
+        (void)dup2(out_pipe[1], STDOUT_FILENO);
+        (void)close(out_pipe[1]);
+        (void)dup2(err_pipe[1], STDERR_FILENO);
+        (void)close(err_pipe[1]);
+        if (ignore_sigchld)
+            (void)signal(SIGCHLD, SIG_IGN);
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    (void)close(out_pipe[1]);
+    (void)close(err_pipe[1]);
+    if (pid < 0) {
+        (void)close(out_pipe[0]);
+        (void)close(err_pipe[0]);
+        return -1;
+    }
+    drain_fd(out_pipe[0], out, cap);
+    if (err && errcap > 0)
+        drain_fd(err_pipe[0], err, errcap);
+    else {
+        char sink[256];
+
+        drain_fd(err_pipe[0], sink, sizeof sink);
+    }
+    (void)close(out_pipe[0]);
+    (void)close(err_pipe[0]);
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
         ;
     if (WIFEXITED(status))
@@ -76,6 +109,42 @@ static int run_launcher(char *const argv[], char *out, size_t cap)
     if (WIFSIGNALED(status))
         return 128 + WTERMSIG(status);
     return -1;
+}
+
+/* Runs the launcher with stdout captured. Returns the exit code (128+sig
+ * when signalled, -1 on harness trouble) and the captured output. */
+static int run_launcher(char *const argv[], char *out, size_t cap)
+{
+    return run_launcher_capture(argv, out, cap, NULL, 0, 0);
+}
+
+/* Calls join_cgroup in a child with stderr captured, so the /dev/full
+ * write/close failure warning can be asserted (BUG-057). */
+static int run_join_group(const char *group, char *err, size_t cap)
+{
+    int fds[2], status = 0;
+    pid_t pid;
+
+    if (pipe(fds) != 0)
+        return -1;
+    pid = fork();
+    if (pid == 0) {
+        (void)close(fds[0]);
+        (void)dup2(fds[1], STDERR_FILENO);
+        (void)close(fds[1]);
+        join_cgroup(group);
+        _exit(0);
+    }
+    (void)close(fds[1]);
+    if (pid < 0) {
+        (void)close(fds[0]);
+        return -1;
+    }
+    drain_fd(fds[0], err, cap);
+    (void)close(fds[0]);
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+        ;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }
 
 /* 1 when this host lets an unprivileged process create a user+net namespace
@@ -208,6 +277,137 @@ int main(int argc, char **argv)
         MW_CHECK(!profile_tz(NULL, "UTC", tz, sizeof tz));
     }
 
+    /* mkdir_p (BUG-056): regular files at the final component are refused,
+     * loose existing directories are tightened to 0700, and a final symlink
+     * is not followed. */
+    {
+        char dir[] = MW_TEST_TMP_DIR "/mkdirp-XXXXXX";
+        char leaf[PATH_MAX], nested[PATH_MAX], target[PATH_MAX];
+        char linkp[PATH_MAX], ab[PATH_MAX], a[PATH_MAX];
+        struct stat st;
+        FILE *fp;
+
+        MW_CHECK(mkdtemp(dir) != NULL);
+        (void)snprintf(leaf, sizeof leaf, "%s/leaf", dir);
+        fp = fopen(leaf, "w");
+        MW_CHECK(fp != NULL);
+        if (fp)
+            (void)fclose(fp);
+        int fdx;
+
+        errno = 0;
+        MW_CHECK(mkdir_p(leaf) < 0);
+        MW_CHECK(errno == ENOTDIR);
+        MW_CHECK(unlink(leaf) == 0);
+        MW_CHECK(mkdir(leaf, 0755) == 0);
+        MW_CHECK(chmod(leaf, 01777) == 0);
+        fdx = mkdir_p(leaf);
+        MW_CHECK(fdx >= 0);
+        if (fdx >= 0)
+            (void)close(fdx);
+        MW_CHECK(stat(leaf, &st) == 0 && (st.st_mode & 07777) == 0700);
+
+        (void)snprintf(nested, sizeof nested, "%s/a/b/c", dir);
+        fdx = mkdir_p(nested);
+        MW_CHECK(fdx >= 0);
+        if (fdx >= 0)
+            (void)close(fdx);
+        MW_CHECK(stat(nested, &st) == 0 && (st.st_mode & 07777) == 0700);
+
+        (void)snprintf(target, sizeof target, "%s/target", dir);
+        (void)snprintf(linkp, sizeof linkp, "%s/link", dir);
+        MW_CHECK(mkdir(target, 0700) == 0);
+        (void)unlink(linkp);
+        MW_CHECK(symlink(target, linkp) == 0);
+        MW_CHECK(mkdir_p(linkp) < 0);
+
+        (void)unlink(linkp);
+        (void)rmdir(nested);
+        (void)snprintf(ab, sizeof ab, "%s/a/b", dir);
+        (void)rmdir(ab);
+        (void)snprintf(a, sizeof a, "%s/a", dir);
+        (void)rmdir(a);
+        (void)rmdir(target);
+        (void)rmdir(leaf);
+        (void)rmdir(dir);
+    }
+
+    /* BUG-056 regression: swapping the validated browser directory path
+     * after mkdir_p returns cannot redirect the prefs write or the pinned
+     * launch path to a different directory. */
+    {
+        char dir[] = MW_TEST_TMP_DIR "/swap-XXXXXX";
+        char path[PATH_MAX], moved[PATH_MAX], evil[PATH_MAX];
+        char proc[64], proc_file[96];
+        char evil_file[PATH_MAX + 16], moved_file[PATH_MAX + 16];
+        struct stat st_proc, st_moved, st_evil;
+        int fd = -1;
+        FILE *fp;
+
+        MW_CHECK(mkdtemp(dir) != NULL);
+        (void)snprintf(path, sizeof path, "%s/profile", dir);
+        (void)snprintf(moved, sizeof moved, "%s/moved", dir);
+        (void)snprintf(evil, sizeof evil, "%s/evil", dir);
+        fd = mkdir_p(path);
+        MW_CHECK(fd >= 0);
+        if (fd >= 0) {
+            MW_CHECK(mkdir(evil, 0700) == 0);
+            MW_CHECK(rename(path, moved) == 0);
+            MW_CHECK(symlink(evil, path) == 0);
+
+            MW_CHECK(write_firefox_user_js(fd, "de-DE") == 0);
+            (void)snprintf(moved_file, sizeof moved_file, "%s/user.js",
+                           moved);
+            (void)snprintf(evil_file, sizeof evil_file, "%s/user.js", evil);
+            fp = fopen(moved_file, "r");
+            MW_CHECK(fp != NULL);
+            if (fp)
+                (void)fclose(fp);
+            MW_CHECK(access(evil_file, F_OK) != 0);
+
+            MW_CHECK(browser_profile_path(fd, proc, sizeof proc) == 0);
+            MW_CHECK(stat(proc, &st_proc) == 0);
+            MW_CHECK(stat(moved, &st_moved) == 0);
+            MW_CHECK(stat(evil, &st_evil) == 0);
+            MW_CHECK(st_proc.st_ino == st_moved.st_ino &&
+                     st_proc.st_dev == st_moved.st_dev);
+            MW_CHECK(st_evil.st_ino != st_moved.st_ino ||
+                     st_evil.st_dev != st_moved.st_dev);
+            (void)snprintf(proc_file, sizeof proc_file, "%s/user.js", proc);
+            fp = fopen(proc_file, "r");
+            MW_CHECK(fp != NULL);
+            if (fp)
+                (void)fclose(fp);
+            (void)close(fd);
+        }
+        (void)unlink(path);
+        (void)snprintf(moved_file, sizeof moved_file, "%s/user.js", moved);
+        (void)unlink(moved_file);
+        (void)rmdir(moved);
+        (void)rmdir(evil);
+        (void)rmdir(dir);
+    }
+
+    /* join_cgroup (BUG-057): a successful open but failing write/close to
+     * cgroup.procs must warn loudly and still let the launch continue. */
+    {
+        char dir[] = MW_TEST_TMP_DIR "/joinfull-XXXXXX";
+        char group[PATH_MAX], procs[PATH_MAX + 32], err[512];
+
+        MW_CHECK(mkdtemp(dir) != NULL);
+        (void)snprintf(group, sizeof group, "%s/group", dir);
+        (void)snprintf(procs, sizeof procs, "%s/group/cgroup.procs", dir);
+        MW_CHECK(mkdir(group, 0700) == 0);
+        MW_CHECK(symlink("/dev/full", procs) == 0);
+        err[0] = '\0';
+        MW_CHECK(run_join_group(group, err, sizeof err) == 0);
+        MW_CHECK(strstr(err, "warning: cannot join cgroup") != NULL);
+        MW_CHECK(strstr(err, "launching without grouping") != NULL);
+        (void)unlink(procs);
+        (void)rmdir(group);
+        (void)rmdir(dir);
+    }
+
     /* End-to-end against a real daemon with two seeded profiles. */
     {
         char dir[] = MW_TEST_TMP_DIR "/launcher-XXXXXX";
@@ -294,6 +494,19 @@ int main(int argc, char **argv)
             MW_CHECK(run_launcher(argv2, out, sizeof out) == 1);
             MW_CHECK(run_launcher(argv3, out, sizeof out) == 127);
         }
+        /* BUG-058: if waitpid cannot report the child (SIGCHLD ignored in
+         * this process), warn and fail, never fabricate status 0. */
+        {
+            char *argv[] = { MW_RUN_PATH, "--socket", socket_path, "work",
+                             "--", "/bin/false", NULL };
+            char err[512];
+
+            err[0] = '\0';
+            rc = run_launcher_capture(argv, out, sizeof out, err,
+                                      sizeof err, 1);
+            MW_CHECK(rc == 1);
+            MW_CHECK(strstr(err, "cannot wait for child") != NULL);
+        }
         /* Network namespace mode (M9.3): the profile environment still
          * applies, and the child can reach nothing (loopback only). */
         if (netns_available()) {
@@ -372,10 +585,10 @@ int main(int argc, char **argv)
 
                 rc = run_launcher(argv, out, sizeof out);
                 MW_CHECK(rc == 0);
-                (void)snprintf(expect, sizeof expect,
-                               "ARGS:-profile %s/work/firefox --headless",
-                               browsers_root);
-                MW_CHECK(strstr(out, expect) != NULL);
+                MW_CHECK(strstr(out, "ARGS:-profile /proc/self/fd/") !=
+                         NULL);
+                MW_CHECK(strstr(out, " --headless\n") != NULL);
+                (void)snprintf(expect, sizeof expect, "%s", "");
                 MW_CHECK(strstr(out, "TZ=Europe/Berlin") != NULL);
                 MW_CHECK(strstr(out, "LANG=de_DE.UTF-8") != NULL);
                 (void)snprintf(userjs, sizeof userjs,
@@ -396,17 +609,58 @@ int main(int argc, char **argv)
                 }
             }
             {
-                char *argv[] = { MW_RUN_PATH, "--socket", socket_path,
-                                 "--browser-root", browsers_root,
-                                 "--browser", "chromium", "work", NULL };
+                char chrome_dir[512], err[512];
+                struct stat st;
+                char *chromium_argv[] = {
+                    MW_RUN_PATH, "--socket", socket_path,
+                    "--browser-root", browsers_root,
+                    "--browser", "chromium", "work", NULL };
+                char bad_root[512], bad_work[600], bad_leaf[620];
+                char *bad_argv[10];
+                FILE *bfp;
 
-                rc = run_launcher(argv, out, sizeof out);
+                /* An existing loose Chromium profile dir is tightened. */
+                (void)snprintf(chrome_dir, sizeof chrome_dir,
+                               "%s/work/chromium", browsers_root);
+                MW_CHECK(mkdir(chrome_dir, 0755) == 0);
+                MW_CHECK(chmod(chrome_dir, 0777) == 0);
+                rc = run_launcher(chromium_argv, out, sizeof out);
                 MW_CHECK(rc == 0);
-                (void)snprintf(expect, sizeof expect,
-                               "--user-data-dir=%s/work/chromium",
-                               browsers_root);
-                MW_CHECK(strstr(out, expect) != NULL);
+                MW_CHECK(strstr(out, "--user-data-dir=/proc/self/fd/") !=
+                         NULL);
                 MW_CHECK(strstr(out, "--lang=de-DE") != NULL);
+                MW_CHECK(stat(chrome_dir, &st) == 0 &&
+                         (st.st_mode & 07777) == 0700);
+
+                /* A regular file at the browser dir is refused, no exec. */
+                (void)snprintf(bad_root, sizeof bad_root, "%s/bad-browsers",
+                               dir);
+                (void)snprintf(bad_work, sizeof bad_work, "%s/work",
+                               bad_root);
+                (void)snprintf(bad_leaf, sizeof bad_leaf, "%s/chromium",
+                               bad_work);
+                MW_CHECK(mkdir(bad_root, 0700) == 0);
+                MW_CHECK(mkdir(bad_work, 0700) == 0);
+                bfp = fopen(bad_leaf, "w");
+                MW_CHECK(bfp != NULL);
+                if (bfp)
+                    (void)fclose(bfp);
+                bad_argv[0] = (char *)MW_RUN_PATH;
+                bad_argv[1] = (char *)"--socket";
+                bad_argv[2] = socket_path;
+                bad_argv[3] = (char *)"--browser-root";
+                bad_argv[4] = bad_root;
+                bad_argv[5] = (char *)"--browser";
+                bad_argv[6] = (char *)"chromium";
+                bad_argv[7] = (char *)"work";
+                bad_argv[8] = NULL;
+                err[0] = '\0';
+                rc = run_launcher_capture(bad_argv, out, sizeof out, err,
+                                          sizeof err, 0);
+                MW_CHECK(rc == 1);
+                MW_CHECK(strstr(out, "ARGS:") == NULL);
+                MW_CHECK(strstr(err, "cannot create browser profile dir") !=
+                         NULL);
             }
             /* No browser on PATH: exit 127, never a silent fallback. */
             {

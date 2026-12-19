@@ -21,7 +21,11 @@ steadipie-run --browser chromium berlin -- --new-window https://example.com
 
 - Dedicated directory `$XDG_DATA_HOME/<slug>/browsers/<profile>/<kind>/`
   (fallback `~/.local/share/...`, override with `--browser-root`), mode
-  0700. A profile name containing `/` cannot have one (refused loudly).
+  0700. An existing non-directory, unreadable directory or final symlink
+  there refuses the launch, and an existing openable directory is tightened
+  to exact 0700. The browser is handed a validated fd-backed profile path so
+  a later path swap cannot redirect it. A profile name containing `/` cannot
+  have one (refused loudly).
 - **Firefox:** launched with `-profile <dir>`; `<dir>/user.js` is
   rewritten on every launch with `intl.accept_languages` from the
   profile locale, tracking protection on, and ICE host-candidate hiding.

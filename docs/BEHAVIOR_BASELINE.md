@@ -201,6 +201,19 @@ sequence number, while allow/remember late no-ops are preserved. The resolver ex
 exemption now share one collector, including configured reputation source hosts
 when enabled plus requested and active DNS DoH/DoT hosts.
 
+Updated 2026-12-19 for Batch M rework 1 (awaiting confirmation):
+`steadipie-run` refuses a non-directory or final-symlink browser profile
+directory, tightens an openable existing final directory to exact mode 0700,
+and returns the validated directory fd instead of closing it. Firefox
+`user.js` is written with `openat` relative to that fd, and the browser
+profile argument is pinned via `/proc/self/fd/<N>` with the fd inherited
+across exec, so swapping the path after validation cannot redirect prefs or
+launch. A cgroup join whose write or close fails warns and continues
+ungrouped; a `waitpid` failure warns and exits 1 instead of reporting status
+0. `steadipie-hotkey` enables detectable auto-repeat and tracks the pressed
+key state (with same-timestamp repeat-pair fallback), so holding the combo
+sends one panic request per physical press.
+
 Updated 2026-12-19 for Batch L (awaiting confirmation):
 `set-profiles` rejects removing or renaming a profile still referenced by a
 `require-profile` rule or a saved app, leaving profiles, rules, apps and disk
@@ -696,14 +709,21 @@ otherwise (netns setup failure exits 125). Environment set in child: `TZ` from
 profile (custom/follow-ip; `system` unsets it), `LANG` and `LC_ALL` from
 profile locale when non-empty. Browser dirs: `--browser-root`, else
 `$XDG_DATA_HOME/<slug>/browsers`, else `$HOME/.local/share/<slug>/browsers`,
-then `<profile>/<firefox|chromium>`. Reads `HOME`, `XDG_DATA_HOME`.
+then `<profile>/<firefox|chromium>`. Reads `HOME`, `XDG_DATA_HOME`. A
+regular file or final symlink at the browser dir is refused; an openable
+existing directory has its mode tightened to exact 0700 (an unreadable
+existing directory also refuses). The validated dirfd is retained for the
+Firefox `user.js` `openat` and the browser receives a pinned
+`/proc/self/fd/<N>` profile path with the fd inherited across exec. A failed
+`waitpid` warns and exits 1.
 
 ### `steadipie-hotkey`
 
 `--socket PATH`; `--combo TEXT` (default `Super+Shift+P`); `-h/--help`
 (exit 0). Unknown args exit 2. On `WAYLAND_DISPLAY` being set it warns (X11
-grabbing not available under Wayland). On trigger sends
-`{"id":38,"cmd":"panic"}` over IPC. Runs until exit; requires X11 display.
+grabbing not available under Wayland). On one physical trigger sends
+`{"id":38,"cmd":"panic"}` over IPC; held auto-repeat KeyPress events are
+suppressed until the key is released. Runs until exit; requires X11 display.
 
 ### `steadipie-native-host`
 
