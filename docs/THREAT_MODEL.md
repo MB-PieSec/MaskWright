@@ -452,7 +452,12 @@ public IP. It does not change the IP; it aligns everything around it.
   hardened-only prevent Accept-Language header-rule installation and remove
   an existing rule for a host when its context is fetched. The panel
   launches hardened browsers through the same user-side launcher
-  as the Apps screen (never from the daemon). Counters reset on daemon
+  as the Apps screen (never from the daemon). Mode changes reported in
+  browser-context replies affect a running browser without restart (WebRTC
+  is re-applied when enabled; turning off leaves a previously applied privacy
+  setting until the browser resets it). Extension native-host requests time
+  out after 5 s and degrade to no override/reply, and message relays send
+  once in both callback and promise API styles. Counters reset on daemon
   restart; they are liveness evidence, not a log.
 
 - VPN reconnect command (M11.3): the owner may store one command (up to 8

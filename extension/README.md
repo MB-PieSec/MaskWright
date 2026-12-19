@@ -119,6 +119,15 @@ the same values every session):
   (stubbed APIs under Node). First real load test happens with a browser
   installed (noted as gaps in the M10.2/M10.3 reports).
 - The setting is per browser profile and resettable outside the extension.
+  Browser mode changes made in SteadiPie reach a running browser on the next
+  context lookup: enabling re-applies the WebRTC policy; disabling stops
+  overrides, header-rule installation and further policy application while
+  existing header rules are removed for fetched hosts, but does not clear an
+  already-applied browser privacy setting.
+- Native-host requests time out after 5 seconds and degrade to applying
+  nothing (or no visit reply), rather than hanging the page's context lookup.
+  Message relays send each request once for both callback and promise API
+  styles.
 - The config arrives after an async daemon round-trip, so a very fast
   page may observe real values briefly on first load. On Firefox a
   locked-down page CSP can block the `<script>` injection entirely

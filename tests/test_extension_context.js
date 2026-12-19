@@ -22,16 +22,31 @@ const extFile = (name) =>
 /* ---- background relay ------------------------------------------------- */
 async function testBackgroundRelay() {
   const posted = [];
+  const ports = [];
   let portReply = null;
   let disconnects = 0;
-  const fakePort = {
-    postMessage: (msg) => posted.push(msg),
-    disconnect: () => { disconnects++; },
-    onMessage: { addListener: (fn) => { fakePort._onMsg = fn; } },
-    onDisconnect: { addListener: () => {} },
-  };
+  function openPort(name) {
+    const p = {
+      name, msgs: [], onMsg: null, disconnected: false,
+      postMessage: (msg) => {
+        posted.push(msg);
+        p.msgs.push(msg);
+        if (msg.cmd === "browser-status") {
+          setTimeout(() => {
+            if (p.onMsg) p.onMsg({ id: 34, ok: 1, mode: 3 });
+          }, 0);
+        }
+      },
+      disconnect: () => { p.disconnected = true; disconnects++; },
+      onMessage: { addListener: (fn) => { p.onMsg = fn; } },
+      onDisconnect: { addListener: () => {} },
+    };
+    ports.push(p);
+    return p;
+  }
   let messageListener = null;
   const sandbox = {
+    setTimeout, clearTimeout,
     console: { warn: () => {}, log: () => {}, error: () => {} },
     chrome: {
       privacy: { network: { webRTCIPHandlingPolicy: {
@@ -43,10 +58,7 @@ async function testBackgroundRelay() {
         onInstalled: { addListener: () => {} },
         onStartup: { addListener: () => {} },
         onMessage: { addListener: (fn) => { messageListener = fn; } },
-        connectNative: (name) => {
-          fakePort._name = name;
-          return fakePort;
-        },
+        connectNative: (name) => openPort(name),
       },
     },
   };
@@ -66,16 +78,20 @@ async function testBackgroundRelay() {
   const statusMsg = posted.find((m) => m.cmd === "browser-status");
   check(statusMsg && statusMsg.id === 34,
         `background: browser-status id wrong: ${JSON.stringify(posted)}`);
-  check(fakePort._name.endsWith("_native_host"),
-        `background: native host name: ${fakePort._name}`);
+  check(ports.length > 0 && ports.every((p) => p.name.endsWith("_native_host")),
+        `background: native host name: ${ports.map((p) => p.name)}`);
 
+  const ctxPort = ports.find((p) =>
+    p.msgs.some((m) => m.cmd === "browser-context"));
+  check(ctxPort && ctxPort.onMsg, "background: context port missing");
   portReply = { id: 32, ok: 1, tz: "Europe/Berlin" };
-  fakePort._onMsg(portReply);
+  if (ctxPort && ctxPort.onMsg) ctxPort.onMsg(portReply);
   await ret;
   await tick();
   check(responses.length === 1 && responses[0] === portReply,
         "background: daemon reply not passed through");
-  check(disconnects === 1, "background: port not disconnected after reply");
+  check(ctxPort && ctxPort.disconnected,
+        "background: port not disconnected after reply");
 
   // Unrelated messages are ignored (no host connection).
   const before = posted.filter((m) => m.cmd === "browser-context").length;
@@ -105,6 +121,7 @@ async function testBackgroundRelay() {
   const warnings = [];
   let failListener = null;
   const sandbox2 = {
+    setTimeout, clearTimeout,
     console: { warn: (...a) => warnings.push(a.join(" ")), log: () => {},
                error: () => {} },
     chrome: {
@@ -137,6 +154,7 @@ async function testBackgroundRelay() {
 async function testContentScript() {
   const injected = [];
   const contentWarnings = [];
+  const delivered = [];
   const sandbox = {
     console: { warn: (...a) => contentWarnings.push(a.join(" ")),
                log: () => {}, error: () => {} },
@@ -163,14 +181,15 @@ async function testContentScript() {
       runtime: {
         getURL: (p) => "chrome-extension://x/" + p,
         sendMessage: (msg, cb) => {
+          delivered.push(msg.mz);
           check(msg.host === "bank.example",
                 `content: asked wrong thing: ${JSON.stringify(msg)}`);
-          if (msg.mz === "visit") {
-            cb({ id: 33, ok: 1, blocked: 0, checked: 1 });
-          } else {
-            cb({ id: 32, ok: 1, tz: "Europe/Berlin", locale: "de_DE.UTF-8",
-                 lat: "52.5200", lon: "13.4050", country: "DE" });
-          }
+          const reply = msg.mz === "visit"
+            ? { id: 33, ok: 1, blocked: 0, checked: 1 }
+            : { id: 32, ok: 1, tz: "Europe/Berlin", locale: "de_DE.UTF-8",
+                lat: "52.5200", lon: "13.4050", country: "DE" };
+          if (cb) cb(reply);
+          return undefined;
         },
       },
     },
@@ -180,6 +199,9 @@ async function testContentScript() {
   vm.createContext(sandbox);
   vm.runInContext(extFile("content.js"), sandbox);
   await tick();
+  check(JSON.stringify(delivered) === JSON.stringify(["visit", "context"]),
+        `content: callback mode delivered wrong times: ` +
+        `${JSON.stringify(delivered)}`);
   check(injected.length === 1, `content: ${injected.length} scripts injected`);
   if (injected.length === 1) {
     const text = injected[0];
@@ -210,7 +232,7 @@ async function testContentMainBridge() {
     chrome: {
       runtime: {
         getURL: (fp) => "chrome-extension://x/" + fp,
-        sendMessage: (msg, cb) => cb(
+        sendMessage: (msg) => Promise.resolve(
           msg.mz === "visit"
             ? { id: 33, ok: 1, blocked: 0, checked: 1 }
             : { id: 32, ok: 1, tz: "Europe/Berlin", locale: "",

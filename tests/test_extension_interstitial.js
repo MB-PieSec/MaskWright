@@ -23,21 +23,28 @@ let nativeReply = null;
 let nativePosted = [];
 
 function loadBackground() {
-  const port = {
-    postMessage: (msg) => {
-      nativePosted.push(msg);
-      // Reply asynchronously like the real host would.
-      setTimeout(() => { if (port._onMsg) port._onMsg(nativeReply); }, 0);
-    },
-    disconnect: () => {},
-    onMessage: { addListener: (fn) => { port._onMsg = fn; } },
-    onDisconnect: { addListener: () => {} },
-  };
+  function openPort() {
+    const p = {
+      postMessage: (msg) => {
+        nativePosted.push(msg);
+        // Reply asynchronously like the real host would. Startup status
+        // gets its own reply so its timeout timer always clears.
+        const reply = msg.cmd === "browser-status"
+          ? { id: 34, ok: 1, mode: 1 } : nativeReply;
+        setTimeout(() => { if (p.onMsg) p.onMsg(reply); }, 0);
+      },
+      disconnect: () => {},
+      onMessage: { addListener: (fn) => { p.onMsg = fn; } },
+      onDisconnect: { addListener: () => {} },
+    };
+    return p;
+  }
   const updates = [];
   const dnrUpdates = [];
   let dnrRules = [];
   let messageListener = null;
   const sandbox = {
+    setTimeout, clearTimeout,
     console: { warn: () => {}, log: () => {}, error: () => {} },
     chrome: {
       privacy: { network: { webRTCIPHandlingPolicy: {
@@ -61,7 +68,7 @@ function loadBackground() {
         onInstalled: { addListener: () => {} },
         onStartup: { addListener: () => {} },
         onMessage: { addListener: (fn) => { messageListener = fn; } },
-        connectNative: () => port,
+        connectNative: () => openPort(),
       },
     },
   };
@@ -323,8 +330,8 @@ async function testInterstitial() {
       runtime: {
         sendMessage: (msg, cb) => {
           sent.push(msg);
-          if (cb) { cb({ id: 21, ok: 1 }); return; }
-          return Promise.resolve({ id: 21, ok: 1 });
+          if (cb) cb({ id: 21, ok: 1 });
+          return undefined;
         },
       },
     },
@@ -371,11 +378,131 @@ async function testInterstitial() {
   check(navigated === "<back>", "interstitial: back button broken");
 }
 
+async function testInterstitialPromiseStyle() {
+  const elements = {};
+  const mkEl = (id) => {
+    const el = { textContent: "", _click: null,
+                 addEventListener: (type, fn) => { el._click = fn; } };
+    elements[id] = el;
+    return el;
+  };
+  ["mz-site", "mz-seen", "mz-now", "mz-status",
+   "mz-back", "mz-allow", "mz-remember", "mz-block"].forEach(mkEl);
+  let sent = 0;
+  let navigated = null;
+  const sandbox = {
+    URLSearchParams,
+    console: { warn: () => {}, log: () => {}, error: () => {} },
+    document: { getElementById: (id) => elements[id] },
+    history: { back: () => {} },
+    chrome: { runtime: { sendMessage: () => {
+      sent++;
+      return Promise.resolve({ id: 21, ok: 1 });
+    } } },
+  };
+  sandbox.location = {
+    search: "?site=bank.example&url=https%3A%2F%2Fbank.example%2F",
+  };
+  Object.defineProperty(sandbox.location, "href", {
+    set: (v) => { navigated = v; },
+    get: () => navigated,
+  });
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(extFile("interstitial.js"), sandbox);
+  elements["mz-allow"]._click();
+  await tick();
+  check(sent === 1 && navigated === "https://bank.example/",
+        `interstitial promise style: sent=${sent} nav=${navigated}`);
+}
+
+async function testConcurrentRuleInstall() {
+  const warnings = [];
+  const updates = [];
+  let rules = [];
+  let messageListener = null;
+  function openPort() {
+    const p = {
+      postMessage: (payload) => {
+        const reply = payload.cmd === "browser-context"
+          ? { id: 32, ok: 1, tz: "", locale: "de_DE.UTF-8", mode: 1 }
+          : { id: 34, ok: 1, mode: 1 };
+        setTimeout(() => {
+          if (p.onMsg) p.onMsg(reply);
+        }, 0);
+      },
+      disconnect: () => {},
+      onMessage: { addListener: (fn) => { p.onMsg = fn; } },
+      onDisconnect: { addListener: () => {} },
+    };
+    return p;
+  }
+  const sandbox = {
+    setTimeout, clearTimeout,
+    console: {
+      warn: (...a) => warnings.push(a.join(" ")),
+      log: () => {}, error: () => {},
+    },
+    chrome: {
+      privacy: { network: { webRTCIPHandlingPolicy: {
+        get: async () => ({ value: "disable_non_proxied_udp",
+                            levelOfControl: "controlled_by_this_extension" }),
+        set: async () => {},
+      } } },
+      declarativeNetRequest: {
+        getDynamicRules: async () => {
+          const snapshot = JSON.parse(JSON.stringify(rules));
+          await new Promise((resolve) => setTimeout(resolve, 15));
+          return snapshot;
+        },
+        updateDynamicRules: async (arg) => {
+          updates.push(arg);
+          let working = rules.slice();
+          for (const id of arg.removeRuleIds || []) {
+            working = working.filter((r) => r.id !== id);
+          }
+          for (const r of arg.addRules || []) {
+            if (working.some((x) => x.id === r.id)) {
+              throw new Error(`duplicate rule id ${r.id}`);
+            }
+          }
+          for (const r of arg.addRules || []) working.push(r);
+          rules = working;
+        },
+      },
+      runtime: {
+        onInstalled: { addListener: () => {} },
+        onStartup: { addListener: () => {} },
+        onMessage: { addListener: (fn) => { messageListener = fn; } },
+        connectNative: () => openPort(),
+      },
+    },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(extFile("background.js.in"), sandbox);
+  await tick();
+  const a = messageListener({ mz: "context", host: "a.example" }, {}, () => {});
+  const b = messageListener({ mz: "context", host: "b.example" }, {}, () => {});
+  await Promise.all([a, b]);
+  await tick();
+  const hosts = rules.flatMap((r) => r.condition.requestDomains || []).sort();
+  check(rules.length === 2 &&
+        JSON.stringify(hosts) === JSON.stringify(["a.example", "b.example"]),
+        `concurrent dnr: rules=${JSON.stringify(rules)}`);
+  check(updates.length === 2,
+        `concurrent dnr: expected 2 updates, got ${updates.length}`);
+  check(!warnings.some((w) => w.includes("Accept-Language rule failed")),
+        `concurrent dnr: warning=${JSON.stringify(warnings)}`);
+}
+
 (async () => {
   await testBackground();
   await testContentBlocked();
   await testContentAllowed();
   await testInterstitial();
+  await testInterstitialPromiseStyle();
+  await testConcurrentRuleInstall();
   if (failures > 0) {
     console.error(`extension interstitial: ${failures} check(s) failed`);
     process.exit(1);

@@ -117,4 +117,7 @@ aligned; the HTTP header on Brave public sites may carry the real
   mode (off / extension / hardened / both — `off` also stops site
   reporting and the WebRTC policy; `hardened` suppresses extension
   overrides; both off and hardened-only remove a host's Accept-Language
-  header rule when its context is fetched), and hardened launch controls.
+  header rule when its context is fetched; mode changes take effect in a
+  running browser on the next context fetch, with turning off logging that a
+  previously applied WebRTC setting remains until the browser resets it), and
+  hardened launch controls.

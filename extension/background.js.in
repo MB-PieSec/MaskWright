@@ -39,8 +39,47 @@ async function refreshBrowserMode() {
   } catch (err) { /* keep unknown: protections stay on */ }
 }
 
+let webrtcApplyPending = false;
+
+async function syncWebrtcPolicy() {
+  if (browserMode === 0) {
+    webrtcApplyPending = false;
+    return applyWebrtcPolicy();
+  }
+  try {
+    const ok = await applyWebrtcPolicy();
+    webrtcApplyPending = !ok;
+    return ok;
+  } catch (err) {
+    webrtcApplyPending = true;
+    console.warn("steadipie: WebRTC policy re-apply failed", err);
+    return false;
+  }
+}
+
 function applyWithMode() {
-  refreshBrowserMode().then(applyWebrtcPolicy);
+  refreshBrowserMode().then(syncWebrtcPolicy);
+}
+
+/* Mode changes made in the UI while the browser is already running arrive
+ * in browser-context replies; re-apply WebRTC when mode turns on. A failed
+ * apply stays pending so a later reply for the same mode retries instead of
+ * accepting the cached mode as applied. Leaving a previously applied browser
+ * setting in place on off is benign and logged. */
+async function noteBrowserMode(mode) {
+  if (typeof mode !== "number")
+    return;
+  const previous = browserMode;
+  browserMode = mode;
+  if (mode === 0) {
+    webrtcApplyPending = false;
+    if (previous !== 0)
+      console.log("steadipie: browser mode off; WebRTC policy setting is " +
+                  "left in place until the browser resets it");
+    return;
+  }
+  if (previous !== mode || webrtcApplyPending)
+    await syncWebrtcPolicy();
 }
 const api = globalThis.browser || globalThis.chrome;
 const NATIVE_HOST_NAME = "@MW_PRODUCT_SLUG@_native_host";
@@ -81,11 +120,14 @@ async function applyWebrtcPolicy() {
 }
 
 /* One message via the native host. Resolves with the daemon reply
- * object, or {ok: 0} when the host/daemon cannot be reached: callers then
- * apply nothing (context) or leave the page alone (visit). */
+ * object, or {ok: 0} when the host/daemon cannot be reached or exceeds the
+ * bounded wait: callers then apply nothing (context) or leave the page
+ * alone (visit). */
+const NATIVE_TIMEOUT_MS = 5000;
 function fetchNative(payload) {
   return new Promise((resolve) => {
     let port;
+    let timer = null;
     try {
       port = api.runtime.connectNative(NATIVE_HOST_NAME);
     } catch (err) {
@@ -97,9 +139,14 @@ function fetchNative(payload) {
     const done = (value) => {
       if (settled) return;
       settled = true;
+      if (timer !== null) clearTimeout(timer);
       try { port.disconnect(); } catch (err) { /* already gone */ }
       resolve(value);
     };
+    timer = setTimeout(() => {
+      console.warn("steadipie: native host request timed out");
+      done({ ok: 0 });
+    }, NATIVE_TIMEOUT_MS);
     port.onMessage.addListener((reply) => done(reply));
     port.onDisconnect.addListener(() => {
       const err = api.runtime.lastError;
@@ -107,7 +154,12 @@ function fetchNative(payload) {
                    err ? err.message : "(no reason given)");
       done({ ok: 0 });
     });
-    port.postMessage(payload);
+    try {
+      port.postMessage(payload);
+    } catch (err) {
+      console.warn("steadipie: native host postMessage failed", err);
+      done({ ok: 0 });
+    }
   });
 }
 
@@ -132,7 +184,19 @@ function acceptLanguageHeader(locale) {
   return parts.join(",");
 }
 
-async function syncAcceptLanguageRule(host, locale) {
+/* Serialize the read-modify-write of the browser's dynamic rule store.
+ * Concurrent per-tab context lookups otherwise both snapshot the same max
+ * id and one update is rejected as a duplicate rule id. */
+let acceptLanguageQueue = Promise.resolve();
+function syncAcceptLanguageRule(host, locale) {
+  const next = acceptLanguageQueue.then(
+    () => reconcileAcceptLanguageRule(host, locale),
+    () => reconcileAcceptLanguageRule(host, locale));
+  acceptLanguageQueue = next.catch(() => {});
+  return next;
+}
+
+async function reconcileAcceptLanguageRule(host, locale) {
   const dnr = api && api.declarativeNetRequest;
   if (!dnr || typeof dnr.getDynamicRules !== "function" ||
       typeof dnr.updateDynamicRules !== "function") {
@@ -217,6 +281,8 @@ if (api && api.runtime && api.runtime.onMessage) {
     if (msg.mz === "context" && typeof msg.host === "string" && msg.host) {
       work = fetchContext(msg.host).then(async (reply) => {
         if (reply && reply.ok === 1) {
+          if (typeof reply.mode === "number")
+            await noteBrowserMode(reply.mode);
           // Off and hardened-only suppress extension overrides; remove any
           // existing header rule for this host instead of installing one.
           const suppress = reply.mode === 0 || reply.mode === 2;

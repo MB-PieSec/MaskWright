@@ -45,16 +45,21 @@ function sendAction(mode) {
         "Go back and try loading the site again.";
     }
   };
+  let finished = false;
+  const doneOnce = (reply) => {
+    if (finished) return;
+    finished = true;
+    done(reply);
+  };
   let attempt;
   try {
-    attempt = api.runtime.sendMessage(msg);
+    attempt = api.runtime.sendMessage(msg, doneOnce);
   } catch (err) {
-    attempt = null;
+    doneOnce(null);
+    return;
   }
   if (attempt && typeof attempt.then === "function") {
-    attempt.then(done, () => done(null));
-  } else {
-    api.runtime.sendMessage(msg, done);
+    attempt.then(doneOnce, () => doneOnce(null));
   }
 }
 

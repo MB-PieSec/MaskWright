@@ -15,16 +15,26 @@ const api = globalThis.browser || globalThis.chrome;
 let overridesText = null;
 
 function askContextWith(msg) {
-  let attempt;
-  try {
-    attempt = api.runtime.sendMessage(msg);
-  } catch (err) {
-    attempt = null;
-  }
-  if (attempt && typeof attempt.then === "function") return attempt;
-  // Callback style (older Chrome): one retry with the callback form.
-  return new Promise((resolve) => {
-    api.runtime.sendMessage(msg, (reply) => resolve(reply));
+  // One send only: supply the callback on the call itself, and also chain a
+  // returned thenable (modern promise-style APIs) behind a settled guard.
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const settle = (ok, value) => {
+      if (settled) return;
+      settled = true;
+      if (ok) resolve(value); else reject(value);
+    };
+    let attempt;
+    try {
+      attempt = api.runtime.sendMessage(msg, (reply) => settle(true, reply));
+    } catch (err) {
+      settle(false, err);
+      return;
+    }
+    if (attempt && typeof attempt.then === "function") {
+      attempt.then((reply) => settle(true, reply),
+                   (err) => settle(false, err));
+    }
   });
 }
 

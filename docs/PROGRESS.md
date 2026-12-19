@@ -142,6 +142,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Fix-M | Fix batch M: browser dir validation, cgroup join warnings, waitpid failure exit, hotkey auto-repeat (BUG-056/057/058/059) | confirmed |
 | Fix-N | Fix batch N: timezone validation, IPv6 unusable flags, IPFighter score bound (BUG-053/045/055) | confirmed |
 | Fix-O | Fix batch O: extension Date/toLocale semantics, Firefox manifest permissions, mode-gated Accept-Language (BUG-065/063/064/066) | confirmed |
+| Fix-P | Fix batch P: live WebRTC mode refresh, one-shot message relays, native timeout, serialized dNR rule sync (BUG-067/068/069/070) | confirmed |
 | Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | confirmed |
 | Fix-B1 | Batch B rework 1: daemon-reload, ProtectSystem decision, deb test (BUG-111..115) | confirmed |
 | Fix-B2 | Batch B rework 2: strict deb inspection, anchored order checks, owner-confirmed decisions (BUG-116/117) | confirmed |
@@ -195,6 +196,7 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 | Batch M | confirmed |
 | Batch N | confirmed |
 | Batch O | confirmed |
+| Batch P | confirmed |
 
 ## Open decisions
 

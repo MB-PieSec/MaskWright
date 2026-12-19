@@ -50,6 +50,7 @@ function loadExtension(namespace, setting, warnings, modeReply) {
     onDisconnect: { addListener: () => {} },
   };
   const sandbox = {
+    setTimeout, clearTimeout,
     console: {
       warn: (...args) => warnings.push(args.join(" ")),
       log: (...args) => warnings.push(args.join(" ")),
@@ -132,6 +133,224 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
       `mode off: set() attempted, got ${JSON.stringify(calls)}`);
     check(warnings.some((w) => w.includes("browser mode off")),
       `mode off: no skip notice: ${JSON.stringify(warnings)}`);
+  }
+
+  // BUG-067: a browser-context mode change re-applies WebRTC policy live
+  // (off -> on), and turning off logs that the browser setting persists.
+  {
+    const calls = [];
+    const warnings = [];
+    const setting = makeSetting("default", "controllable_by_this_extension",
+                                calls);
+    let mode = 0;
+    let messageListener = null;
+    const fakePort = {
+      postMessage: (msg) => {
+        const reply = msg.cmd === "browser-context"
+          ? { id: 32, ok: 1, tz: "Europe/Berlin", locale: "", mode }
+          : { id: 34, ok: 1, mode };
+        setTimeout(() => {
+          if (fakePort._onMsg) fakePort._onMsg(reply);
+        }, 0);
+      },
+      disconnect: () => {},
+      onMessage: { addListener: (fn) => { fakePort._onMsg = fn; } },
+      onDisconnect: { addListener: () => {} },
+    };
+    const sandbox = {
+      setTimeout, clearTimeout,
+      console: {
+        warn: (...a) => warnings.push(a.join(" ")),
+        log: (...a) => warnings.push(a.join(" ")),
+        error: (...a) => warnings.push(a.join(" ")),
+      },
+      chrome: {
+        privacy: { network: { webRTCIPHandlingPolicy: setting } },
+        runtime: {
+          onInstalled: { addListener: () => {} },
+          onStartup: { addListener: () => {} },
+          onMessage: { addListener: (fn) => { messageListener = fn; } },
+          connectNative: () => fakePort,
+        },
+      },
+    };
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(
+      path.join(__dirname, "..", "extension", "background.js.in"), "utf8"),
+      sandbox, { filename: "background.js" });
+    await tick();
+    check(!calls.some(([op]) => op === "set"),
+          `mode toggle: set while off: ${JSON.stringify(calls)}`);
+    mode = 1;
+    await messageListener({ mz: "context", host: "toggle.example" }, {},
+                          () => {});
+    await tick();
+    check(calls.some(([op, v]) => op === "set" &&
+                       v === "disable_non_proxied_udp"),
+          `mode toggle: off->on did not apply: ${JSON.stringify(calls)}`);
+    const setCount = calls.filter(([op]) => op === "set").length;
+    mode = 0;
+    await messageListener({ mz: "context", host: "toggle.example" }, {},
+                          () => {});
+    await tick();
+    check(calls.filter(([op]) => op === "set").length === setCount,
+          `mode toggle: turn off changed policy: ${JSON.stringify(calls)}`);
+    check(warnings.some((w) => w.includes("left in place")),
+          `mode toggle: no turn-off note: ${JSON.stringify(warnings)}`);
+  }
+
+  // BUG-067 retry: a failed non-zero apply stays pending; a later context
+  // reply for the same mode retries, and a successful apply does not redo.
+  {
+    const warnings = [];
+    const calls = [];
+    let failSet = true;
+    let setCount = 0;
+    let mode = 0;
+    let messageListener = null;
+    let value = "default";
+    const setting = {
+      get: async () => {
+        calls.push(["get"]);
+        return { value, levelOfControl: "controllable_by_this_extension" };
+      },
+      set: async (arg) => {
+        calls.push(["set", arg.value]);
+        setCount++;
+        if (failSet) {
+          failSet = false;
+          throw new Error("transient set failure");
+        }
+        value = arg.value;
+      },
+    };
+    function openPort() {
+      const p = {
+        postMessage: (msg) => {
+          const reply = msg.cmd === "browser-context"
+            ? { id: 32, ok: 1, tz: "Europe/Berlin", locale: "", mode }
+            : { id: 34, ok: 1, mode };
+          setTimeout(() => { if (p.onMsg) p.onMsg(reply); }, 0);
+        },
+        disconnect: () => {},
+        onMessage: { addListener: (fn) => { p.onMsg = fn; } },
+        onDisconnect: { addListener: () => {} },
+      };
+      return p;
+    }
+    const sandbox = {
+      setTimeout, clearTimeout,
+      console: {
+        warn: (...a) => warnings.push(a.join(" ")),
+        log: (...a) => warnings.push(a.join(" ")),
+        error: (...a) => warnings.push(a.join(" ")),
+      },
+      chrome: {
+        privacy: { network: { webRTCIPHandlingPolicy: setting } },
+        runtime: {
+          onInstalled: { addListener: () => {} },
+          onStartup: { addListener: () => {} },
+          onMessage: { addListener: (fn) => { messageListener = fn; } },
+          connectNative: () => openPort(),
+        },
+      },
+    };
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(
+      path.join(__dirname, "..", "extension", "background.js.in"), "utf8"),
+      sandbox, { filename: "background.js" });
+    await tick();
+    mode = 1;
+    await messageListener({ mz: "context", host: "retry.example" }, {},
+                          () => {});
+    await tick();
+    check(setCount === 1 && warnings.some((w) => w.includes("re-apply failed")),
+          `retry: first failed apply not attempted/logged: ` +
+          `setCount=${setCount} warnings=${JSON.stringify(warnings)}`);
+    const callsAfterFail = calls.length;
+    await messageListener({ mz: "context", host: "retry.example" }, {},
+                          () => {});
+    await tick();
+    check(setCount === 2 && value === "disable_non_proxied_udp",
+          `retry: second same-mode reply did not apply: ` +
+          `setCount=${setCount} value=${value}`);
+    check(calls.length > callsAfterFail,
+          `retry: retry made no policy calls`);
+    const callsAfterSuccess = calls.length;
+    await messageListener({ mz: "context", host: "retry.example" }, {},
+                          () => {});
+    await tick();
+    check(calls.length === callsAfterSuccess && setCount === 2,
+          `retry: successful mode re-applied redundantly: ` +
+          `calls=${JSON.stringify(calls)}`);
+  }
+
+  // BUG-069: a silent native port settles {ok:0} after the bounded timeout
+  // and disconnects instead of hanging forever.
+  {
+    const warnings = [];
+    const calls = [];
+    const setting = makeSetting("default", "controllable_by_this_extension",
+                                calls);
+    let messageListener = null;
+    let disconnects = 0;
+    const timers = [];
+    let nextTimer = 1;
+    const fakePort = {
+      postMessage: () => {},
+      disconnect: () => { disconnects++; },
+      onMessage: { addListener: () => {} },
+      onDisconnect: { addListener: () => {} },
+    };
+    const fakeSetTimeout = (fn, ms) => {
+      const id = nextTimer++;
+      timers.push({ id, fn, ms, cleared: false });
+      return id;
+    };
+    const fakeClearTimeout = (id) => {
+      const t = timers.find((x) => x.id === id);
+      if (t) t.cleared = true;
+    };
+    const sandbox = {
+      setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout,
+      console: {
+        warn: (...a) => warnings.push(a.join(" ")),
+        log: (...a) => warnings.push(a.join(" ")),
+        error: (...a) => warnings.push(a.join(" ")),
+      },
+      chrome: {
+        privacy: { network: { webRTCIPHandlingPolicy: setting } },
+        runtime: {
+          onInstalled: { addListener: () => {} },
+          onStartup: { addListener: () => {} },
+          onMessage: { addListener: (fn) => { messageListener = fn; } },
+          connectNative: () => fakePort,
+        },
+      },
+    };
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(fs.readFileSync(
+      path.join(__dirname, "..", "extension", "background.js.in"), "utf8"),
+      sandbox, { filename: "background.js" });
+    const ret = messageListener({ mz: "context", host: "slow.example" }, {},
+                                 () => {});
+    const pending = timers.filter((t) => !t.cleared);
+    check(pending.length >= 2 && pending.every((t) => t.ms === 5000),
+          `timeout: expected pending 5s timers, got ${JSON.stringify(
+            pending.map((t) => t.ms))}`);
+    for (const t of pending) {
+      if (!t.cleared) t.fn();
+    }
+    const reply = await ret;
+    check(reply && reply.ok === 0,
+          `timeout: expected ok:0, got ${JSON.stringify(reply)}`);
+    check(warnings.some((w) => w.includes("timed out")),
+          `timeout: no timeout warning: ${JSON.stringify(warnings)}`);
+    check(disconnects >= 2,
+          `timeout: port not disconnected: ${disconnects}`);
   }
 
   if (failures > 0) {

@@ -201,6 +201,18 @@ sequence number, while allow/remember late no-ops are preserved. The resolver ex
 exemption now share one collector, including configured reputation source hosts
 when enabled plus requested and active DNS DoH/DoT hosts.
 
+Updated 2026-12-19 for Batch P (awaiting confirmation):
+The extension background updates its cached browser mode from every
+`browser-context` reply and re-applies the WebRTC policy live when mode turns
+on; a failed/rejected apply stays pending so a later reply for the same mode
+retries (turning off logs that a previously applied browser setting remains
+until the browser resets it). Native-host requests are bounded by a 5 s timeout
+that resolves `{ok:0}`, warns and disconnects; callback-style
+`runtime.sendMessage` callers send once and chain a returned thenable behind a
+settled guard. Accept-Language dynamic-rule reconciliation runs through a
+promise-chain queue so concurrent per-tab context lookups cannot allocate the
+same rule id and lose one host's rule.
+
 Updated 2026-12-19 for Batch O (awaiting confirmation):
 The Firefox manifest requests `nativeMessaging`, `declarativeNetRequest` and
 `host_permissions: ["<all_urls>"]` (Chromium keeps
