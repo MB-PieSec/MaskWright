@@ -217,10 +217,14 @@ if (api && api.runtime && api.runtime.onMessage) {
     if (msg.mz === "context" && typeof msg.host === "string" && msg.host) {
       work = fetchContext(msg.host).then(async (reply) => {
         if (reply && reply.ok === 1) {
+          // Off and hardened-only suppress extension overrides; remove any
+          // existing header rule for this host instead of installing one.
+          const suppress = reply.mode === 0 || reply.mode === 2;
           // Awaited, not fire-and-forget: the service worker may be put
           // to sleep once the response is sent, which could abandon the
-          // rule install mid-flight.
-          await syncAcceptLanguageRule(msg.host, reply.locale);
+          // rule update mid-flight.
+          await syncAcceptLanguageRule(msg.host,
+                                       suppress ? "" : reply.locale);
         }
         return reply;
       });

@@ -21,8 +21,10 @@ Firefox: `about:debugging` → This Firefox → Load Temporary Add-on → pick
 | Permission | Why | Since |
 |---|---|---|
 | `privacy` | Required to read/write `privacy.network.webRTCIPHandlingPolicy`. Nothing else in the privacy API is touched. | M10.2 |
-| `declarativeNetRequestWithHostAccess` (Chromium only) | Sets the `Accept-Language` request header per host from the profile locale (M10.6). The plain `declarativeNetRequest` permission is **not** enough: header-modifying rules silently never apply without the WithHostAccess variant (verified live in Brave). Firefox gets the same via its declarativeNetRequest API without this permission line. | M10.6 |
-| Host access to all sites (`<all_urls>`) | The `document_start` content script must run on every site to fetch that site's browser context and inject overrides before page scripts. It reads only `location.hostname` and injects nothing when the daemon has no context for the host. | M10.3 |
+| `nativeMessaging` | Required by `runtime.connectNative` to reach the native messaging host and daemon for browser context, site visits, interstitial actions and browser status. | M10.1/M10.3 |
+| `declarativeNetRequestWithHostAccess` (Chromium only) | Sets the `Accept-Language` request header per host from the profile locale (M10.6). The plain `declarativeNetRequest` permission is **not** enough on Chromium: header-modifying rules silently never apply without the WithHostAccess variant (verified live in Brave). | M10.6 |
+| `declarativeNetRequest` (Firefox) | Firefox uses the regular declarativeNetRequest permission plus `<all_urls>` host permission for the same per-host `Accept-Language` header rules. | M10.6 |
+| Host access to all sites (`<all_urls>`) | The `document_start` content script must run on every site to fetch that site's browser context and inject overrides before page scripts. It reads only `location.hostname` and injects nothing when the daemon has no context for the host. Firefox also needs it for header-modifying declarativeNetRequest rules. | M10.3/M10.6 |
 
 M10.4 (hostname reporting + interstitial, below) needed **no new
 permission**: reporting rides on the existing host access and the
@@ -106,7 +108,9 @@ the same values every session):
   Chromium's `userAgentData` brands follow. JS-visible only — the HTTP
   `User-Agent` header keeps the real version.
 - **Accept-Language header:** a per-host declarativeNetRequest rule set
-  by the background from the profile locale.
+  by the background from the profile locale. It is installed only in
+  extension/both modes; an off or hardened-only context reply removes any
+  existing rule for that host.
 
 ## Limits
 

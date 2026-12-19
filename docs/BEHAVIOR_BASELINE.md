@@ -201,6 +201,22 @@ sequence number, while allow/remember late no-ops are preserved. The resolver ex
 exemption now share one collector, including configured reputation source hosts
 when enabled plus requested and active DNS DoH/DoT hosts.
 
+Updated 2026-12-19 for Batch O (awaiting confirmation):
+The Firefox manifest requests `nativeMessaging`, `declarativeNetRequest` and
+`host_permissions: ["<all_urls>"]` (Chromium keeps
+`declarativeNetRequestWithHostAccess`); the README permission table documents
+both browser models. Page-world `Date` is callable without `new` and returns
+the target-zone string, while `new Date(...)`/statics keep native behavior.
+`FakeDate.toLocaleString`/`toLocaleDateString`/`toLocaleTimeString` pass
+through to the real Date methods with resolved options: explicit `timeZone`
+wins, no option defaults to the target zone, omitted `locales` defaults to
+the profile locale when present (explicit locales remain untouched), and
+native default date/time fields (including `toLocaleString`'s time component)
+are preserved. The
+background removes/skips the per-host Accept-Language dNR rule when a
+`browser-context` reply has mode 0 (off) or 2 (hardened-only), and installs
+as before for modes 1, 3 and legacy replies without a mode.
+
 Updated 2026-12-19 for Batch N (awaiting confirmation):
 `mw_tz_capture` validates the backend's reported zone before storing it and
 `mw_tz_restore` validates the stored original before calling `set`; the Linux

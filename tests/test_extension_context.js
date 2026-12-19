@@ -93,6 +93,14 @@ async function testBackgroundRelay() {
   check(extFile("manifest.chromium.json.in")
           .includes('"declarativeNetRequestWithHostAccess"'),
         "manifest: chromium lacks declarativeNetRequestWithHostAccess");
+  const ffManifest = extFile("manifest.firefox.json.in");
+  check(ffManifest.includes('"nativeMessaging"'),
+        "manifest: firefox lacks nativeMessaging permission");
+  check(ffManifest.includes('"declarativeNetRequest"'),
+        "manifest: firefox lacks declarativeNetRequest permission");
+  check(ffManifest.includes('"host_permissions"') &&
+        ffManifest.includes('"<all_urls>"'),
+        "manifest: firefox lacks host_permissions <all_urls>");
 
   const warnings = [];
   let failListener = null;
@@ -302,6 +310,24 @@ function testOverrides() {
         pos.coords.accuracy === 5000,
         `overrides: bad position ${JSON.stringify(pos)}`);
 
+  // BUG-063: Date() call form stays callable and renders the target zone.
+  const called = sandbox.Date();
+  check(typeof called === "string",
+        `overrides: Date() returned ${typeof called}`);
+  const calledMatch = /(\d{2}):\d{2}:\d{2} GMT[+-]\d{4} \(/.exec(
+    typeof called === "string" ? called : "");
+  check(calledMatch && Number(calledMatch[1]) === berlinHourNow(),
+        `overrides: Date() not in target zone: ${called}`);
+  check(typeof sandbox.Date(0) === "string",
+        "overrides: Date(0) call form did not return a string");
+  check(new sandbox.Date(0).getTime() === 0,
+        "overrides: new Date(0) did not keep its instant");
+  check(sandbox.Date.UTC(2026, 0, 15, 12, 0, 0) ===
+        Date.UTC(2026, 0, 15, 12, 0, 0),
+        "overrides: Date.UTC static missing or wrong");
+  check(typeof sandbox.Date.parse === "function",
+        "overrides: Date.parse static missing");
+
   const hourViaFakeDate = new sandbox.Date().getHours();
   check(hourViaFakeDate === berlinHourNow(),
         `overrides: FakeDate hour ${hourViaFakeDate} != Berlin ${berlinHourNow()}`);
@@ -327,11 +353,50 @@ function testOverrides() {
           explicit.toString().includes("GMT+0100") &&
           explicit.toString().includes("13:00:00"),
           `overrides: toString leaks system zone: ${explicit.toString()}`);
-    check(explicit.toLocaleDateString("en-US", { timeZone: "UTC" }) ===
-          "1/15/2026",
-          `overrides: explicit UTC option overridden: ${explicit.toLocaleDateString("en-US", { timeZone: "UTC" })}`);
     check(new sandbox.Date(NaN).toString() === "Invalid Date",
           "overrides: Invalid Date handling broken");
+  }
+
+  // BUG-064: explicit timeZone wins and native default fields are kept for
+  // all three toLocale* methods, including at a UTC/Berlin day boundary.
+  {
+    const boundary = Date.UTC(2026, 0, 15, 23, 30, 0);
+    const b = new sandbox.Date(boundary);
+    const realB = new Date(boundary);
+    for (const method of ["toLocaleString", "toLocaleDateString",
+                          "toLocaleTimeString"]) {
+      check(b[method]("en-US", { timeZone: "UTC" }) ===
+            realB[method]("en-US", { timeZone: "UTC" }),
+            `overrides: ${method} explicit UTC mismatch: ` +
+            `${b[method]("en-US", { timeZone: "UTC" })}`);
+      check(b[method]("en-US", { timeZone: "Europe/Berlin" }) ===
+            realB[method]("en-US", { timeZone: "Europe/Berlin" }),
+            `overrides: ${method} explicit Berlin mismatch: ` +
+            `${b[method]("en-US", { timeZone: "Europe/Berlin" })}`);
+      check(b[method]("en-US") ===
+            realB[method]("en-US", { timeZone: "Europe/Berlin" }),
+            `overrides: ${method} default zone mismatch: ` +
+            `${b[method]("en-US")}`);
+    }
+    check(b.toLocaleDateString("en-US", { timeZone: "UTC" }) === "1/15/2026",
+          `overrides: explicit UTC date overridden: ` +
+          `${b.toLocaleDateString("en-US", { timeZone: "UTC" })}`);
+    check(b.toLocaleTimeString("en-US", { timeZone: "UTC" }) === "11:30:00 PM",
+          `overrides: explicit UTC time overridden: ` +
+          `${b.toLocaleTimeString("en-US", { timeZone: "UTC" })}`);
+    check(b.toLocaleString("en-US", { timeZone: "UTC" }).includes("11:30:00"),
+          `overrides: toLocaleString dropped time: ` +
+          `${b.toLocaleString("en-US", { timeZone: "UTC" })}`);
+    for (const method of ["toLocaleString", "toLocaleDateString",
+                          "toLocaleTimeString"]) {
+      check(b[method]() === b[method]("de-DE"),
+            `overrides: ${method} omitted locales ignored profile locale: ` +
+            `${b[method]()}`);
+      check(b[method](undefined, { timeZone: "UTC" }) ===
+            b[method]("de-DE", { timeZone: "UTC" }),
+            `overrides: ${method} omitted locales with explicit options: ` +
+            `${b[method](undefined, { timeZone: "UTC" })}`);
+    }
   }
 
   const tzDefault = vm.runInContext(

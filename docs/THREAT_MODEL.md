@@ -448,8 +448,10 @@ public IP. It does not change the IP; it aligns everything around it.
   activity counters (last-seen, contexts, visits — the native host is
   the extension's only path, so its traffic is extension activity by
   construction). Mode off stops site recording, overrides, and the
-  WebRTC policy; hardened-only suppresses extension overrides. The
-  panel launches hardened browsers through the same user-side launcher
+  WebRTC policy; hardened-only suppresses extension overrides. Both off and
+  hardened-only prevent Accept-Language header-rule installation and remove
+  an existing rule for a host when its context is fetched. The panel
+  launches hardened browsers through the same user-side launcher
   as the Apps screen (never from the daemon). Counters reset on daemon
   restart; they are liveness evidence, not a log.
 
@@ -543,7 +545,8 @@ public IP. It does not change the IP; it aligns everything around it.
 - Fingerprint consistency (M10.6): the daemon derives a deterministic
   per-profile seed (profile name hash); the extension derives stable
   canvas/audio perturbation, screen properties, same-family UA version
-  pinning, and a per-host `Accept-Language` header rule from it. What
+  pinning, and a per-host `Accept-Language` header rule from it (installed
+  only in extension/both modes). What
   this does not cover: HTTP `User-Agent` still carries the real version
   (JS pinning only); on Brave public sites the header is normalized
   back to `en-US,…` despite a correct rule (verified headlessly:

@@ -63,6 +63,8 @@ window.__mzApply = function (cfg) {
     try { RealIntl[name] = Wrapped; } catch (err) { /* frozen Intl */ }
   }
 
+  const lang = toBcp47(cfg.locale);
+
   /* Target-zone parts for an instant, from a cached en-US formatter
    * (numeric fields + weekday are locale-independent). This is the one
    * place zone math happens; offset minutes derive from the same parts
@@ -170,7 +172,7 @@ window.__mzApply = function (cfg) {
         };
       }
 
-      class FakeDate extends RealDate {
+      class FakeDateImpl extends RealDate {
         constructor(...args) {
           if (args.length === 0) {
             super(RealDate.now());
@@ -240,29 +242,43 @@ window.__mzApply = function (cfg) {
           return z.timePart + " " + z.gmt + " (" + z.zoneName + ")";
         }
         toLocaleString(locales, options) {
-          return this._localeFormat(locales, options, {});
+          return this._localeFormat("toLocaleString", locales, options);
         }
         toLocaleDateString(locales, options) {
-          return this._localeFormat(locales, options, { timeZone: tz });
+          return this._localeFormat("toLocaleDateString", locales, options);
         }
         toLocaleTimeString(locales, options) {
-          return this._localeFormat(locales, options, { timeZone: tz });
+          return this._localeFormat("toLocaleTimeString", locales, options);
         }
-        _localeFormat(locales, options, extra) {
+        _localeFormat(method, locales, options) {
           const ms = this.getTime();
           if (!Number.isFinite(ms)) return "Invalid Date";
-          const opts = Object.assign({}, options, extra);
-          if (!opts.timeZone) opts.timeZone = tz;
-          return new RealIntl.DateTimeFormat(locales, opts)
-            .format(new RealDate(ms));
+          const opts = options === undefined || options === null
+            ? {}
+            : Object.assign({}, Object(options));
+          if (opts.timeZone === undefined) opts.timeZone = tz;
+          const loc = locales === undefined && lang ? lang : locales;
+          return RealDate.prototype[method].call(new RealDate(ms), loc,
+                                                   opts);
         }
       }
+      function FakeDate(...args) {
+        if (!new.target) {
+          const z = zoneString(RealDate.now());
+          return z.datePart + " " + z.timePart + " " + z.gmt +
+            " (" + z.zoneName + ")";
+        }
+        return Reflect.construct(FakeDateImpl, args, new.target);
+      }
+      FakeDate.prototype = FakeDateImpl.prototype;
+      FakeDate.prototype.constructor = FakeDate;
+      Object.setPrototypeOf(FakeDate, RealDate);
+      FakeDate.now = function () { return RealDate.now(); };
       try { W.Date = FakeDate; } catch (err) { /* frozen */ }
     }
   }
 
   // Locale: navigator language(s) + Intl constructor defaults.
-  const lang = toBcp47(cfg.locale);
   if (lang) {
     defineGlobal(W.navigator, "language", lang);
     const base = lang.split("-")[0];

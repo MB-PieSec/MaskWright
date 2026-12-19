@@ -3,7 +3,8 @@
   "name": "@MW_PRODUCT_NAME@",
   "version": "@PROJECT_VERSION@",
   "description": "@MW_PRODUCT_NAME@ browser extension: keeps WebRTC, time, place and language aligned with your current IP",
-  "permissions": ["privacy"],
+  "permissions": ["privacy", "nativeMessaging", "declarativeNetRequest"],
+  "host_permissions": ["<all_urls>"],
   "background": { "scripts": ["background.js"], "persistent": false },
   "content_scripts": [
     { "matches": ["<all_urls>"], "js": ["content.js"], "run_at": "document_start" }

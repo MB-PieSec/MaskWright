@@ -156,6 +156,58 @@ async function testBackground() {
           "de-DE,de;q=0.9,en;q=0.8",
         `bg: stale duplicates survived: ${JSON.stringify(getDnrRules())}`);
 
+  // BUG-066: browser mode off/hardened-only removes a seeded header rule
+  // and installs nothing; extension/both modes install as before.
+  {
+    const dnrRuleFor = (id, host) => ({
+      id, priority: 1,
+      action: { type: "modifyHeaders", requestHeaders: [
+        { header: "Accept-Language", operation: "set", value: "fr-FR" }] },
+      condition: { requestDomains: [host] },
+    });
+    for (const [mode, host, id] of [[0, "off.example", 7101],
+                                    [2, "hard.example", 7102]]) {
+      getDnrRules().push(dnrRuleFor(id, host));
+      const before = dnrUpdates.length;
+      nativeReply = { id: 32, ok: 1, tz: "", locale: "de_DE.UTF-8", mode };
+      await listener({ mz: "context", host }, {}, () => {});
+      await tick();
+      check(dnrUpdates.length === before + 1 &&
+            JSON.stringify(dnrUpdates[before].removeRuleIds) ===
+              JSON.stringify([id]) &&
+            !dnrUpdates[before].addRules,
+            `bg: mode ${mode} did not remove seeded rule: ` +
+            JSON.stringify(dnrUpdates.slice(before)));
+      check(!getDnrRules().some((r) =>
+              r.condition.requestDomains.includes(host)),
+            `bg: mode ${mode} left rule for ${host}`);
+    }
+    {
+      const before = dnrUpdates.length;
+      nativeReply = { id: 32, ok: 1, tz: "", locale: "de_DE.UTF-8", mode: 0 };
+      await listener({ mz: "context", host: "off-new.example" }, {}, () => {});
+      await tick();
+      check(dnrUpdates.length === before,
+            `bg: mode off installed rule for new host: ` +
+            JSON.stringify(dnrUpdates.slice(before)));
+    }
+    for (const [mode, host] of [[1, "ext.example"], [3, "both.example"]]) {
+      const before = dnrUpdates.length;
+      nativeReply = { id: 32, ok: 1, tz: "", locale: "de_DE.UTF-8", mode };
+      await listener({ mz: "context", host }, {}, () => {});
+      await tick();
+      check(dnrUpdates.length === before + 1 &&
+            dnrUpdates[before].addRules &&
+            dnrUpdates[before].addRules.length === 1 &&
+            dnrUpdates[before].addRules[0].condition.requestDomains[0] ===
+              host &&
+            dnrUpdates[before].addRules[0].action.requestHeaders[0].value ===
+              "de-DE,de;q=0.9,en;q=0.8",
+            `bg: mode ${mode} did not install rule: ` +
+            JSON.stringify(dnrUpdates.slice(before)));
+    }
+  }
+
   // Site-action relay (interstitial buttons).
   nativePosted = [];
   nativeReply = { id: 21, ok: 1 };

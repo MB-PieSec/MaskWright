@@ -116,4 +116,5 @@ aligned; the HTTP header on Brave public sites may carry the real
   extension activity counters from the daemon, a persisted protection
   mode (off / extension / hardened / both — `off` also stops site
   reporting and the WebRTC policy; `hardened` suppresses extension
-  overrides), and hardened launch controls.
+  overrides; both off and hardened-only remove a host's Accept-Language
+  header rule when its context is fetched), and hardened launch controls.
