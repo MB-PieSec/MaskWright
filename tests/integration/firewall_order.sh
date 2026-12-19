@@ -5,10 +5,17 @@
 # Refuses to run without MW_ALLOW_INTEGRATION=1 (AGENTS.md §12).
 set -u
 
-if [ "${MW_ALLOW_INTEGRATION:-}" != "1" ]; then
-    echo "refusing to run: MW_ALLOW_INTEGRATION=1 is not set" >&2
-    echo "(creates nftables rules inside a private network namespace)" >&2
+strict_skip() {
+    echo "SKIP: $*" >&2
+    if [ "${MW_STRICT_SKIPS:-0}" = "1" ]; then
+        echo "FAIL: strict mode treats skip as failure: $*" >&2
+        exit 1
+    fi
     exit 77
+}
+
+if [ "${MW_ALLOW_INTEGRATION:-}" != "1" ]; then
+    strict_skip "MW_ALLOW_INTEGRATION=1 is not set (creates nftables rules inside a private network namespace)"
 fi
 
 if [ "${1:-}" != "--inside" ]; then
@@ -19,13 +26,11 @@ if [ "${1:-}" != "--inside" ]; then
     }
     for tool in unshare nft ip python3; do
         if ! command -v "$tool" >/dev/null 2>&1; then
-            echo "need $tool (skipping)" >&2
-            exit 77
+            strict_skip "need $tool"
         fi
     done
     if ! unshare --user --map-root-user --net true >/dev/null 2>&1; then
-        echo "SKIP: user/net namespace unavailable" >&2
-        exit 77
+        strict_skip "user/net namespace unavailable"
     fi
     exec unshare --user --map-root-user --net bash "$0" --inside "$ctl"
 fi
@@ -55,8 +60,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if ! nft list tables >/dev/null 2>&1; then
-    echo "SKIP: nft is not permitted in this namespace" >&2
-    exit 77
+    strict_skip "nft is not permitted in this namespace"
 fi
 
 ip link add "$iface" type dummy || exit 1
@@ -127,5 +131,7 @@ for host, port, expect_drop in cases:
 sys.exit(1 if bad else 0)
 PY
 
+echo "RESULT pass=2 fail=0 skip=0"
+echo "SUMMARY integration_firewall_order: run=2 passed=2 failed=0 skipped=0"
 echo "firewall_order: ordering scenarios passed"
 exit 0

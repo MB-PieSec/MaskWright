@@ -72,7 +72,7 @@ static int count_dir_entries(const char *path)
 
 int main(void)
 {
-    const char *path = MW_TEST_TMP_DIR "/test_ipc.sock";
+    char path[512];
     char default_path[128];
     mw_ipc_server *server = NULL;
     mw_ipc_conn *conn = NULL;
@@ -81,6 +81,9 @@ int main(void)
     pid_t child;
     int status = 0;
 
+    if (snprintf(path, sizeof path, "%s/test_ipc-%ld.sock", MW_TEST_TMP_DIR,
+                 (long)getpid()) >= (int)sizeof path)
+        return 1;
     MW_CHECK(mw_ipc_default_path(default_path, sizeof default_path) == MW_OK);
     MW_CHECK(strstr(default_path, "/daemon.sock") != NULL);
 
@@ -176,8 +179,11 @@ int main(void)
      * fail at the whole-message deadline, not succeed once every byte
      * finally arrives (the old per-recv timeout reset on each byte). */
     {
-        const char *path2 = MW_TEST_TMP_DIR "/test_ipc_slow.sock";
+        char path2[512];
         mw_ipc_server *server2 = NULL;
+        if (snprintf(path2, sizeof path2, "%s/test_ipc_slow-%ld.sock",
+                     MW_TEST_TMP_DIR, (long)getpid()) >= (int)sizeof path2)
+            return 1;
 
         MW_CHECK(mw_ipc_server_open(path2, &server2) == MW_OK);
         child = fork();
@@ -243,8 +249,11 @@ int main(void)
      * dropped because another is still queued must be MW_ERR_BUSY, while
      * MW_ERR_TIMEOUT only means "queued, flush pending". */
     {
-        const char *path3 = MW_TEST_TMP_DIR "/test_ipc_busy.sock";
+        char path3[512];
         mw_ipc_server *server3 = NULL;
+        if (snprintf(path3, sizeof path3, "%s/test_ipc_busy-%ld.sock",
+                     MW_TEST_TMP_DIR, (long)getpid()) >= (int)sizeof path3)
+            return 1;
         mw_ipc_conn *client = NULL;
         mw_ipc_conn *peer = NULL;
         uint8_t big[MW_IPC_MAX_BODY];
@@ -276,8 +285,11 @@ int main(void)
     /* Framed receive state resets after each frame (BUG-018): two frames in
      * one stream must yield "one" then "two", not the first frame twice. */
     {
-        const char *path4 = MW_TEST_TMP_DIR "/test_ipc_frames.sock";
+        char path4[512];
         mw_ipc_server *server4 = NULL;
+        if (snprintf(path4, sizeof path4, "%s/test_ipc_frames-%ld.sock",
+                     MW_TEST_TMP_DIR, (long)getpid()) >= (int)sizeof path4)
+            return 1;
         mw_ipc_conn *client4 = NULL;
         mw_ipc_conn *peer4 = NULL;
         const void *b1 = NULL;

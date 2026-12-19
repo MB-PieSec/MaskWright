@@ -7,7 +7,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define TEST_FILE MW_TEST_TMP_DIR "/apps_test.conf"
+static char test_file[512];
+#define TEST_FILE test_file
 
 static const char good_text[] =
     "# apps\n"
@@ -126,6 +127,9 @@ int main(void)
     MW_CHECK(used == 0 && text[0] == '\0');
 
     /* Missing file is an empty set. */
+    if (snprintf(test_file, sizeof test_file, "%s/apps_test-%ld.conf",
+                 MW_TEST_TMP_DIR, (long)getpid()) >= (int)sizeof test_file)
+        return 1;
     unlink(TEST_FILE);
     MW_CHECK(mw_apps_load(TEST_FILE, &set) == MW_OK);
     MW_CHECK(set.count == 0);

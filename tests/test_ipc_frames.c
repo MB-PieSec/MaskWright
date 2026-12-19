@@ -5,6 +5,7 @@
 #include <mw/err.h>
 #include <mw/ipc.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -12,7 +13,7 @@
 #error "MW_TEST_TMP_DIR must be defined by CMake"
 #endif
 
-static const char *const g_path = MW_TEST_TMP_DIR "/ipc_frames.sock";
+static char g_path[512];
 
 static void make_header(uint8_t *h, uint16_t version, uint32_t len)
 {
@@ -90,6 +91,9 @@ int main(void)
     mw_ipc_server *server = NULL;
     uint8_t f[6 + 16];
 
+    if (snprintf(g_path, sizeof g_path, "%s/ipc_frames_%ld.sock",
+                 MW_TEST_TMP_DIR, (long)getpid()) >= (int)sizeof g_path)
+        return 1;
     memset(f, 0, sizeof f);
     MW_CHECK(mw_ipc_server_open(g_path, &server) == MW_OK);
     if (!server)

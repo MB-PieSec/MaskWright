@@ -10,10 +10,17 @@
 # it (AGENTS.md §12); it never touches the host network or host /etc.
 set -u
 
-if [ "${MW_ALLOW_INTEGRATION:-}" != "1" ]; then
-    echo "refusing to run: MW_ALLOW_INTEGRATION=1 is not set" >&2
-    echo "(creates namespaces and nftables rules inside a private namespace)" >&2
+strict_skip() {
+    echo "SKIP: $*" >&2
+    if [ "${MW_STRICT_SKIPS:-0}" = "1" ]; then
+        echo "FAIL: strict mode treats skip as failure: $*" >&2
+        exit 1
+    fi
     exit 77
+}
+
+if [ "${MW_ALLOW_INTEGRATION:-}" != "1" ]; then
+    strict_skip "MW_ALLOW_INTEGRATION=1 is not set (creates namespaces and nftables rules inside a private namespace)"
 fi
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -25,10 +32,7 @@ usage() {
 }
 
 for tool in unshare ip nft wg tc python3 openssl curl; do
-    command -v "$tool" >/dev/null 2>&1 || {
-        echo "need $tool (skipping)" >&2
-        exit 77
-    }
+    command -v "$tool" >/dev/null 2>&1 || strict_skip "need $tool"
 done
 
 if [ "${1:-}" = "--inside" ]; then
@@ -104,6 +108,7 @@ fi
 
 # ---- inside the private namespaces ----
 
+set -e
 W=${MW_LAB_STATE:?}
 R=${MW_LAB_ROOT:?}
 
@@ -222,6 +227,9 @@ fi
 
 if [ "$mode" = check ]; then
     nsrun client bash "$here/selfcheck.sh"
+    rc=$?
 else
     nsrun client "$@"
+    rc=$?
 fi
+exit "$rc"

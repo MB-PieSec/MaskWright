@@ -364,8 +364,8 @@ int main(void)
         struct pollfd p;
 
         memset(&log, 0, sizeof log);
-        (void)snprintf(path, sizeof path, "%s/test_dns_history.bin",
-                       MW_TEST_TMP_DIR);
+        (void)snprintf(path, sizeof path, "%s/test_dns_history-%ld.bin",
+                       MW_TEST_TMP_DIR, (long)getpid());
         (void)unlink(path);
         MW_CHECK(mw_history_open(&history, path) == MW_OK);
         MW_CHECK(mw_history_create(&history, "test passphrase") == MW_OK);

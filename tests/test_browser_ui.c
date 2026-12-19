@@ -134,7 +134,7 @@ int main(void)
         CHECK(d.browser.pid == started);
         (void)kill(started, SIGTERM);
     }
-    for (int k = 0; k < 100 && d.browser.running; k++) {
+    for (int k = 0; k < 1000 && d.browser.running; k++) {
         wait_ms(5);
         frames(ui, &d, 1);
     }

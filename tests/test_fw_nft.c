@@ -16,9 +16,13 @@
 #error "MW_TEST_TMP_DIR must be defined by CMake"
 #endif
 
-#define BIN_DIR MW_TEST_TMP_DIR "/test_fw_nft_bin"
-#define EMPTY_DIR MW_TEST_TMP_DIR "/test_fw_nft_empty"
-#define LOG_PATH MW_TEST_TMP_DIR "/test_fw_nft.log"
+static char bin_dir[512];
+static char bin_script[600];
+static char empty_dir[512];
+static char log_path[512];
+#define BIN_DIR bin_dir
+#define EMPTY_DIR empty_dir
+#define LOG_PATH log_path
 
 static const char fake_nft[] =
     "#!/bin/sh\n"
@@ -43,13 +47,13 @@ static int write_script(void)
 
     if (mkdir(BIN_DIR, 0700) != 0 && errno != EEXIST)
         return -1;
-    f = fopen(BIN_DIR "/nft", "w");
+    f = fopen(bin_script, "w");
     if (!f)
         return -1;
     fputs(fake_nft, f);
     if (fclose(f) != 0)
         return -1;
-    return chmod(BIN_DIR "/nft", 0755);
+    return chmod(bin_script, 0755);
 }
 
 static size_t slurp(const char *path, char *buf, size_t cap)
@@ -152,6 +156,16 @@ int main(void)
     char tmp[512];
     int armed = 0;
 
+    if (snprintf(bin_dir, sizeof bin_dir, "%s/test_fw_nft_bin-%ld",
+                 MW_TEST_TMP_DIR, (long)getpid()) >= (int)sizeof bin_dir ||
+        snprintf(empty_dir, sizeof empty_dir, "%s/test_fw_nft_empty-%ld",
+                 MW_TEST_TMP_DIR, (long)getpid()) >= (int)sizeof empty_dir ||
+        snprintf(log_path, sizeof log_path, "%s/test_fw_nft-%ld.log",
+                 MW_TEST_TMP_DIR, (long)getpid()) >= (int)sizeof log_path)
+        return 1;
+    if (snprintf(bin_script, sizeof bin_script, "%s/nft", bin_dir) >=
+        (int)sizeof bin_script)
+        return 1;
     unlink(LOG_PATH);
     MW_CHECK(write_script() == 0);
     MW_CHECK(setenv("PATH", BIN_DIR, 1) == 0);
@@ -227,7 +241,7 @@ int main(void)
 
     mw_fw_close(fw);
 
-    unlink(BIN_DIR "/nft");
+    unlink(bin_script);
     unlink(LOG_PATH);
     rmdir(EMPTY_DIR);
     rmdir(BIN_DIR);

@@ -40,13 +40,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     size_t len = 0;
     size_t off = 0;
 
-    if (init() != 0)
-        return 0;
-    if (mw_ipc_client_connect(g_path, &client) != MW_OK)
-        return 0;
+    if (init() != 0) {
+        fprintf(stderr, "fuzz_ipc_recv: harness init failed\n");
+        abort();
+    }
+    if (mw_ipc_client_connect(g_path, &client) != MW_OK) {
+        fprintf(stderr, "fuzz_ipc_recv: client connect failed\n");
+        abort();
+    }
     if (mw_ipc_server_accept(g_server, &conn) != MW_OK) {
         mw_ipc_conn_close(client);
-        return 0;
+        fprintf(stderr, "fuzz_ipc_recv: server accept failed\n");
+        abort();
     }
 
     /* Non-blocking so a large input can never deadlock this single process: if
@@ -66,7 +71,18 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     }
     mw_ipc_conn_close(client);
 
-    (void)mw_ipc_conn_recv(conn, &body, &len);
+    /* Drain every complete frame the input contained, like the daemon's
+     * frame loop, stopping at the first framing/EOF error or a frame cap. */
+    {
+        int frames = 0;
+        mw_err rc;
+
+        do {
+            rc = mw_ipc_conn_recv(conn, &body, &len);
+            if (rc == MW_OK)
+                frames++;
+        } while (rc == MW_OK && frames < 64);
+    }
     mw_ipc_conn_close(conn);
     return 0;
 }

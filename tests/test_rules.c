@@ -7,7 +7,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define TEST_FILE MW_TEST_TMP_DIR "/rules_test.conf"
+static char test_file[512];
+#define TEST_FILE test_file
 
 static const char good_text[] =
     "# rules\n"
@@ -267,6 +268,9 @@ int main(void)
     }
 
     /* Missing file: an empty set, not an error. */
+    if (snprintf(test_file, sizeof test_file, "%s/rules_test-%ld.conf",
+                 MW_TEST_TMP_DIR, (long)getpid()) >= (int)sizeof test_file)
+        return 1;
     unlink(TEST_FILE);
     MW_CHECK(mw_rules_load(TEST_FILE, &set) == MW_OK);
     MW_CHECK(set.count == 0);

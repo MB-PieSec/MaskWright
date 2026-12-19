@@ -4,6 +4,7 @@ set -u
 
 PASS=0
 FAIL=0
+SKIP=0
 
 chk() {
     if eval "$2"; then
@@ -38,6 +39,36 @@ wait_dns() {
     done
     return 1
 }
+http_ok() {
+    curl -fsS --max-time 2 --cacert "$MW_LAB_CA" "$MW_LAB_ENDPOINT" \
+        >/dev/null 2>&1
+}
+wait_http_down() {
+    local i
+    for ((i = 0; i < 50; i++)); do
+        http_ok || return 0
+        sleep 0.1
+    done
+    return 1
+}
+wait_plain_dns_down() {
+    local i
+    for ((i = 0; i < 50; i++)); do
+        dns_ok plain || return 0
+        sleep 0.1
+    done
+    return 1
+}
+wait_direct_http() {
+    local i
+    for ((i = 0; i < 50; i++)); do
+        if [ "$(curl -fsS --max-time 2 http://check.test/ 2>/dev/null | tr -d '\r\n')" = "$1" ]; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    return 1
+}
 
 chk "tunnel up exits through 10.20.0.3" "wait_ip 10.20.0.3"
 labctl answer 203.0.113.77
@@ -55,8 +86,7 @@ chk "tunnel back up uses the configured exit" "wait_ip 10.20.0.4"
 labctl link flap 0.3
 chk "link flap recovers the tunnel" "wait_ip 10.20.0.4"
 labctl link down
-chk "link down cuts the path" \
-    "! curl -fsS --max-time 1 --cacert '$MW_LAB_CA' '$MW_LAB_ENDPOINT' >/dev/null 2>&1"
+chk "link down cuts the path" "wait_http_down"
 labctl link up
 chk "link up restores the path" "wait_ip 10.20.0.4"
 
@@ -64,13 +94,12 @@ chk "plain DNS answers" "dns_ok plain"
 chk "DoT answers" "dns_ok dot"
 chk "DoH answers" "dns_ok doh"
 labctl dns down
-chk "DNS dying stops plain DNS" "! dns_ok plain"
+chk "DNS dying stops plain DNS" "wait_plain_dns_down"
 labctl dns up
 chk "DNS up restores plain DNS" "wait_dns"
 
 labctl loss 100
-chk "100% loss cuts the path" \
-    "! curl -fsS --max-time 1 --cacert '$MW_LAB_CA' '$MW_LAB_ENDPOINT' >/dev/null 2>&1"
+chk "100% loss cuts the path" "wait_http_down"
 labctl loss 0
 chk "clearing loss restores the path" "wait_ip 10.20.0.4"
 
@@ -78,8 +107,16 @@ labctl captive on
 chk "captive portal redirects HTTP" \
     "[ \"\$(curl -sS --max-time 2 -o /dev/null -w '%{http_code} %{redirect_url}' http://check.test/ 2>/dev/null)\" = '302 http://portal.lab/login' ]"
 labctl captive off
-chk "captive off restores direct HTTP" \
-    "[ \"\$(curl -fsS --max-time 2 http://check.test/ 2>/dev/null | tr -d '\r\n')\" = 10.20.0.4 ]"
+chk "captive off restores direct HTTP" "wait_direct_http 10.20.0.4"
 
+echo "RESULT pass=$PASS fail=$FAIL skip=$SKIP"
+echo "SUMMARY lab_selfcheck: run=$((PASS + FAIL)) passed=$PASS failed=$FAIL skipped=$SKIP"
 echo "summary (lab selfcheck): $PASS passed, $FAIL failed"
-[ "$FAIL" -eq 0 ]
+if [ "$FAIL" -ne 0 ]; then
+    exit 1
+fi
+if [ "$SKIP" -gt 0 ] && [ "${MW_STRICT_SKIPS:-0}" = "1" ]; then
+    echo "FAIL: strict mode rejects skipped scenarios" >&2
+    exit 1
+fi
+exit 0

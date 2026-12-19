@@ -67,19 +67,25 @@ def serve_tcp(port, tls_ctx=None):
     while True:
         conn, _ = listener.accept()
         try:
+            conn.settimeout(5)
             if tls_ctx is not None:
                 conn = tls_ctx.wrap_socket(conn, server_side=True)
             head = read_exact(conn, 2)
             if head is None:
                 continue
-            query = read_exact(conn, struct.unpack('!H', head)[0])
+            qlen = struct.unpack('!H', head)[0]
+            if qlen < 12 or qlen > 512:
+                print(f"lab_server: malformed {port} query length {qlen}",
+                      file=sys.stderr)
+                continue
+            query = read_exact(conn, qlen)
             if query is None:
                 continue
             out = dns_reply(query)
             if out:
                 conn.sendall(struct.pack('!H', len(out)) + out)
-        except (OSError, ssl.SSLError, struct.error):
-            pass
+        except (OSError, ssl.SSLError, struct.error) as err:
+            print(f"lab_server: {port} TCP error: {err}", file=sys.stderr)
         finally:
             try:
                 conn.close()
@@ -93,11 +99,14 @@ def serve_udp():
     while True:
         data, addr = s.recvfrom(1500)
         try:
+            if len(data) < 12:
+                print("lab_server: malformed UDP DNS query", file=sys.stderr)
+                continue
             out = dns_reply(data)
             if out:
                 s.sendto(out, addr)
-        except (OSError, struct.error):
-            pass
+        except (OSError, struct.error, IndexError) as err:
+            print(f"lab_server: UDP error: {err}", file=sys.stderr)
 
 
 def run_dns():
@@ -111,6 +120,7 @@ def run_dns():
 
 class LabHTTPServer(http.server.ThreadingHTTPServer):
     allow_reuse_address = True
+    daemon_threads = True
 
     def handle_error(self, request, client_address):
         pass

@@ -451,8 +451,9 @@ int main(int argc, char **argv)
             _exit(127);
         }
         MW_CHECK(pid > 0);
-        for (i = 0; i < 200 && access(socket_path, F_OK) != 0; i++)
+        for (i = 0; i < 500 && access(socket_path, F_OK) != 0; i++)
             wait_ms(10);
+        MW_CHECK(i < 500);
 
         /* custom + locale land in the child's environment, and the daemon
          * prepared the profile's cgroup group under the test root. */

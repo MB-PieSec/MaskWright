@@ -9,7 +9,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define TEST_FILE MW_TEST_TMP_DIR "/history_test.bin"
+static char test_file[512];
+#define TEST_FILE test_file
 
 static const char passphrase[] = "correct horse battery staple";
 static const char wrong[] = "incorrect horse battery staple";
@@ -80,6 +81,9 @@ int main(void)
     struct stat st;
     int i;
 
+    if (snprintf(test_file, sizeof test_file, "%s/history_test-%ld.bin",
+                 MW_TEST_TMP_DIR, (long)getpid()) >= (int)sizeof test_file)
+        return 1;
     (void)unlink(TEST_FILE);
 
     /* NULL arguments are refused before touching any file. */
@@ -158,7 +162,7 @@ int main(void)
 
     /* An empty store round-trips too: create a second file with no records. */
     {
-        char empty[256];
+        char empty[1024];
 
         (void)snprintf(empty, sizeof empty, "%s.empty", TEST_FILE);
         (void)unlink(empty);
@@ -187,7 +191,7 @@ int main(void)
 
     /* One flipped byte anywhere fails the tag check. */
     {
-        char corrupt[256];
+        char corrupt[1024];
 
         (void)snprintf(corrupt, sizeof corrupt, "%s.bad", TEST_FILE);
         MW_CHECK(copy_file(TEST_FILE, corrupt));
@@ -201,7 +205,7 @@ int main(void)
 
     /* Truncation and a wrong magic are rejected before any decryption. */
     {
-        char cut[256];
+        char cut[1024];
         int fd;
 
         (void)snprintf(cut, sizeof cut, "%s.cut", TEST_FILE);
@@ -217,7 +221,7 @@ int main(void)
 
     /* A wrong magic is rejected even when the length is valid. */
     {
-        char badmagic[256];
+        char badmagic[1024];
         int fd;
 
         (void)snprintf(badmagic, sizeof badmagic, "%s.magic", TEST_FILE);
@@ -251,7 +255,7 @@ int main(void)
      * updates memory and disk together; a pre-commit save failure leaves the
      * in-memory records and the on-disk file unchanged. */
     {
-        char txdir[256], txold[512], txpath[1024], txoldpath[1024];
+        char txdir[1024], txold[1024], txpath[2048], txoldpath[2048];
         mw_history tx;
         const mw_history_site *txsite;
         int fd;

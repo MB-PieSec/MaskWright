@@ -16,11 +16,32 @@ alive() {
     [ "$(awk '{print $3}' "/proc/$pid/stat" 2>/dev/null)" != Z ]
 }
 
+pid_matches() { # pid, mode
+    local pid=$1 mode=$2 cmd
+    [ -r "/proc/$pid/cmdline" ] || return 1
+    cmd=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) || return 1
+    case "$cmd" in
+    *lab_server.py*" $mode "*) return 0 ;;
+    *) return 1 ;;
+    esac
+}
+
+svc_alive() { # pidfile, mode
+    local pidfile=$1 mode=$2 pid
+    [ -f "$pidfile" ] || return 1
+    pid=$(cat "$pidfile" 2>/dev/null || true)
+    alive "$pid" && pid_matches "$pid" "$mode"
+}
+
 svc_start() { # mode, name, netns
     local mode=$1 name=$2 ns=$3 pidfile="$state/$2.pid" pid
     if [ -f "$pidfile" ]; then
         pid=$(cat "$pidfile" 2>/dev/null || true)
-        alive "$pid" && return 0
+        if alive "$pid" && pid_matches "$pid" "$mode"; then
+            return 0
+        fi
+        echo "labctl: removing stale pidfile $pidfile (pid '$pid')" >&2
+        rm -f "$pidfile"
     fi
     (ip netns exec "$ns" python3 "$root/tests/lab/lab_server.py" "$mode" \
         "$state" >>"$state/$name.log" 2>&1 & echo $! >"$pidfile")
@@ -31,11 +52,27 @@ svc_stop() { # name
     [ -f "$pidfile" ] || return 0
     pid=$(cat "$pidfile" 2>/dev/null || true)
     if alive "$pid"; then
+        if ! pid_matches "$pid" "$1"; then
+            echo "labctl: stale pidfile $pidfile names unrelated pid $pid" >&2
+            rm -f "$pidfile"
+            return 0
+        fi
         kill "$pid" 2>/dev/null || true
-        for ((i = 0; i < 20; i++)); do
+        for ((i = 0; i < 40; i++)); do
             alive "$pid" || break
             sleep 0.05
         done
+        if alive "$pid"; then
+            kill -KILL "$pid" 2>/dev/null || true
+            for ((i = 0; i < 20; i++)); do
+                alive "$pid" || break
+                sleep 0.05
+            done
+        fi
+        if alive "$pid"; then
+            echo "labctl: could not stop $1 (pid $pid)" >&2
+            return 1
+        fi
     fi
     rm -f "$pidfile"
 }
@@ -107,7 +144,11 @@ answer)
     case "${2:-}" in
     clear) rm -f "$state/ip_answer" ;;
     '') echo "usage: labctl answer <ip>|clear" >&2; exit 2 ;;
-    *) printf '%s\n' "$2" >"$state/ip_answer" ;;
+    *)
+        tmp="$state/ip_answer.tmp.$$"
+        printf '%s\n' "$2" >"$tmp" || exit 1
+        mv "$tmp" "$state/ip_answer"
+        ;;
     esac
     ;;
 dns)
@@ -183,7 +224,7 @@ status)
     else
         echo "tunnel: down"
     fi
-    if [ -f "$state/dns.pid" ] && alive "$(cat "$state/dns.pid")"; then
+    if svc_alive "$state/dns.pid" dns; then
         echo "dns: up"
     else
         echo "dns: down"

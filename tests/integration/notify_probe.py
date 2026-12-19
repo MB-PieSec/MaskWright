@@ -10,9 +10,16 @@ sock_path, work, table = sys.argv[1], sys.argv[2], sys.argv[3]
 
 s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
 s.bind(sock_path)
-data = s.recv(64)
-with open(os.path.join(work, 'ready.txt'), 'wb') as f:
+s.settimeout(10)
+try:
+    data = s.recv(64)
+except socket.timeout:
+    print("notify_probe: timed out waiting for READY", file=sys.stderr)
+    sys.exit(1)
+tmp = os.path.join(work, f"ready.txt.tmp.{os.getpid()}")
+with open(tmp, 'wb') as f:
     f.write(data)
+os.replace(tmp, os.path.join(work, 'ready.txt'))
 
 # READY must not arrive before the blocking ruleset exists.
 r = subprocess.run(['nft', 'list', 'table', 'inet', table],

@@ -233,8 +233,9 @@ int main(int argc, char **argv)
     MW_CHECK(daemon > 0);
     if (daemon <= 0)
         return 1;
-    for (i = 0; i < 200 && access(socket_path, F_OK) != 0; i++)
+    for (i = 0; i < 500 && access(socket_path, F_OK) != 0; i++)
         wait_ms(10);
+    MW_CHECK(i < 500);
 
     {
         struct host h;

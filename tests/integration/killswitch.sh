@@ -12,10 +12,17 @@
 # Exit: 0 pass, 1 fail, 77 skipped (gate, missing tool, or nft forbidden here).
 set -u
 
-if [ "${MW_ALLOW_INTEGRATION:-}" != "1" ]; then
-    echo "refusing to run: MW_ALLOW_INTEGRATION=1 is not set" >&2
-    echo "(creates a real nftables table inside a private network namespace)" >&2
+strict_skip() {
+    echo "SKIP: $*" >&2
+    if [ "${MW_STRICT_SKIPS:-0}" = "1" ]; then
+        echo "FAIL: strict mode treats skip as failure: $*" >&2
+        exit 1
+    fi
     exit 77
+}
+
+if [ "${MW_ALLOW_INTEGRATION:-}" != "1" ]; then
+    strict_skip "MW_ALLOW_INTEGRATION=1 is not set (creates a real nftables table inside a private network namespace)"
 fi
 
 if [ "${1:-}" != "--inside" ]; then
@@ -31,10 +38,8 @@ if [ "${1:-}" != "--inside" ]; then
         }
     done
     for tool in unshare nft python3 openssl curl; do
-        command -v "$tool" >/dev/null 2>&1 || {
-            echo "need $tool (skipping)" >&2
-            exit 77
-        }
+        command -v "$tool" >/dev/null 2>&1 ||
+            strict_skip "need $tool"
     done
 
     work=$(mktemp -d "${TMPDIR:-/tmp}/mw-int.XXXXXX") || exit 1
@@ -102,9 +107,16 @@ SLUG=${D##*/}
 SLUG=${SLUG%-daemon}
 PASS=0
 FAIL=0
+SKIP=0
 DPID=
 PEER=
 LIS=
+
+set_answer() {
+    local tmp="$W/answer.txt.tmp.$$"
+    printf '%s\n' "$1" > "$tmp" || return 1
+    mv "$tmp" "$W/answer.txt"
+}
 
 chk() {
     if eval "$2"; then
@@ -114,6 +126,14 @@ chk() {
         echo "FAIL: $1"
         FAIL=$((FAIL + 1))
     fi
+}
+skip() {
+    echo "SKIP: $*" >&2
+    SKIP=$((SKIP + 1))
+}
+summary() {
+    echo "RESULT pass=$PASS fail=$FAIL skip=$SKIP"
+    echo "SUMMARY integration_killswitch: run=$((PASS + FAIL)) passed=$PASS failed=$FAIL skipped=$SKIP"
 }
 fw_on() { "$C" fw status 2>/dev/null | grep -q 'armed: yes'; }
 state_is() { "$C" --socket "$W/d.sock" status 2>/dev/null | grep -q "kill switch: $1"; }
@@ -255,17 +275,41 @@ stop_daemon() {
     fi
 }
 cleanup() {
+    local rc=0 pid
     stop_daemon
-    [ -n "$PEER" ] && kill "$PEER" 2>/dev/null
-    if [ -f "$W/dns.pid" ]; then kill "$(cat "$W/dns.pid")" 2>/dev/null; fi
-    [ -n "$LIS" ] && kill "$LIS" 2>/dev/null
-    "$C" disarm >/dev/null 2>&1
+    if [ -n "$PEER" ]; then
+        kill "$PEER" 2>/dev/null
+        wait "$PEER" 2>/dev/null
+    fi
+    if [ -f "$W/dns.pid" ]; then
+        pid=$(cat "$W/dns.pid" 2>/dev/null || true)
+        [ -n "$pid" ] && kill "$pid" 2>/dev/null
+        sleep 0.05
+        [ -n "$pid" ] && kill -KILL "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+    fi
+    if [ -n "$LIS" ]; then
+        kill "$LIS" 2>/dev/null
+        wait "$LIS" 2>/dev/null
+    fi
+    if ! "$C" disarm >/dev/null 2>&1; then
+        echo "FAIL: cleanup disarm failed; run steadipiectl disarm" >&2
+        rc=1
+    fi
+    return "$rc"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
 
 # A kernel or LSM that forbids nft inside a user namespace is not a bug in us.
 if ! nft list tables >/dev/null 2>&1; then
-    echo "SKIP: nft is not permitted in this namespace" >&2
+    skip "nft is not permitted in this namespace"
+    summary
+    if [ "${MW_STRICT_SKIPS:-0}" = "1" ]; then
+        echo "FAIL: strict mode rejects skipped scenarios" >&2
+        exit 1
+    fi
     exit 77
 fi
 
@@ -289,10 +333,9 @@ ip link set lo up
 
 echo "== A: boot with no network"
 start_daemon 203.0.113.55
-sleep 2
-chk "blocks before any check succeeded" fw_on
+chk "blocks before any check succeeded" "expect_fw 100"
 chk "state stays init" "state_is init"
-chk "the startup failure is logged" "grep -q 'ip check failed' '$W/events.log'"
+chk "the startup failure is logged" "expect_log 'ip check failed'"
 
 ip link add veth0 type veth peer name veth1 || exit 1
 ip addr add 10.9.0.1/24 dev veth0
@@ -309,24 +352,24 @@ chk "rules removed after arming" "! fw_on"
 stop_daemon
 
 echo "== B: mismatch, leak check, auto-resume"
-printf '198.51.100.7\n' > "$W/answer.txt"
+set_answer 198.51.100.7
 start_daemon 198.51.100.7
 chk "arms with the matching address" "expect_state armed-ok 100"
 chk "no rules while armed" "! fw_on"
-printf '203.0.113.55\n' > "$W/answer.txt"
+set_answer 203.0.113.55
 chk "a changed address blocks" "expect_fw 100"
 chk "unmarked DNS is dropped" dns_dropped
 chk "unmarked HTTPS is dropped" \
     "! curl -sS --max-time 2 --cacert '$W/bundle.pem' \
         --resolve check.test:8443:10.9.0.2 https://check.test:8443/ip \
         >/dev/null 2>&1"
-printf '198.51.100.7\n' > "$W/answer.txt"
+set_answer 198.51.100.7
 chk "the marked check auto-resumes" "expect_state armed-ok 150"
 chk "rules cleared after resume" "! fw_on"
 stop_daemon
 
 echo "== C: rules survive a crash; a restart reconciles them"
-printf '203.0.113.55\n' > "$W/answer.txt"
+set_answer 203.0.113.55
 start_daemon 198.51.100.7
 chk "mismatch blocks" "expect_fw 100"
 stop_daemon
@@ -337,7 +380,7 @@ chk "restart arms and clears the stale table" \
 stop_daemon
 
 echo "== D: READY is sent only after the ruleset exists"
-printf '203.0.113.55\n' > "$W/answer.txt"
+set_answer 203.0.113.55
 rm -f "$W/ready.txt" "$W/ready_nft.txt" "$W/notify.sock"
 python3 "$W/notify_probe.py" "$W/notify.sock" "$W" "$TABLE" & LIS=$!
 for _ in $(seq 1 50); do [ -S "$W/notify.sock" ] && break; sleep 0.1; done
@@ -356,14 +399,14 @@ LIS=
 
 echo "== E: systemd-resolved shape"
 if [ ! -e /run/systemd/resolve/resolv.conf ]; then
-    echo "SKIP: no systemd-resolved on this host"
+    skip "no systemd-resolved on this host"
 else
     mount --bind "$W/stub.conf" /etc/resolv.conf || exit 1
     mount --bind "$W/upstream.conf" /run/systemd/resolve/resolv.conf || exit 1
-    printf '198.51.100.7\n' > "$W/answer.txt"
+    set_answer 198.51.100.7
     start_daemon 203.0.113.55
     chk "blocks on the mismatch" "expect_fw 100"
-    printf '203.0.113.55\n' > "$W/answer.txt"
+    set_answer 203.0.113.55
     chk "resolves through the upstream list while blocked" \
         "expect_state armed-ok 150"
     chk "rules cleared" "! fw_on"
@@ -536,5 +579,12 @@ chk "a DNS query is answered through TLS framing" dns_forwarder_works
 stop_daemon
 unset SSL_CERT_FILE
 
-echo "RESULT pass=$PASS fail=$FAIL"
-[ "$FAIL" -eq 0 ]
+summary
+if [ "$FAIL" -ne 0 ]; then
+    exit 1
+fi
+if [ "$SKIP" -gt 0 ] && [ "${MW_STRICT_SKIPS:-0}" = "1" ]; then
+    echo "FAIL: strict mode rejects $SKIP skipped scenario(s)" >&2
+    exit 1
+fi
+exit 0

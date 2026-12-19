@@ -11,7 +11,9 @@
 
 #include <cui/cui_render.h>
 #include "ui_fake_daemon.h"
+#include <errno.h>
 #include <stdio.h>
+#include <time.h>
 #include <string.h>
 
 static int failed;
@@ -30,6 +32,14 @@ static void frames(cui_ctx *ui, dashboard_state *d, int n)
         draw_settings(ui, "/tmp/no-such-socket", d);
         cui_end_frame(ui);
     }
+}
+
+static void wait_ms(long ms)
+{
+    struct timespec ts = { ms / 1000, (ms % 1000) * 1000000L };
+
+    while (nanosleep(&ts, &ts) != 0 && errno == EINTR)
+        ;
 }
 
 static void click_id(cui_ctx *ui, dashboard_state *d, cui_id id)
@@ -118,7 +128,10 @@ int main(void)
     frames(ui, &d, 2);
     CHECK(d.hotkey_pid > 0);
     click(ui, &d, text.hotkey_stop);
-    frames(ui, &d, 4);
+    for (int k = 0; k < 200 && d.hotkey_pid > 0; k++) {
+        wait_ms(5);
+        frames(ui, &d, 1);
+    }
     CHECK(d.hotkey_pid == 0);
 
     /* The Appearance tab is gated the same way: a clean form saves nothing,

@@ -8,8 +8,10 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define TEST_LOG MW_TEST_TMP_DIR "/eventlog_test.log"
-#define TEST_PARTIAL MW_TEST_TMP_DIR "/eventlog_partial_test.log"
+static char test_log[512];
+static char test_partial[512];
+#define TEST_LOG test_log
+#define TEST_PARTIAL test_partial
 
 int main(void)
 {
@@ -23,6 +25,13 @@ int main(void)
     int found_third = 0;
     FILE *fp;
 
+    if (snprintf(test_log, sizeof test_log,
+                 "%s/eventlog_test-%ld.log", MW_TEST_TMP_DIR,
+                 (long)getpid()) >= (int)sizeof test_log ||
+        snprintf(test_partial, sizeof test_partial,
+                 "%s/eventlog_partial_test-%ld.log", MW_TEST_TMP_DIR,
+                 (long)getpid()) >= (int)sizeof test_partial)
+        return 1;
     unlink(TEST_LOG);
 
     /* Argument checks and a missing directory. */

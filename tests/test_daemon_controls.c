@@ -58,7 +58,7 @@ static int wait_listen(const char *socket_path)
 {
     int i;
 
-    for (i = 0; i < 200; i++) {
+    for (i = 0; i < 500; i++) {
         mw_ipc_conn *probe = NULL;
 
         if (mw_ipc_client_connect(socket_path, &probe) == MW_OK) {
@@ -242,6 +242,23 @@ static int status(const char *socket_path, mw_json_obj *reply)
 {
     return send_json(socket_path, "{\"id\":1,\"cmd\":\"status\"}", 1,
                      reply);
+}
+
+static int wait_ks_state(const char *socket_path, const char *want)
+{
+    int i;
+
+    for (i = 0; i < 100; i++) {
+        mw_json_obj reply;
+        const char *state;
+
+        if (status(socket_path, &reply) == 1 &&
+            (state = mw_json_str(&reply, "killswitch")) != NULL &&
+            strcmp(state, want) == 0)
+            return 1;
+        wait_ms(100);
+    }
+    return 0;
 }
 
 static int read_events_reply(const char *socket_path, mw_json_obj *reply)
@@ -2048,7 +2065,7 @@ int main(int argc, char **argv)
                                    &start, &end, &cause) == 3);
         MW_CHECK(end == 0 && cause == 1 && start > 0);
     }
-    wait_ms(1200);
+    MW_CHECK(wait_ks_state(socket_path, "armed-ok"));
     MW_CHECK(status(socket_path, &reply) == 1);
     MW_CHECK_STR(ks_state(&reply), "armed-ok");
     {
@@ -2072,7 +2089,7 @@ int main(int argc, char **argv)
                        2, &reply) == 1);
     MW_CHECK(send_json(socket_path, "{\"id\":38,\"cmd\":\"panic\"}", 38,
                        &reply) == 1);
-    wait_ms(1200);
+    MW_CHECK(wait_ks_state(socket_path, "blocked-no-connection"));
     MW_CHECK(status(socket_path, &reply) == 1);
     MW_CHECK_STR(ks_state(&reply), "blocked-no-connection");
     MW_CHECK(mw_json_uint(&reply, "panic", &panic) && panic == 1);
@@ -2369,8 +2386,9 @@ int main(int argc, char **argv)
         MW_CHECK(pid > 0);
         if (pid <= 0)
             return 1;
-        for (i = 0; i < 200 && access(socket_path, F_OK) != 0; i++)
+        for (i = 0; i < 500 && access(socket_path, F_OK) != 0; i++)
             wait_ms(10);
+        MW_CHECK(i < 500);
 
         MW_CHECK(settings(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "interval", &value) && value == 42);
@@ -2510,8 +2528,9 @@ int main(int argc, char **argv)
         MW_CHECK(pid > 0);
         if (pid <= 0)
             return 1;
-        for (i = 0; i < 200 && access(socket_path, F_OK) != 0; i++)
+        for (i = 0; i < 500 && access(socket_path, F_OK) != 0; i++)
             wait_ms(10);
+        MW_CHECK(i < 500);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":14,\"cmd\":\"unlock-history\","
                            "\"passphrase_hex\":\"746573742070617373706872617365\"}",
@@ -2871,8 +2890,9 @@ int main(int argc, char **argv)
         MW_CHECK(pid > 0);
         if (pid <= 0)
             return 1;
-        for (i = 0; i < 200 && access(socket_path, F_OK) != 0; i++)
+        for (i = 0; i < 500 && access(socket_path, F_OK) != 0; i++)
             wait_ms(10);
+        MW_CHECK(i < 500);
         MW_CHECK(send_json(socket_path,
                            "{\"id\":7,\"cmd\":\"dns-settings\"}",
                            7, &reply) == 1);

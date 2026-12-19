@@ -8,6 +8,15 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     mw_json_obj obj;
 
-    (void)mw_json_parse((const char *)data, size, &obj);
+    if (mw_json_parse((const char *)data, size, &obj) == MW_OK) {
+        size_t i;
+
+        for (i = 0; i < obj.count; i++) {
+            uint64_t n = 0;
+
+            (void)mw_json_str(&obj, obj.items[i].key);
+            (void)mw_json_uint(&obj, obj.items[i].key, &n);
+        }
+    }
     return 0;
 }

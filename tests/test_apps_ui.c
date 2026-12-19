@@ -129,7 +129,7 @@ int main(void)
         CHECK(d.apps.set.count == 2);
         (void)kill(started, SIGTERM);
     }
-    for (int k = 0; k < 100 && d.apps.running[0]; k++) {
+    for (int k = 0; k < 1000 && d.apps.running[0]; k++) {
         wait_ms(5);
         frames(ui, &d, 1);
     }

@@ -17,10 +17,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
-        length = int(self.headers.get('Content-Length', '0'))
-        data = self.rfile.read(length)
+        try:
+            length = int(self.headers.get('Content-Length', '0'))
+        except ValueError:
+            print("https_server: bad Content-Length", file=sys.stderr)
+            self.send_response(400)
+            self.end_headers()
+            return
+        data = self.rfile.read(length) if 0 < length < 65536 else b''
         content_type = self.headers.get('Content-Type', '')
         if content_type != 'application/dns-message' or len(data) < 12:
+            print("https_server: malformed DoH request", file=sys.stderr)
             self.send_response(400)
             self.end_headers()
             return
@@ -39,8 +46,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             with open(os.path.join(WORK, 'answer.txt'), 'rb') as f:
                 body = f.read()
-        except OSError:
+        except OSError as err:
+            print(f"https_server: answer.txt read failed: {err}",
+                  file=sys.stderr)
             body = b''
+        if not body:
+            print("https_server: answer.txt empty", file=sys.stderr)
         self.send_response(200)
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
@@ -72,27 +83,33 @@ def serve_dot():
     while True:
         conn, _ = listener.accept()
         try:
+            conn.settimeout(5)
             with ctx.wrap_socket(conn, server_side=True) as tls:
                 head = read_exact(tls, 2)
                 if head is None:
                     continue
                 size = int.from_bytes(head, 'big')
+                if size < 12 or size > 512:
+                    print(f"https_server: malformed DoT length {size}",
+                          file=sys.stderr)
+                    continue
                 query = read_exact(tls, size)
-                if query is None or len(query) < 12:
+                if query is None:
                     continue
                 answer = bytearray(query)
                 answer[2] |= 0x80
                 answer[6:8] = (1).to_bytes(2, 'big')
                 answer += b'\xc0\x0c\x00\x01\x00\x01\x00\x00\x00\x3c\x00\x04\x0a\x09\x00\x02'
                 tls.sendall(len(answer).to_bytes(2, 'big') + answer)
-        except (OSError, ssl.SSLError):
-            pass
+        except (OSError, ssl.SSLError) as err:
+            print(f"https_server: DoT error: {err}", file=sys.stderr)
 
 
 threading.Thread(target=serve_dot, daemon=True).start()
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain(os.path.join(WORK, 'cert.pem'),
                     os.path.join(WORK, 'key.pem'))
-srv = http.server.HTTPServer(('0.0.0.0', 8443), Handler)
+srv = http.server.ThreadingHTTPServer(('0.0.0.0', 8443), Handler)
+srv.daemon_threads = True
 srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
 srv.serve_forever()
