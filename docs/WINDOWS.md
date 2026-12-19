@@ -29,8 +29,11 @@ steadipie-win-fw.exe disarm
 
 `apply` refuses to run without `--dev-revert-after`, spawns a detached reverter
 that removes the rules after N seconds unless the operator types `keep`, and
-`disarm` removes them locally at any time (elevated, no daemon). Recovery from
-a persistent ruleset is `steadipie-win-fw.exe disarm` in an elevated prompt.
+`disarm` removes them locally at any time (elevated, no daemon). If the
+reverter cannot open the WFP backend or clear the rules, `apply` reports
+`COULD NOT REMOVE rules` and exits nonzero instead of claiming success;
+recovery from a persistent ruleset is `steadipie-win-fw.exe disarm` in an
+elevated prompt.
 
 The WFP calls were cross-compiled with MinGW-w64; the ruleset render/parse
 logic is unit-tested and also run under Wine. The WFP API itself was **not**
@@ -71,7 +74,9 @@ version+length framing and 64 KiB body cap as the Unix-socket version. The
 default endpoint is `\\.\pipe\<slug>-daemon`. The pipe is created first-instance
 only, with a protected DACL: System and Administrators get full control,
 interactive local users get read/write, and remote clients are rejected
-(`PIPE_REJECT_REMOTE_CLIENTS`). The server reads the client process id
+(`PIPE_REJECT_REMOTE_CLIENTS`). Reads and writes must finish a whole frame
+within one 2-second deadline, so a client trickling bytes cannot stall service
+shutdown and timezone restore. The server reads the client process id
 (`GetNamedPipeClientProcessId`); there are no uid/gid on Windows, so those
 fields stay -1.
 

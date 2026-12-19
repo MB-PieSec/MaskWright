@@ -83,7 +83,19 @@ static int local_path_ok(const char *path, size_t *len)
     return 1;
 }
 
-static mw_err io_read(HANDLE h, HANDLE event, void *buf, size_t len)
+static DWORD remaining_ms(ULONGLONG deadline)
+{
+    ULONGLONG now = GetTickCount64();
+
+    if (now >= deadline)
+        return 0;
+    if (deadline - now > 0xffffffffULL)
+        return 0xffffffffu;
+    return (DWORD)(deadline - now);
+}
+
+static mw_err io_read(HANDLE h, HANDLE event, void *buf, size_t len,
+                      ULONGLONG deadline)
 {
     uint8_t *p = (uint8_t *)buf;
 
@@ -102,7 +114,7 @@ static mw_err io_read(HANDLE h, HANDLE event, void *buf, size_t len)
 
             if (err != ERROR_IO_PENDING)
                 return MW_ERR_IO;
-            wait = WaitForSingleObject(event, MW_IPC_TIMEOUT_MS);
+            wait = WaitForSingleObject(event, remaining_ms(deadline));
             if (wait == WAIT_TIMEOUT) {
                 (void)CancelIoEx(h, &ov);
                 (void)GetOverlappedResult(h, &ov, &got, TRUE);
@@ -121,7 +133,8 @@ static mw_err io_read(HANDLE h, HANDLE event, void *buf, size_t len)
     return MW_OK;
 }
 
-static mw_err io_write(HANDLE h, HANDLE event, const void *buf, size_t len)
+static mw_err io_write(HANDLE h, HANDLE event, const void *buf, size_t len,
+                        ULONGLONG deadline)
 {
     const uint8_t *p = (const uint8_t *)buf;
 
@@ -140,7 +153,7 @@ static mw_err io_write(HANDLE h, HANDLE event, const void *buf, size_t len)
 
             if (err != ERROR_IO_PENDING)
                 return MW_ERR_IO;
-            wait = WaitForSingleObject(event, MW_IPC_TIMEOUT_MS);
+            wait = WaitForSingleObject(event, remaining_ms(deadline));
             if (wait == WAIT_TIMEOUT) {
                 (void)CancelIoEx(h, &ov);
                 (void)GetOverlappedResult(h, &ov, &sent, TRUE);
@@ -341,8 +354,13 @@ void mw_ipc_server_close(mw_ipc_server *server)
 {
     if (!server)
         return;
-    if (server->connect_pending)
-        (void)CancelIoEx(server->pipe, NULL);
+    if (server->connect_pending && server->pipe != INVALID_HANDLE_VALUE) {
+        DWORD got = 0;
+
+        (void)CancelIoEx(server->pipe, &server->ov);
+        (void)GetOverlappedResult(server->pipe, &server->ov, &got, TRUE);
+        server->connect_pending = 0;
+    }
     if (server->pipe != INVALID_HANDLE_VALUE)
         CloseHandle(server->pipe);
     if (server->event)
@@ -427,6 +445,7 @@ const mw_ipc_peer *mw_ipc_conn_peer(const mw_ipc_conn *conn)
 mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
 {
     uint8_t header[MW_IPC_HEADER];
+    ULONGLONG deadline;
     mw_err rc;
 
     if (!conn)
@@ -435,18 +454,20 @@ mw_err mw_ipc_conn_send(mw_ipc_conn *conn, const void *body, size_t len)
         return MW_ERR_RANGE;
     if (len > 0 && !body)
         return MW_ERR_INVALID;
+    deadline = GetTickCount64() + MW_IPC_TIMEOUT_MS;
     put_u16(header, MW_IPC_VERSION);
     put_u32(header + 2, (uint32_t)len);
-    rc = io_write(conn->handle, conn->event, header, sizeof header);
+    rc = io_write(conn->handle, conn->event, header, sizeof header, deadline);
     if (rc != MW_OK || len == 0)
         return rc;
-    return io_write(conn->handle, conn->event, body, len);
+    return io_write(conn->handle, conn->event, body, len, deadline);
 }
 
 mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
 {
     uint8_t header[MW_IPC_HEADER];
     uint32_t size;
+    ULONGLONG deadline;
     mw_err rc;
 
     if (!conn || !body || !len)
@@ -454,7 +475,8 @@ mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
     *body = NULL;
     *len = 0;
 
-    rc = io_read(conn->handle, conn->event, header, sizeof header);
+    deadline = GetTickCount64() + MW_IPC_TIMEOUT_MS;
+    rc = io_read(conn->handle, conn->event, header, sizeof header, deadline);
     if (rc != MW_OK)
         return rc;
     if (get_u16(header) != MW_IPC_VERSION)
@@ -473,7 +495,7 @@ mw_err mw_ipc_conn_recv(mw_ipc_conn *conn, const void **body, size_t *len)
         conn->cap = want;
     }
     if (size > 0) {
-        rc = io_read(conn->handle, conn->event, conn->buf, size);
+        rc = io_read(conn->handle, conn->event, conn->buf, size, deadline);
         if (rc != MW_OK)
             return rc;
     }

@@ -37,17 +37,18 @@ static int call_service(const char *path, const char *request, uint64_t id,
     const void *body = NULL;
     size_t len = 0;
     uint64_t got_id = 0, ok = 0;
-    int rc;
+    mw_err parse_rc = MW_ERR_IO;
+    mw_err rc;
 
     if (mw_ipc_client_connect(path, &conn) != MW_OK)
         return 0;
     rc = mw_ipc_conn_send(conn, request, strlen(request));
     if (rc == MW_OK)
         rc = mw_ipc_conn_recv(conn, &body, &len);
-    mw_ipc_conn_close(conn);
-    if (rc != MW_OK || !body)
-        return 0;
-    if (mw_json_parse(body, len, out) != MW_OK)
+    if (rc == MW_OK && body)
+        parse_rc = mw_json_parse(body, len, out);
+    mw_ipc_conn_close(conn); /* mw_json_parse copied keys/strings into out */
+    if (parse_rc != MW_OK)
         return 0;
     if (!mw_json_uint(out, "id", &got_id) || got_id != id)
         return 0;

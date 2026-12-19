@@ -120,12 +120,21 @@ static int render(const mw_wfp_config *cfg, char *buf, size_t cap)
 static int revert_loop(long secs)
 {
     mw_fw_backend *fw = NULL;
-    mw_err rc = mw_fw_open("wfp", &fw);
+    mw_err rc;
 
     Sleep((DWORD)secs * 1000u);
-    if (rc == MW_OK) {
-        (void)mw_fw_clear(fw);
-        mw_fw_close(fw);
+    rc = mw_fw_open("wfp", &fw);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%s-win-fw: revert timer cannot open wfp backend:"
+                " %s\n", MW_PRODUCT_SLUG, mw_strerror(rc));
+        return 1;
+    }
+    rc = mw_fw_clear(fw);
+    mw_fw_close(fw);
+    if (rc != MW_OK) {
+        fprintf(stderr, "%s-win-fw: revert timer cannot remove rules: %s\n",
+                MW_PRODUCT_SLUG, mw_strerror(rc));
+        return 1;
     }
     return 0;
 }
@@ -178,10 +187,19 @@ static int apply_cmd(const char *self, int argc, char **argv)
         return 1;
     }
     if (!spawn_reverter(self, timer, &pi)) {
-        (void)mw_fw_clear(fw);
-        fprintf(stderr, "%s-win-fw: cannot start revert timer; rules removed"
-                " again\n", MW_PRODUCT_SLUG);
+        fprintf(stderr, "%s-win-fw: cannot start revert timer\n",
+                MW_PRODUCT_SLUG);
+        rc = mw_fw_clear(fw);
         mw_fw_close(fw);
+        if (rc == MW_OK) {
+            fprintf(stderr, "%s-win-fw: rules removed again\n",
+                    MW_PRODUCT_SLUG);
+        } else {
+            fprintf(stderr,
+                    "%s-win-fw: COULD NOT REMOVE rules: %s; run '%s-win-fw"
+                    " disarm'\n", MW_PRODUCT_SLUG, mw_strerror(rc),
+                    MW_PRODUCT_SLUG);
+        }
         return 1;
     }
     fprintf(stderr, "%s-win-fw: rules applied; removed in %lds unless you type"
@@ -197,9 +215,30 @@ static int apply_cmd(const char *self, int argc, char **argv)
         mw_fw_close(fw);
         return 0;
     }
-    WaitForSingleObject(pi.hProcess, INFINITE);
-    CloseHandle(pi.hProcess);
-    CloseHandle(pi.hThread);
+    if (WaitForSingleObject(pi.hProcess, INFINITE) != WAIT_OBJECT_0) {
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        fprintf(stderr,
+                "%s-win-fw: cannot wait for revert timer; run '%s-win-fw"
+                " disarm' if rules remain\n", MW_PRODUCT_SLUG, MW_PRODUCT_SLUG);
+        mw_fw_close(fw);
+        return 1;
+    }
+    {
+        DWORD exit_code = 1;
+        BOOL got = GetExitCodeProcess(pi.hProcess, &exit_code);
+
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        if (!got || exit_code != 0) {
+            fprintf(stderr,
+                    "%s-win-fw: COULD NOT REMOVE rules: revert timer failed;"
+                    " run '%s-win-fw disarm'\n", MW_PRODUCT_SLUG,
+                    MW_PRODUCT_SLUG);
+            mw_fw_close(fw);
+            return 1;
+        }
+    }
     fprintf(stderr, "%s-win-fw: rules removed again\n", MW_PRODUCT_SLUG);
     mw_fw_close(fw);
     return 0;
