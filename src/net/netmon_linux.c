@@ -5,6 +5,7 @@
 #include <mw/netmon.h>
 #include <arpa/inet.h>
 #include <errno.h>
+#include <linux/if_addr.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <net/if.h>
@@ -125,6 +126,8 @@ int mw_iface_ipv6_scan(const char *text, char *ifname, size_t name_cap,
         if (sscanf(line, "%32s %x %x %x %x %15s", hex, &idx, &plen, &scope,
                    &flags, dev) == 6 &&
             strlen(hex) == 32 && scope == 0 && strcmp(dev, "lo") != 0 &&
+            (flags & (IFA_F_TENTATIVE | IFA_F_OPTIMISTIC |
+                      IFA_F_DADFAILED | IFA_F_DEPRECATED)) == 0 &&
             name_cap > strlen(dev) && addr_cap >= 46) {
             for (g = 0; g < 8; g++) {
                 if (g)

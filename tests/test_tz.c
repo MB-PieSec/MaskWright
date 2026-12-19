@@ -1,9 +1,118 @@
 /* Timezone state and validation (M8.1): the id rules, capturing and restoring
  * the original zone through a fake backend (no root, no timedated), and that
  * an invalid id never reaches the backend. */
+#define _GNU_SOURCE
 #include "mw_test.h"
 #include <mw/tz.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <sched.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#ifndef MW_TEST_TMP_DIR
+#error MW_TEST_TMP_DIR must name a writable test directory
+#endif
+
+static int write_proc_text(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CLOEXEC);
+    size_t len = strlen(text), off = 0;
+
+    if (fd < 0)
+        return 0;
+    while (off < len) {
+        ssize_t n = write(fd, text + off, len - off);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0) {
+            (void)close(fd);
+            return 0;
+        }
+        off += (size_t)n;
+    }
+    return close(fd) == 0;
+}
+
+static int write_tz_file(const char *path, const char *text)
+{
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    size_t len = strlen(text), off = 0;
+
+    if (fd < 0)
+        return 0;
+    while (off < len) {
+        ssize_t n = write(fd, text + off, len - off);
+
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0) {
+            (void)close(fd);
+            return 0;
+        }
+        off += (size_t)n;
+    }
+    return close(fd) == 0;
+}
+
+/* Child after unshare: bind fake /etc in a private mount namespace and check
+ * the Linux /etc/timezone fallback validates the id it reads (BUG-053).
+ * Returns 0 on pass, 1 on failure, 77 when user namespaces are unavailable
+ * (for example under TSan's runtime). */
+static int linux_fallback_child(const char *fakeetc)
+{
+    char map[64], id[MW_TZ_ID_MAX];
+    uid_t uid = getuid();
+    gid_t gid = getgid();
+    int n;
+
+    if (unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0) {
+        if (errno == EPERM || errno == EINVAL || errno == ENOSYS)
+            return 77;
+        return 1;
+    }
+    if (!write_proc_text("/proc/self/setgroups", "deny") &&
+        errno != ENOENT)
+        return 1;
+    n = snprintf(map, sizeof map, "%lu %lu 1\n", (unsigned long)uid,
+                 (unsigned long)uid);
+    if (n < 0 || (size_t)n >= sizeof map ||
+        !write_proc_text("/proc/self/uid_map", map))
+        return 1;
+    n = snprintf(map, sizeof map, "%lu %lu 1\n", (unsigned long)gid,
+                 (unsigned long)gid);
+    if (n < 0 || (size_t)n >= sizeof map ||
+        !write_proc_text("/proc/self/gid_map", map))
+        return 1;
+    if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0)
+        return 1;
+    if (mount(fakeetc, "/etc", NULL, MS_BIND | MS_REC, NULL) != 0)
+        return 1;
+
+    id[0] = 'x';
+    if (mw_tz_backend_linux.get(id, sizeof id) != MW_ERR_INVALID ||
+        id[0] != '\0')
+        return 1;
+    if (!write_tz_file("/etc/timezone", "No/SuchZone\n"))
+        return 1;
+    id[0] = 'x';
+    if (mw_tz_backend_linux.get(id, sizeof id) != MW_ERR_NOTFOUND ||
+        id[0] != '\0')
+        return 1;
+    if (!write_tz_file("/etc/timezone", "UTC\n"))
+        return 1;
+    if (mw_tz_backend_linux.get(id, sizeof id) != MW_OK ||
+        strcmp(id, "UTC") != 0)
+        return 1;
+    return 0;
+}
 
 static char fake_current[MW_TZ_ID_MAX];
 static char fake_last_set[MW_TZ_ID_MAX];
@@ -134,6 +243,72 @@ int main(void)
     fake_set_fail = MW_OK;
     MW_CHECK(mw_tz_restore(&state) == MW_OK);
     MW_CHECK(!mw_tz_changed(&state));
+
+    /* BUG-053: invalid backend capture/restore answers are refused instead
+     * of being stored or passed back to set. */
+    fake_reset("Bad Zone");
+    mw_tz_state_init(&state, &fake_backend);
+    MW_CHECK(mw_tz_capture(&state) == MW_ERR_INVALID);
+    MW_CHECK(state.original[0] == '\0');
+    fake_reset("No/SuchZone");
+    mw_tz_state_init(&state, &fake_backend);
+    MW_CHECK(mw_tz_capture(&state) == MW_ERR_NOTFOUND);
+    MW_CHECK(state.original[0] == '\0');
+
+    fake_reset("Europe/Berlin");
+    mw_tz_state_init(&state, &fake_backend);
+    (void)snprintf(state.original, sizeof state.original, "%s", "Bad Zone");
+    (void)snprintf(state.applied, sizeof state.applied, "%s",
+                   "Europe/Berlin");
+    MW_CHECK(mw_tz_restore(&state) == MW_ERR_INVALID);
+    MW_CHECK(fake_set_calls == 0);
+    MW_CHECK(mw_tz_changed(&state));
+    (void)snprintf(state.original, sizeof state.original, "%s",
+                   "No/SuchZone");
+    MW_CHECK(mw_tz_restore(&state) == MW_ERR_NOTFOUND);
+    MW_CHECK(fake_set_calls == 0);
+    MW_CHECK(mw_tz_changed(&state));
+
+    /* The Linux backend set refuses invalid ids before running timedatectl. */
+    MW_CHECK(mw_tz_backend_linux.set("Bad Zone --help") == MW_ERR_INVALID);
+    MW_CHECK(mw_tz_backend_linux.set("../etc/passwd") == MW_ERR_INVALID);
+    MW_CHECK(mw_tz_backend_linux.set("No/SuchZone") == MW_ERR_NOTFOUND);
+
+    /* /etc/timezone fallback rejects malformed/unknown text and accepts a
+     * valid id, tested under a private user+mount namespace (BUG-053). */
+    {
+        char dir[] = MW_TEST_TMP_DIR "/tzlinux-XXXXXX";
+        char fakeetc[PATH_MAX + 16], localtime_path[PATH_MAX + 32];
+        char zone_path[PATH_MAX + 32];
+        pid_t pid;
+        int status = 0;
+
+        MW_CHECK(mkdtemp(dir) != NULL);
+        (void)snprintf(fakeetc, sizeof fakeetc, "%s/etc", dir);
+        (void)snprintf(localtime_path, sizeof localtime_path,
+                       "%s/localtime", fakeetc);
+        (void)snprintf(zone_path, sizeof zone_path, "%s/timezone", fakeetc);
+        MW_CHECK(mkdir(fakeetc, 0700) == 0);
+        MW_CHECK(write_tz_file(localtime_path, "") != 0);
+        MW_CHECK(write_tz_file(zone_path, "Bad Zone --help\n") != 0);
+        pid = fork();
+        if (pid == 0)
+            _exit(linux_fallback_child(fakeetc));
+        MW_CHECK(pid > 0);
+        if (pid > 0) {
+            while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+                ;
+            if (WIFEXITED(status) && WEXITSTATUS(status) == 77)
+                printf("tz: private mount namespace unavailable, "
+                       "/etc/timezone fallback mount test skipped\n");
+            else
+                MW_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        }
+        (void)unlink(zone_path);
+        (void)unlink(localtime_path);
+        (void)rmdir(fakeetc);
+        (void)rmdir(dir);
+    }
 
     /* NULL safety. */
     MW_CHECK(mw_tz_apply(NULL, "UTC") == MW_ERR_INVALID);

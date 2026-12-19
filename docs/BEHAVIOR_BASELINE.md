@@ -201,6 +201,16 @@ sequence number, while allow/remember late no-ops are preserved. The resolver ex
 exemption now share one collector, including configured reputation source hosts
 when enabled plus requested and active DNS DoH/DoT hosts.
 
+Updated 2026-12-19 for Batch N (awaiting confirmation):
+`mw_tz_capture` validates the backend's reported zone before storing it and
+`mw_tz_restore` validates the stored original before calling `set`; the Linux
+backend `set` validates its argument before invoking `timedatectl`, and its
+`/etc/timezone` fallback rejects malformed/unknown ids. The IPv6
+`/proc/net/if_inet6` parser skips tentative, optimistic, DADFAILED and
+deprecated addresses (permanent/temporary usable addresses still count). The
+IPFighter reputation parser stops score digits once the value exceeds 100, so
+long digit runs cannot wrap into a fabricated verdict.
+
 Updated 2026-12-19 for Batch M rework 1 (awaiting confirmation):
 `steadipie-run` refuses a non-directory or final-symlink browser profile
 directory, tightens an openable existing final directory to exact mode 0700,

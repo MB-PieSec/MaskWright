@@ -293,6 +293,8 @@ add_test(NAME history COMMAND test_history)
 
 add_executable(test_tz test_tz.c)
 target_link_libraries(test_tz PRIVATE mw_common mw_hardening)
+target_compile_definitions(test_tz PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME tz COMMAND test_tz)
 
 add_executable(test_history_ui test_history_ui.c)

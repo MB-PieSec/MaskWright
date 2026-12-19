@@ -29,7 +29,9 @@ void mw_iface_list_free(mw_iface *list);
 /* First global-scope IPv6 address outside loopback, read from
  * /proc/net/if_inet6. Returns 1 and fills the interface name and canonical
  * address when found, 0 when there is none (or the file cannot be read).
- * Link-local and host-scope addresses are not leaks and are skipped. */
+ * Link-local and host-scope addresses are not leaks and are skipped.
+ * Tentative, optimistic, DADFAILED and deprecated addresses are unusable and
+ * skipped; permanent and temporary usable addresses are accepted. */
 int mw_iface_public_ipv6(char *ifname, size_t name_cap, char *addr,
                          size_t addr_cap);
 

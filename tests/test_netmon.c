@@ -45,6 +45,47 @@ int main(void)
     MW_CHECK(found_lo);
     mw_iface_list_free(list);
 
+    /* IPv6 parser: unusable address flags are skipped and later active
+     * addresses are still found (BUG-045). */
+    {
+        char ifname[MW_IFNAME_MAX];
+        char addr[64];
+        const char *bad_tentative =
+            "20010db800000000000000000000000a 02 40 00 40 eth0\n";
+        const char *bad_optimistic =
+            "20010db800000000000000000000000b 02 40 00 04 eth0\n";
+        const char *bad_dad =
+            "20010db800000000000000000000000c 02 40 00 08 eth0\n";
+        const char *bad_deprecated =
+            "20010db800000000000000000000000d 02 40 00 20 eth0\n";
+        const char *mixed =
+            "20010db800000000000000000000000a 02 40 00 40 eth0\n"
+            "20010db8000000000000000000000002 07 40 00 00  wg0\n";
+        const char *permanent =
+            "20010db8000000000000000000000003 02 40 00 80 eth0\n";
+        const char *temporary =
+            "20010db8000000000000000000000004 02 40 00 01 eth0\n";
+
+        MW_CHECK(mw_iface_ipv6_scan(bad_tentative, ifname, sizeof ifname,
+                                    addr, sizeof addr) == 0);
+        MW_CHECK(mw_iface_ipv6_scan(bad_optimistic, ifname, sizeof ifname,
+                                    addr, sizeof addr) == 0);
+        MW_CHECK(mw_iface_ipv6_scan(bad_dad, ifname, sizeof ifname, addr,
+                                    sizeof addr) == 0);
+        MW_CHECK(mw_iface_ipv6_scan(bad_deprecated, ifname, sizeof ifname,
+                                    addr, sizeof addr) == 0);
+        MW_CHECK(mw_iface_ipv6_scan(mixed, ifname, sizeof ifname, addr,
+                                    sizeof addr) == 1);
+        MW_CHECK_STR(ifname, "wg0");
+        MW_CHECK_STR(addr, "2001:db8::2");
+        MW_CHECK(mw_iface_ipv6_scan(permanent, ifname, sizeof ifname, addr,
+                                    sizeof addr) == 1);
+        MW_CHECK_STR(addr, "2001:db8::3");
+        MW_CHECK(mw_iface_ipv6_scan(temporary, ifname, sizeof ifname, addr,
+                                    sizeof addr) == 1);
+        MW_CHECK_STR(addr, "2001:db8::4");
+    }
+
     /* Argument checks. */
     MW_CHECK(mw_iface_list(NULL, &count) == MW_ERR_INVALID);
     MW_CHECK(mw_iface_list(&list, NULL) == MW_ERR_INVALID);

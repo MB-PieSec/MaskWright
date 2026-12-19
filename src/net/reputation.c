@@ -112,14 +112,19 @@ static int parse_ipfighter(const char *body, size_t len,
             p++;
         {
             unsigned value = 0;
-            int any = 0;
+            int any = 0, overflow = 0;
 
             while (p < len && body[p] >= '0' && body[p] <= '9') {
                 value = value * 10u + (unsigned)(body[p] - '0');
+                if (value > 100u) {
+                    overflow = 1;
+                    break;
+                }
                 any = 1;
                 p++;
             }
-            if (any && value <= 100 && p < len && body[p] == '%') {
+            if (!overflow && any && value <= 100 && p < len &&
+                body[p] == '%') {
                 score = value;
                 found = 1;
             }

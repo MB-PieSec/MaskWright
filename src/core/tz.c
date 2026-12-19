@@ -71,6 +71,9 @@ mw_err mw_tz_capture(mw_tz_state *state)
     rc = state->backend->get(id, sizeof id);
     if (rc != MW_OK)
         return rc;
+    rc = mw_tz_validate(id);
+    if (rc != MW_OK)
+        return rc;
     (void)snprintf(state->original, sizeof state->original, "%s", id);
     return MW_OK;
 }
@@ -102,6 +105,9 @@ mw_err mw_tz_restore(mw_tz_state *state)
         return MW_ERR_INVALID;
     if (!state->applied[0])
         return MW_OK;
+    rc = mw_tz_validate(state->original);
+    if (rc != MW_OK)
+        return rc;
     rc = state->backend->set(state->original);
     if (rc != MW_OK)
         return rc;

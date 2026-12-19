@@ -20,6 +20,12 @@ static const char ipf_low[] =
     "<table><tr><th>Threat blacklist</th>"
     "<td><span class=\"ipl-badge ok\">Clean</span></td></tr></table>";
 
+static const char ipf_huge[] =
+    "<div><span>IP reputation score</span></div>"
+    "<div class=\"ipl-score-card\"><div class=\"ipl-score-num good\">4294967380%</div>"
+    "<table><tr><th>Threat blacklist</th>"
+    "<td><span class=\"ipl-badge ok\">Clean</span></td></tr></table>";
+
 static const char ipf_listed[] =
     "<div><span>IP reputation score</span></div>"
     "<div class=\"ipl-score-card\"><div class=\"ipl-score-num warn\">85%</div>"
@@ -77,6 +83,17 @@ int main(void)
     MW_CHECK(mw_reputation_parse(ipf_listed, strlen(ipf_listed), &r) == MW_OK);
     MW_CHECK(r.state == MW_REPUTATION_FLAGGED);
     MW_CHECK_STR(r.detail, "IPFighter 85% (blacklisted)");
+
+    /* Overflowing score digits are not wrapped into a verdict. */
+    MW_CHECK(mw_reputation_parse(ipf_huge, strlen(ipf_huge), &r) == MW_OK);
+    MW_CHECK(r.state == MW_REPUTATION_UNKNOWN && r.detail[0] == '\0');
+    body = "<div class=\"ipl-score-num good\">101%</div>";
+    MW_CHECK(mw_reputation_parse(body, strlen(body), &r) == MW_OK);
+    MW_CHECK(r.state == MW_REPUTATION_UNKNOWN && r.detail[0] == '\0');
+    body = "<div class=\"ipl-score-num good\">100%</div>";
+    MW_CHECK(mw_reputation_parse(body, strlen(body), &r) == MW_OK);
+    MW_CHECK(r.state == MW_REPUTATION_CLEAN);
+    MW_CHECK_STR(r.detail, "IPFighter 100%");
 
     /* Scamalytics shape: fraud score plus the page's own risk label. */
     MW_CHECK(mw_reputation_parse(sca_low, strlen(sca_low), &r) == MW_OK);

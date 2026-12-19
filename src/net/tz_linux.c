@@ -52,7 +52,11 @@ static mw_err tz_set(const char *id)
 {
     /* --no-ask-password: the daemon has no terminal to answer a prompt. */
     const char *argv[5];
+    mw_err rc;
 
+    rc = mw_tz_validate(id);
+    if (rc != MW_OK)
+        return rc;
     argv[0] = MW_TZ_TIMEDATECTL;
     argv[1] = "--no-ask-password";
     argv[2] = "set-timezone";
@@ -126,6 +130,12 @@ static mw_err tz_get(char *id, size_t cap)
         }
         if (buf[0] == '\0' || strlen(buf) >= cap)
             return MW_ERR_NOTFOUND;
+        {
+            mw_err rc = mw_tz_validate(buf);
+
+            if (rc != MW_OK)
+                return rc;
+        }
         (void)snprintf(id, cap, "%s", buf);
         return MW_OK;
     }

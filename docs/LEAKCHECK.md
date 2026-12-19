@@ -37,7 +37,7 @@ To check a daemon you started yourself, pass its socket:
 | Check | What it compares |
 |---|---|
 | `public-ip` | The public IP the daemon last saw, and the IP the kill switch expects. A mismatch fails with both addresses. |
-| `ipv6` | A global-scope IPv6 address outside loopback (read from `/proc/net/if_inet6`). Tunnel addresses pass; a physical one warns because the kill switch filters IPv6 only once it triggers. |
+| `ipv6` | A usable global-scope IPv6 address outside loopback (read from `/proc/net/if_inet6`); tentative, optimistic, DADFAILED and deprecated addresses are skipped. Tunnel addresses pass; a physical one warns because the kill switch filters IPv6 only once it triggers. |
 | `dns` | The local resolver is up and the system is pointed at it. A requested takeover that did not take effect fails; a resolver that is on while the system still uses its own servers warns. |
 | `timezone` | The system zone against what the matching profile expects (custom, follow-IP, or restored original). Manual zones with no profile expectation pass. |
 | `kill-switch` | Whether the kill switch is enabled, its state, and whether the firewall backend reports the rules a blocking state needs. Off and paused warn. |
