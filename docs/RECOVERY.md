@@ -111,16 +111,30 @@ timedatectl set-timezone <original-zone-from-the-UI>
    the `steadipie` socket group (`id -Gn` shows it; otherwise
    `sudo usermod -aG steadipie <user>` and log in again). The daemon checks
    the uid on every connection before parsing.
-2. Does the native host exist where the manifest points? Compare
-   `/usr/lib/mozilla/native-messaging-hosts/steadipie_native_host.json`
-   (Firefox) or `/etc/opt/chrome/native-messaging-hosts/steadipie_native_host.json`
-   (Chromium) — its `path` must be the installed `steadipie-native-host`.
+2. Does the native host exist where the manifest points? Compare the
+   installed manifests — its `path` must be the installed
+   `steadipie-native-host`:
+   - Firefox: `/usr/lib/mozilla/native-messaging-hosts/steadipie_native_host.json`
+   - Google Chrome: `/etc/opt/chrome/native-messaging-hosts/steadipie_native_host.json`
+   - Chromium: `/etc/chromium/native-messaging-hosts/steadipie_native_host.json`
+
+   For Chrome/Chromium the `allowed_origins` entry must match the extension
+   id the browser shows on `chrome://extensions`; the unpacked Chromium
+   manifest carries a fixed `key`, so a copy loaded from
+   `/usr/share/steadipie/extension/chromium` gets that ID. Loading a copy
+   without the key gives a different ID and the bridge is refused. Brave
+   does not read the Chrome/Chromium system directories: copy the Chromium
+   manifest to
+   `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/steadipie_native_host.json`
+   and confirm the same origin/extension ID.
 3. Load the extension unpacked from
    `/usr/share/steadipie/extension/{firefox,chromium}` (or
    `extension/{firefox,chromium}` in a build tree) and reload the page.
-4. A user-level manifest in `~/.mozilla/native-messaging-hosts/` or
-   `~/.config/google-chrome/NativeMessagingHosts/` overrides the system
-   one — check for a stale copy there.
+4. A user-level manifest overrides the system one — check for a stale copy
+   under `~/.mozilla/native-messaging-hosts/`,
+   `~/.config/google-chrome/NativeMessagingHosts/`,
+   `~/.config/chromium/NativeMessagingHosts/` or
+   `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/`.
 
 ## 5. Windows
 

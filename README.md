@@ -60,9 +60,13 @@ sudo cmake --install build-pkg        # or: (cd build-pkg && cpack -G DEB)
 
 Installs the binaries to `/usr/bin` (native host in `/usr/libexec`), the
 systemd unit to `/usr/lib/systemd/system` (**not enabled for you** — enable
-it deliberately), browser-extension manifests for Firefox/Chromium, the
-unpacked extension under `/usr/share/steadipie/extension/`, and the docs
-under `/usr/share/doc/steadipie/`. No AppImage yet.
+it deliberately), browser-extension manifests for Firefox, Google Chrome
+and Chromium (Brave users copy the Chromium manifest per-user; see the
+[recovery guide](docs/RECOVERY.md)), the unpacked extension under
+`/usr/share/steadipie/extension/`, a desktop menu entry and icon under
+`/usr/share/applications` and `/usr/share/icons/hicolor/scalable/apps`, a
+logrotate snippet in `/etc/logrotate.d/steadipie`, and the docs under
+`/usr/share/doc/steadipie/`. No AppImage yet.
 
 Before enabling the service, authorize your user for the daemon socket:
 copy `/etc/steadipie/users.conf.example` to `/etc/steadipie/users.conf`,

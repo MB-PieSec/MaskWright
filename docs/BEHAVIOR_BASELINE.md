@@ -201,6 +201,18 @@ sequence number, while allow/remember late no-ops are preserved. The resolver ex
 exemption now share one collector, including configured reputation source hosts
 when enabled plus requested and active DNS DoH/DoT hosts.
 
+Updated 2026-12-19 for Batch R (awaiting confirmation):
+Extension manifest/background `configure_file` calls use `@ONLY`, preserving
+JS template literals in generated files. The Chromium extension manifest
+carries a fixed public `key` whose SHA-256-derived id is used in the
+Chrome/Chromium native-messaging manifest `allowed_origins`; the package
+installs that manifest under both `/etc/opt/chrome/native-messaging-hosts`
+and `/etc/chromium/native-messaging-hosts` (Brave per-user path documented in
+RECOVERY). Packaging now installs a desktop entry and SVG icon under
+`share/applications` and `share/icons/hicolor/scalable/apps`, and a logrotate
+snippet for `/var/log/<slug>/events.log` (weekly, 8 copies, compress,
+copytruncate, root su) under `/etc/logrotate.d/<slug>`.
+
 Updated 2026-12-19 for Batch P (awaiting confirmation):
 The extension background updates its cached browser mode from every
 `browser-context` reply and re-applies the WebRTC policy live when mode turns

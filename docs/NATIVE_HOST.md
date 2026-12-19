@@ -42,18 +42,26 @@ the default daemon socket (tests, non-default installs).
 
 Generated from `packaging/native-messaging/*.json.in` at configure time
 into the build directory (`<slug>-native-host.chromium.json` /
-`.firefox.json`), like the systemd unit: generated for reference, not
-installed yet (packaging is M13.2). For a development install, copy the
-manifest into the browser's native-messaging directory and point `path` at
-the built binary:
+`.firefox.json`) and installed by the package to:
+
+- Firefox system-wide: `/usr/lib/mozilla/native-messaging-hosts/<slug>_native_host.json`
+- Google Chrome: `/etc/opt/chrome/native-messaging-hosts/<slug>_native_host.json`
+- Chromium: `/etc/chromium/native-messaging-hosts/<slug>_native_host.json`
+
+For a user-level or Brave install, copy the matching generated manifest
+into the browser's native-messaging directory and point `path` at the
+installed binary:
 
 - Chromium: `~/.config/chromium/NativeMessagingHosts/<slug>_native_host.json`
+- Google Chrome: `~/.config/google-chrome/NativeMessagingHosts/<slug>_native_host.json`
+- Brave: `~/.config/BraveSoftware/Brave-Browser/NativeMessagingHosts/<slug>_native_host.json`
 - Firefox: `~/.mozilla/native-messaging-hosts/<slug>_native_host.json`
 
-The extension ids in the generated manifests are placeholders
-(`MW_FIREFOX_EXTENSION_ID`, `MW_CHROMIUM_EXTENSION_ID` CMake variables,
-M10.2 decides the real ones). A mismatch fails closed: the browser refuses
-the connection rather than talking to the wrong host.
+The Chromium extension manifest carries a fixed public `key`; the extension
+ID is derived from that key's SHA-256 and the same ID is placed in the
+Chromium native manifest's `allowed_origins` (BUG-076). The Firefox id is
+the fixed `<slug>@example.invalid` gecko id. A mismatch fails closed: the
+browser refuses the connection rather than talking to the wrong host.
 
 ## Limits (honest)
 

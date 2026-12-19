@@ -6,6 +6,9 @@ and the install actually need.
 Usage: test_packaging.py <build-dir>
 Exits nonzero with FAIL lines when a check does not hold.
 """
+import base64
+import hashlib
+import json
 import pathlib
 import re
 import shutil
@@ -96,6 +99,81 @@ def main():
         mode = postinst_path.stat().st_mode
         check(mode & 0o111, "generated postinst must be executable")
 
+    repo = pathlib.Path(__file__).resolve().parents[1]
+
+    # BUG-022: background.js configure_file must use @ONLY so JS template
+    # literals survive in the generated browser copies.
+    for browser in ("chromium", "firefox"):
+        bg_path = build / "extension" / browser / "background.js"
+        check(bg_path.exists(), f"generated background missing: {bg_path}")
+        bg = bg_path.read_text() if bg_path.exists() else ""
+        for literal in ("${current.levelOfControl}", "${current.value}",
+                        "${applied.value}"):
+            check(literal in bg,
+                  f"{browser} background lost JS template literal {literal}")
+        check("(levelOfControl=, value=)" not in bg,
+              f"{browser} background has blanked template literal")
+
+    # BUG-076: Chromium extension key must derive the native-manifest origin.
+    derived_chromium_id = None
+    chromium_manifest_path = build / "extension" / "chromium" / "manifest.json"
+    check(chromium_manifest_path.exists(),
+          f"generated Chromium manifest missing: {chromium_manifest_path}")
+    if chromium_manifest_path.exists():
+        try:
+            cm = json.loads(chromium_manifest_path.read_text())
+            key = cm.get("key", "")
+            der = base64.b64decode(key, validate=True)
+            digest = hashlib.sha256(der).digest()[:16]
+            derived_chromium_id = "".join(
+                chr(ord("a") + (b >> 4)) + chr(ord("a") + (b & 15))
+                for b in digest)
+        except Exception as exc:  # noqa: BLE001 - test reports failure
+            check(False, f"Chromium manifest key invalid: {exc}")
+    check(derived_chromium_id is not None and
+          derived_chromium_id != "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "Chromium extension id must derive from a fixed non-placeholder key")
+    native_chromium_path = (build / "steadipie-native-host.chromium.json")
+    check(native_chromium_path.exists(),
+          f"generated Chromium native manifest missing: "
+          f"{native_chromium_path}")
+    if native_chromium_path.exists() and derived_chromium_id:
+        try:
+            nm = json.loads(native_chromium_path.read_text())
+            expected = f"chrome-extension://{derived_chromium_id}/"
+            check(nm.get("allowed_origins") == [expected],
+                  "Chromium native manifest origin must match key-derived id "
+                  f"({nm.get('allowed_origins')} != [{expected}])")
+        except Exception as exc:  # noqa: BLE001
+            check(False, f"Chromium native manifest invalid JSON: {exc}")
+
+    # BUG-077: desktop entry and icon.
+    desktop_path = build / "steadipie.desktop"
+    check(desktop_path.exists(), f"generated desktop entry missing: {desktop_path}")
+    desktop_text = desktop_path.read_text() if desktop_path.exists() else ""
+    for line in ("Type=Application", "Name=SteadiPie", "Exec=steadipie",
+                 "TryExec=steadipie", "Icon=steadipie", "Terminal=false",
+                 "Categories=Network;Security;Utility;"):
+        check(re.search(rf"^{re.escape(line)}$", desktop_text, re.M) is not None,
+              f"desktop entry missing {line}")
+    icon_path = repo / "packaging" / "desktop" / "icon.svg"
+    check(icon_path.exists(), f"icon asset missing: {icon_path}")
+    if icon_path.exists():
+        icon = icon_path.read_text()
+        check(icon.lstrip().startswith("<svg") and "</svg>" in icon,
+              "icon asset must be a valid SVG document")
+
+    # BUG-080: logrotate snippet for the append-only daemon event log.
+    logrotate_path = build / "steadipie.logrotate"
+    check(logrotate_path.exists(),
+          f"generated logrotate snippet missing: {logrotate_path}")
+    logrotate_text = logrotate_path.read_text() if logrotate_path.exists() else ""
+    for needle in ("/var/log/steadipie/events.log", "weekly", "rotate 8",
+                   "missingok", "notifempty", "compress", "delaycompress",
+                   "copytruncate", "su root root"):
+        check(needle in logrotate_text,
+              f"logrotate snippet missing {needle}")
+
     # BUG-113/BUG-116: inspect the actual .deb from a built tree. A cpack
     # or dpkg-deb failure is a test failure, never a skip; stale debs are
     # deleted first so they cannot pass in place of a fresh one.
@@ -151,6 +229,52 @@ def main():
                       "packaged postinst must daemon-reload before try-restart")
                 check(pkg_text == postinst,
                       "packaged postinst must match generated postinst")
+        listing = subprocess.run(["dpkg-deb", "-c", deb], capture_output=True,
+                                 text=True)
+        check(listing.returncode == 0,
+              f"dpkg-deb -c must succeed (rc={listing.returncode})")
+        for suffix in (
+                "share/applications/steadipie.desktop",
+                "share/icons/hicolor/scalable/apps/steadipie.svg",
+                "/etc/logrotate.d/steadipie",
+                "/etc/opt/chrome/native-messaging-hosts/steadipie_native_host.json",
+                "/etc/chromium/native-messaging-hosts/steadipie_native_host.json",
+                "mozilla/native-messaging-hosts/steadipie_native_host.json"):
+            check(suffix in listing.stdout,
+                  f"deb must install {suffix}")
+        with tempfile.TemporaryDirectory() as td:
+            ext = subprocess.run(["dpkg-deb", "-x", deb, td],
+                                 capture_output=True, text=True)
+            check(ext.returncode == 0,
+                  f"dpkg-deb -x must succeed (rc={ext.returncode})")
+            root = pathlib.Path(td)
+            manifests = list(root.rglob("steadipie_native_host.json"))
+            chrome = next((p for p in manifests
+                           if "opt/chrome" in p.as_posix()), None)
+            chromium = next((p for p in manifests
+                             if "/etc/chromium/" in p.as_posix()), None)
+            firefox = next((p for p in manifests
+                            if "mozilla" in p.as_posix()), None)
+            check(chrome is not None and chromium is not None and
+                  firefox is not None,
+                  "deb must contain Chrome, Chromium and Firefox native manifests")
+            for label, path in (("Chrome", chrome), ("Chromium", chromium)):
+                if path is not None and derived_chromium_id:
+                    try:
+                        data = json.loads(path.read_text())
+                        expected = f"chrome-extension://{derived_chromium_id}/"
+                        check(data.get("allowed_origins") == [expected],
+                              f"packaged {label} native manifest origin mismatch")
+                    except Exception as exc:  # noqa: BLE001
+                        check(False, f"packaged {label} manifest invalid: {exc}")
+            dlist = list(root.rglob("steadipie.desktop"))
+            check(len(dlist) == 1 and dlist[0].read_text() == desktop_text,
+                  "packaged desktop entry must match generated desktop entry")
+            ilist = list(root.rglob("steadipie.svg"))
+            check(len(ilist) == 1, "packaged icon missing")
+            llist = list(root.rglob("logrotate.d/steadipie"))
+            check(len(llist) == 1 and llist[0].read_text() == logrotate_text,
+                  "packaged logrotate snippet must match generated snippet")
     elif not (build / "steadipie-daemon").exists():
         print("packaging: no built daemon (deb checks skipped)")
 

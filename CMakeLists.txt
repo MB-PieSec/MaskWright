@@ -294,21 +294,22 @@ configure_file(
     @ONLY
 )
 
-# Native messaging host manifests (M10.1), also generated for reference only:
-# packaging/installation is M13.2, and the extension ids below must match the
-# ids the extension (M10.2+) is loaded with -- the Chromium placeholder is 32
-# a-p characters and has to be replaced with the real key-derived id, or
-# Chromium will refuse the connection (fail closed, which is fine).
+# Native messaging host manifests (M10.1), installed for Chrome/Chromium and
+# Firefox. The Chromium extension manifest carries this fixed public key so
+# unpacked loads get a deterministic extension id; the native manifest allow
+# list uses the SHA-256-derived id (BUG-076). Recompute the id if the key
+# changes (packaging test verifies the pair).
 set(MW_FIREFOX_EXTENSION_ID "${MW_PRODUCT_SLUG}@example.invalid")
-set(MW_CHROMIUM_EXTENSION_ID "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+set(MW_CHROMIUM_EXTENSION_ID "jfbgmpoggldmpjceelikdnagcblcinhj")
+set(MW_CHROMIUM_EXTENSION_KEY "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEApmFFpqyyPf/zIAoct/3UlTyjgtlViSEkGKPrLFMrm4Mky3aCNb1xIeZSqL+mP8P84QiLnHeLPiNQSSYICFdE8pJj+p3Lvu4ZDonF/6B4/l/IMBPZge9n7A22WFZhAHyfhAT4ywNfihgvX8Loz+UitYUEFbMtMTNJOXMvPSyaVrrlBvDC7Py0h2fMUPmOLG2vHWFp9l9yEJuYSMWl+nNtH5l2cH9TD5D+HvaMgItZQofrgs9kkgwi5sa3tkFkr7B48iqkxnY2qGLqFose6CRyYObjZwbAV6YI0sZ/7mkBUE1Zaph98iS+Ik7YnWpXR5jN6y9QbwG51BYjKIrUOlUI/wIDAQAB")
 configure_file(
     packaging/native-messaging/chromium.json.in
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.chromium.json
-)
+    @ONLY)
 configure_file(
     packaging/native-messaging/firefox.json.in
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.firefox.json
-)
+    @ONLY)
 configure_file(
     packaging/systemd/sysusers.in
     ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.sysusers
@@ -320,6 +321,14 @@ configure_file(
 configure_file(
     packaging/debian/postinst.in
     ${CMAKE_BINARY_DIR}/postinst
+    @ONLY)
+configure_file(
+    packaging/desktop/application.desktop.in
+    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.desktop
+    @ONLY)
+configure_file(
+    packaging/logrotate/events.logrotate.in
+    ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.logrotate
     @ONLY)
 # Maintainer scripts must be executable in the control archive.
 execute_process(COMMAND chmod 0755 ${CMAKE_BINARY_DIR}/postinst
@@ -334,16 +343,20 @@ endif()
 # background script is copied verbatim; no build step transforms it.
 configure_file(
     extension/manifest.chromium.json.in
-    ${CMAKE_BINARY_DIR}/extension/chromium/manifest.json)
+    ${CMAKE_BINARY_DIR}/extension/chromium/manifest.json
+    @ONLY)
 configure_file(
     extension/manifest.firefox.json.in
-    ${CMAKE_BINARY_DIR}/extension/firefox/manifest.json)
+    ${CMAKE_BINARY_DIR}/extension/firefox/manifest.json
+    @ONLY)
 configure_file(
     extension/background.js.in
-    ${CMAKE_BINARY_DIR}/extension/chromium/background.js)
+    ${CMAKE_BINARY_DIR}/extension/chromium/background.js
+    @ONLY)
 configure_file(
     extension/background.js.in
-    ${CMAKE_BINARY_DIR}/extension/firefox/background.js)
+    ${CMAKE_BINARY_DIR}/extension/firefox/background.js
+    @ONLY)
 configure_file(
     extension/content.js
     ${CMAKE_BINARY_DIR}/extension/chromium/content.js COPYONLY)
@@ -362,16 +375,20 @@ configure_file(
 # hunting through the build dir. The build-dir copies above stay canonical.
 configure_file(
     extension/manifest.chromium.json.in
-    ${CMAKE_SOURCE_DIR}/extension/chromium/manifest.json)
+    ${CMAKE_SOURCE_DIR}/extension/chromium/manifest.json
+    @ONLY)
 configure_file(
     extension/manifest.firefox.json.in
-    ${CMAKE_SOURCE_DIR}/extension/firefox/manifest.json)
+    ${CMAKE_SOURCE_DIR}/extension/firefox/manifest.json
+    @ONLY)
 configure_file(
     extension/background.js.in
-    ${CMAKE_SOURCE_DIR}/extension/chromium/background.js)
+    ${CMAKE_SOURCE_DIR}/extension/chromium/background.js
+    @ONLY)
 configure_file(
     extension/background.js.in
-    ${CMAKE_SOURCE_DIR}/extension/firefox/background.js)
+    ${CMAKE_SOURCE_DIR}/extension/firefox/background.js
+    @ONLY)
 configure_file(
     extension/content.js
     ${CMAKE_SOURCE_DIR}/extension/chromium/content.js COPYONLY)
@@ -457,6 +474,17 @@ install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.firefox.json
 install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.chromium.json
         DESTINATION /etc/opt/chrome/native-messaging-hosts
         RENAME ${MW_PRODUCT_SLUG}_native_host.json)
+install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}-native-host.chromium.json
+        DESTINATION /etc/chromium/native-messaging-hosts
+        RENAME ${MW_PRODUCT_SLUG}_native_host.json)
+install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES packaging/desktop/icon.svg
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps
+        RENAME ${MW_PRODUCT_SLUG}.svg)
+install(FILES ${CMAKE_BINARY_DIR}/${MW_PRODUCT_SLUG}.logrotate
+        DESTINATION /etc/logrotate.d
+        RENAME ${MW_PRODUCT_SLUG})
 install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/chromium/
         DESTINATION ${CMAKE_INSTALL_DATADIR}/${MW_PRODUCT_SLUG}/extension/chromium)
 install(DIRECTORY ${CMAKE_BINARY_DIR}/extension/firefox/

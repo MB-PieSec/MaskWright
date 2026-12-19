@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=@MW_PRODUCT_NAME@
+Comment=Keep your network identity consistent and leak-free around your current public IP
+Exec=@MW_PRODUCT_SLUG@
+TryExec=@MW_PRODUCT_SLUG@
+Icon=@MW_PRODUCT_SLUG@
+Terminal=false
+Categories=Network;Security;Utility;
+StartupNotify=true
