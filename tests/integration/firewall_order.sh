@@ -66,6 +66,7 @@ ip -6 addr add fc00::1/64 dev "$iface" || exit 1
 ip addr add 10.10.0.1/24 dev "$iface" || exit 1
 
 "$ctl" fw dry-run --pin '[2001:db8::2]:443' --allow-lan > "$tmp/ipv6.rules" || exit 1
+nft -c -f "$tmp/ipv6.rules" || exit 1
 nft -f "$tmp/ipv6.rules" || exit 1
 python3 - <<'PY' || exit 1
 import errno, socket, sys
@@ -97,6 +98,7 @@ PY
 
 nft delete table inet "$slug" || exit 1
 "$ctl" fw dry-run --dns-takeover --pin '10.10.0.2:53' > "$tmp/dns.rules" || exit 1
+nft -c -f "$tmp/dns.rules" || exit 1
 nft -f "$tmp/dns.rules" || exit 1
 python3 - <<'PY' || exit 1
 import errno, socket, sys

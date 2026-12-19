@@ -35,7 +35,7 @@ function loadBackground() {
       },
       disconnect: () => {},
       onMessage: { addListener: (fn) => { p.onMsg = fn; } },
-      onDisconnect: { addListener: () => {} },
+      onDisconnect: { addListener: (fn) => { p.onDisconnectFn = fn; } },
     };
     return p;
   }
@@ -433,7 +433,7 @@ async function testConcurrentRuleInstall() {
       },
       disconnect: () => {},
       onMessage: { addListener: (fn) => { p.onMsg = fn; } },
-      onDisconnect: { addListener: () => {} },
+      onDisconnect: { addListener: (fn) => { p.onDisconnectFn = fn; } },
     };
     return p;
   }

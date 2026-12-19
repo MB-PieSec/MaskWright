@@ -23,11 +23,18 @@ const extFile = (name) =>
 async function testBackgroundRelay() {
   const posted = [];
   const ports = [];
+  const relayWarnings = [];
   let portReply = null;
   let disconnects = 0;
+  const runtime = {
+    onInstalled: { addListener: () => {} },
+    onStartup: { addListener: () => {} },
+    onMessage: { addListener: (fn) => { messageListener = fn; } },
+    connectNative: (name) => openPort(name),
+  };
   function openPort(name) {
     const p = {
-      name, msgs: [], onMsg: null, disconnected: false,
+      name, msgs: [], onMsg: null, disconnectFn: null, disconnected: false,
       postMessage: (msg) => {
         posted.push(msg);
         p.msgs.push(msg);
@@ -39,7 +46,12 @@ async function testBackgroundRelay() {
       },
       disconnect: () => { p.disconnected = true; disconnects++; },
       onMessage: { addListener: (fn) => { p.onMsg = fn; } },
-      onDisconnect: { addListener: () => {} },
+      onDisconnect: { addListener: (fn) => { p.disconnectFn = fn; } },
+      fireDisconnect: (err) => {
+        runtime.lastError = err;
+        if (p.disconnectFn) p.disconnectFn();
+        delete runtime.lastError;
+      },
     };
     ports.push(p);
     return p;
@@ -47,19 +59,15 @@ async function testBackgroundRelay() {
   let messageListener = null;
   const sandbox = {
     setTimeout, clearTimeout,
-    console: { warn: () => {}, log: () => {}, error: () => {} },
+    console: { warn: (...a) => relayWarnings.push(a.join(" ")),
+               log: () => {}, error: () => {} },
     chrome: {
       privacy: { network: { webRTCIPHandlingPolicy: {
         get: async () => ({ value: "disable_non_proxied_udp",
                             levelOfControl: "controlled_by_this_extension" }),
         set: async () => {},
       } } },
-      runtime: {
-        onInstalled: { addListener: () => {} },
-        onStartup: { addListener: () => {} },
-        onMessage: { addListener: (fn) => { messageListener = fn; } },
-        connectNative: (name) => openPort(name),
-      },
+      runtime,
     },
   };
   sandbox.globalThis = sandbox;
@@ -148,6 +156,82 @@ async function testBackgroundRelay() {
         `background: dead host should resolve ok:0, got ${JSON.stringify(fallback)}`);
   check(warnings.some((w) => w.includes("connectNative failed")),
         `background: no warning on connectNative failure: ${JSON.stringify(warnings)}`);
+
+  // Async native-host death mid-request: onDisconnect must resolve {ok:0}
+  // and warn instead of waiting for the timeout or throwing into the page.
+  const deadResponses = [];
+  const deadRet = messageListener({ mz: "context", host: "dead.example" }, {},
+                                  (r) => deadResponses.push(r));
+  const deadPort = ports.find((p) =>
+    p.msgs.some((m) => m.cmd === "browser-context" &&
+                       m.host === "dead.example"));
+  check(deadPort && deadPort.disconnectFn,
+        "background: dead context port missing onDisconnect hook");
+  if (deadPort) deadPort.fireDisconnect({ message: "native host has exited" });
+  const deadReply = await deadRet;
+  await tick();
+  check(deadReply && deadReply.ok === 0,
+        `background: host death should resolve ok:0, got ${JSON.stringify(deadReply)}`);
+  check(deadResponses.length === 1 && deadResponses[0] &&
+        deadResponses[0].ok === 0,
+        `background: host death reply callback wrong: ${JSON.stringify(deadResponses)}`);
+  check(relayWarnings.some((w) => w.includes("native host port closed") &&
+                                   w.includes("native host has exited")),
+        `background: no disconnect warning: ${JSON.stringify(relayWarnings)}`);
+
+  // Missing nativeMessaging permission is an asynchronous port disconnect in
+  // Chrome/Brave, not only a synchronous throw from connectNative.
+  {
+    const asyncWarnings = [];
+    let asyncListener = null;
+    const asyncRuntime = {
+      lastError: undefined,
+      onInstalled: { addListener: () => {} },
+      onStartup: { addListener: () => {} },
+      onMessage: { addListener: (fn) => { asyncListener = fn; } },
+      connectNative: () => {
+        let onDisc = null;
+        const p = {
+          postMessage: () => {
+            setTimeout(() => {
+              asyncRuntime.lastError = {
+                message: "Specified native messaging host not found." };
+              if (onDisc) onDisc();
+              delete asyncRuntime.lastError;
+            }, 0);
+          },
+          disconnect: () => {},
+          onMessage: { addListener: () => {} },
+          onDisconnect: { addListener: (fn) => { onDisc = fn; } },
+        };
+        return p;
+      },
+    };
+    const sandbox3 = {
+      setTimeout, clearTimeout,
+      console: { warn: (...a) => asyncWarnings.push(a.join(" ")),
+                 log: () => {}, error: () => {} },
+      chrome: {
+        privacy: { network: { webRTCIPHandlingPolicy: {
+          get: async () => ({ value: "disable_non_proxied_udp",
+                              levelOfControl: "controlled_by_this_extension" }),
+          set: async () => {},
+        } } },
+        runtime: asyncRuntime,
+      },
+    };
+    sandbox3.globalThis = sandbox3;
+    vm.createContext(sandbox3);
+    vm.runInContext(extFile("background.js.in"), sandbox3);
+    await tick();
+    const missing = await asyncListener({ mz: "context", host: "x.example" },
+                                         {}, () => {});
+    check(missing && missing.ok === 0,
+          `background: missing-permission disconnect should resolve ok:0, got ${JSON.stringify(missing)}`);
+    check(asyncWarnings.some((w) => w.includes("native host port closed") &&
+                                       w.includes("not found")),
+          `background: no missing-permission warning: ${JSON.stringify(asyncWarnings)}`);
+  }
 }
 
 /* ---- content script --------------------------------------------------- */
@@ -188,8 +272,8 @@ async function testContentScript() {
             ? { id: 33, ok: 1, blocked: 0, checked: 1 }
             : { id: 32, ok: 1, tz: "Europe/Berlin", locale: "de_DE.UTF-8",
                 lat: "52.5200", lon: "13.4050", country: "DE" };
-          if (cb) cb(reply);
-          return undefined;
+          if (cb) { cb(reply); return undefined; }
+          return Promise.resolve(reply);
         },
       },
     },
@@ -213,6 +297,74 @@ async function testContentScript() {
         `content: CSP-detection warning missing: ${JSON.stringify(contentWarnings)}`);
 }
 
+async function testContentPromiseStyle() {
+  // Promise-style sendMessage success (modern Chrome/Firefox).
+  const injected = [];
+  let sent = 0;
+  const sandbox = {
+    console: { warn: () => {}, log: () => {}, error: () => {} },
+    setTimeout,
+    location: { hostname: "bank.example" },
+    document: {
+      createElement: () => ({ textContent: "", remove: () => {} }),
+      documentElement: { appendChild: (el) => injected.push(el.textContent) },
+      head: { appendChild: () => {} },
+    },
+    fetch: async () => ({ text: async () => extFile("overrides.js") }),
+    chrome: { runtime: {
+      getURL: (p) => "chrome-extension://x/" + p,
+      sendMessage: (msg) => {
+        sent++;
+        return Promise.resolve(msg.mz === "visit"
+          ? { id: 33, ok: 1, blocked: 0, checked: 1 }
+          : { id: 32, ok: 1, tz: "Europe/Berlin", locale: "",
+              lat: "52.52", lon: "13.405" });
+      },
+    } },
+  };
+  sandbox.globalThis = sandbox;
+  vm.createContext(sandbox);
+  vm.runInContext(extFile("content.js"), sandbox);
+  await tick();
+  check(sent === 2, `content promise: expected visit+context, got ${sent}`);
+  check(injected.length === 1,
+        `content promise: injected ${injected.length} scripts`);
+
+  // Firefox rejecting promise ("no receiver") must fail closed: no injection
+  // and a warning from each lookup instead of an unhandled rejection.
+  const injectedRejected = [];
+  const warnings = [];
+  const sandbox2 = {
+    console: { warn: (...a) => warnings.push(a.join(" ")),
+               log: () => {}, error: () => {} },
+    setTimeout,
+    location: { hostname: "bank.example" },
+    document: {
+      createElement: () => ({ textContent: "", remove: () => {} }),
+      documentElement: {
+        appendChild: (el) => injectedRejected.push(el.textContent),
+      },
+      head: { appendChild: () => {} },
+    },
+    fetch: async () => ({ text: async () => extFile("overrides.js") }),
+    chrome: { runtime: {
+      getURL: (p) => "chrome-extension://x/" + p,
+      sendMessage: () => Promise.reject(
+        new Error("Could not establish connection. Receiving end does not exist.")),
+    } },
+  };
+  sandbox2.globalThis = sandbox2;
+  vm.createContext(sandbox2);
+  vm.runInContext(extFile("content.js"), sandbox2);
+  await tick();
+  check(injectedRejected.length === 0,
+        "content rejected promise: injected overrides anyway");
+  check(warnings.some((w) => w.includes("site-visit report failed")),
+        `content rejected promise: missing visit warning ${JSON.stringify(warnings)}`);
+  check(warnings.some((w) => w.includes("browser-context lookup failed")),
+        `content rejected promise: missing context warning ${JSON.stringify(warnings)}`);
+}
+
 async function testContentMainBridge() {
   const events = [];
   const injected = [];
@@ -232,11 +384,14 @@ async function testContentMainBridge() {
     chrome: {
       runtime: {
         getURL: (fp) => "chrome-extension://x/" + fp,
-        sendMessage: (msg) => Promise.resolve(
-          msg.mz === "visit"
+        sendMessage: (msg, cb) => {
+          const reply = msg.mz === "visit"
             ? { id: 33, ok: 1, blocked: 0, checked: 1 }
             : { id: 32, ok: 1, tz: "Europe/Berlin", locale: "",
-                lat: "", lon: "" }),
+                lat: "", lon: "" };
+          if (cb) { cb(reply); return undefined; }
+          return Promise.resolve(reply);
+        },
       },
     },
     CustomEvent: class {
@@ -278,11 +433,14 @@ async function testContentModeGate() {
       chrome: {
         runtime: {
           getURL: (fp) => "chrome-extension://x/" + fp,
-          sendMessage: (msg, cb) => cb(
-            msg.mz === "visit"
+          sendMessage: (msg, cb) => {
+            const reply = msg.mz === "visit"
               ? { id: 33, ok: 1, blocked: 0, checked: 1 }
               : { id: 32, ok: 1, tz: "Europe/Berlin", locale: "",
-                  lat: "", lon: "", seed: 7, mode }),
+                  lat: "", lon: "", seed: 7, mode };
+            if (cb) { cb(reply); return undefined; }
+            return Promise.resolve(reply);
+          },
         },
       },
     };
@@ -565,6 +723,7 @@ function testOverrides() {
 (async () => {
   await testBackgroundRelay();
   await testContentScript();
+  await testContentPromiseStyle();
   await testContentMainBridge();
   await testContentModeGate();
   testOverrides();

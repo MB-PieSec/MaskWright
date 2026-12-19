@@ -8,6 +8,7 @@
 #undef main
 
 #include <cui/cui_render.h>
+#include "ui_fake_daemon.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -139,6 +140,33 @@ int main(void)
     (void)snprintf(d.rules.set.items[0].target,
                    sizeof d.rules.set.items[0].target, "%s", "work");
     frames(ui, &d, 3); /* hint line renders; no crash is the check here */
+
+    /* BUG-090: load the Rules and Profiles state from the shared fake daemon. */
+    {
+        ui_fake_daemon fd;
+        dashboard_state loaded;
+        int fi;
+
+        memset(&loaded, 0, sizeof loaded);
+        CHECK(ui_fake_start(&fd, "rules"));
+        if (fd.pid > 0) {
+            CHECK(ui_fake_load_all(&loaded, fd.path));
+            CHECK(loaded.rules.ok && loaded.rules.set.count == 1);
+            CHECK(strcmp(loaded.rules.set.items[0].pattern,
+                         "bank.example") == 0);
+            CHECK(loaded.rules.profiles_ok &&
+                  loaded.rules.profiles.set.count == 2);
+            cui_set_viewport(ui, 900, 1200, 1);
+            for (fi = 0; fi < 2; fi++) {
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_rules(ui, fd.path, &loaded);
+                cui_end_frame(ui);
+            }
+            CHECK(ui_draw_nonempty(ui));
+            CHECK(cui_get_rect(ui, cui_make_id(ui, "rule-0")).w > 0);
+            ui_fake_stop(&fd);
+        }
+    }
 
     cui_destroy(ui);
     cui_sw_destroy(sw);

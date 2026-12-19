@@ -30,6 +30,20 @@ int main(void)
     /* Default: everything blocked except loopback, and the table is replaced
      * as a whole so repeated applies cannot stack rules. */
     MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_OK);
+    MW_CHECK_STR(out,
+                 "# " MW_PRODUCT_SLUG ": generated kill-switch ruleset;"
+                 " replaced as a whole, do not edit\n"
+                 "table inet " MW_PRODUCT_SLUG " { }\n"
+                 "delete table inet " MW_PRODUCT_SLUG "\n"
+                 "table inet " MW_PRODUCT_SLUG " {\n"
+                 "    chain output {\n"
+                 "        type filter hook output priority 0;"
+                 " policy drop;\n"
+                 "        oifname \"lo\" accept\n"
+                 "        meta mark 0x4d570001 accept\n"
+                 "        meta nfproto ipv6 drop\n"
+                 "    }\n"
+                 "}\n");
     expect(out, "table inet " MW_PRODUCT_SLUG);
     expect(out, "delete table inet " MW_PRODUCT_SLUG);
     expect(out, "type filter hook output priority 0; policy drop;");
@@ -192,6 +206,49 @@ int main(void)
                 MW_CHECK(line < first_drop);
         }
     }
+
+    /* Golden full text for a combined ruleset: pins, DNS drops, tunnel
+     * exception, LAN and the IPv6 drop must appear in first-match order. */
+    memset(&cfg, 0, sizeof cfg);
+    cfg.dns_takeover = 1;
+    cfg.ipv6_allow_tunnel = 1;
+    cfg.allow_lan = 1;
+    cfg.pin_count = 2;
+    snprintf(cfg.pins[0].addr, sizeof cfg.pins[0].addr, "%s", "203.0.113.5");
+    cfg.pins[0].port = 51820;
+    snprintf(cfg.pins[1].addr, sizeof cfg.pins[1].addr, "%s",
+             "2001:db8::1");
+    cfg.pins[1].port = 443;
+    MW_CHECK(mw_nft_ruleset(&cfg, out, sizeof out) == MW_OK);
+    MW_CHECK_STR(out,
+                 "# " MW_PRODUCT_SLUG ": generated kill-switch ruleset;"
+                 " replaced as a whole, do not edit\n"
+                 "table inet " MW_PRODUCT_SLUG " { }\n"
+                 "delete table inet " MW_PRODUCT_SLUG "\n"
+                 "table inet " MW_PRODUCT_SLUG " {\n"
+                 "    chain output {\n"
+                 "        type filter hook output priority 0;"
+                 " policy drop;\n"
+                 "        oifname \"lo\" accept\n"
+                 "        meta mark 0x4d570001 accept\n"
+                 "        ip daddr 203.0.113.5 tcp dport 51820 accept\n"
+                 "        ip daddr 203.0.113.5 udp dport 51820 accept\n"
+                 "        ip6 daddr 2001:db8::1 tcp dport 443 accept\n"
+                 "        ip6 daddr 2001:db8::1 udp dport 443 accept\n"
+                 "        udp dport 53 drop\n"
+                 "        tcp dport 53 drop\n"
+                 "        udp dport 853 drop\n"
+                 "        tcp dport 853 drop\n"
+                 "        meta nfproto ipv6 oifname { \"tun*\", \"wg*\","
+                 " \"ppp*\", \"tap*\", \"ipsec*\", \"vti*\","
+                 " \"gre*\", \"sit*\", \"nordlynx*\","
+                 " \"tailscale*\", \"utun*\", \"zt*\" } accept\n"
+                 "        ip daddr { 10.0.0.0/8, 172.16.0.0/12,"
+                 " 192.168.0.0/16 } accept\n"
+                 "        ip6 daddr { fc00::/7, fe80::/10 } accept\n"
+                 "        meta nfproto ipv6 drop\n"
+                 "    }\n"
+                 "}\n");
 
     /* Bad arguments. */
     MW_CHECK(mw_nft_ruleset(NULL, out, sizeof out) == MW_ERR_INVALID);

@@ -147,6 +147,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Fix-S | Fix batch S: event-log newest lines, debug-only window env, demo guard, passphrase wipe/validation, transactional UI IPC readers (BUG-060/061/062/026/027/039) | confirmed |
 | Fix-Q | Fix batch Q: Windows GUI parse-before-close, WFP revert failure reporting, whole-frame IPC deadlines, pending-connect close wait (BUG-081/082/083/085; BUG-084 deferred) | confirmed |
 | Fix-T1 | Fix batch T1 (contracts): NULL DNS rule args fail closed, first-match/deep-wildcard tests, disabled reconnect never runs, 15 s timeout test (BUG-086/087) | confirmed |
+| Fix-T2 | Fix batch T2 (oracles): firewall golden/semantic argv + nft -c check, shared UI fake-daemon fixture and draw smoke, extension disconnect/promise/rejection tests (BUG-089/090/091) | confirmed |
 | Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | confirmed |
 | Fix-B1 | Batch B rework 1: daemon-reload, ProtectSystem decision, deb test (BUG-111..115) | confirmed |
 | Fix-B2 | Batch B rework 2: strict deb inspection, anchored order checks, owner-confirmed decisions (BUG-116/117) | confirmed |
@@ -205,6 +206,7 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 | Batch S | confirmed |
 | Batch Q | confirmed |
 | Batch T1 | confirmed |
+| Batch T2 | confirmed |
 
 ## Open decisions
 

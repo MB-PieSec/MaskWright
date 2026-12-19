@@ -11,6 +11,8 @@
 #undef main
 
 #include "../src/ui/ui.h"
+#include <cui/cui_render.h>
+#include "ui_fake_daemon.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -80,6 +82,45 @@ int main(void)
         hero_look_of(HERO_UNREACHABLE, &look);
         CHECK(look.fill == MW_UI_INACTIVE && look.edge == MW_UI_BLOCKED);
         CHECK(look.gradient == 0);
+    }
+
+    /* BUG-090: draw the real dashboard with state loaded from a fake daemon. */
+    {
+        cui_sw_renderer *sw = cui_sw_create();
+        cui_ctx *ui = cui_create(&(cui_ctx_desc){
+            .renderer = cui_sw_iface(sw) });
+        ui_fake_daemon fd;
+        dashboard_state loaded;
+        int fi;
+
+        CHECK(sw != NULL && ui != NULL);
+        if (ui) {
+            memset(&loaded, 0, sizeof loaded);
+            cui_set_viewport(ui, 1100, 720, 1);
+            cui_set_reduced_motion(ui, true);
+            CHECK(ui_fake_start(&fd, "dashboard"));
+            if (fd.pid > 0) {
+                CHECK(ui_fake_load_all(&loaded, fd.path));
+                CHECK(loaded.connected && loaded.status_checked);
+                CHECK(hero_state_of(loaded.connected,
+                                     mw_json_str(&loaded.status,
+                                                 "killswitch")) ==
+                      HERO_PROTECTED);
+                for (fi = 0; fi < 2; fi++) {
+                    cui_begin_frame(ui, 1.0f / 60.0f);
+                    draw_dashboard(ui, fd.path, &loaded);
+                    cui_end_frame(ui);
+                }
+                CHECK(ui_draw_nonempty(ui));
+                CHECK(cui_get_rect(ui, cui_make_id(ui, "hero")).w > 0);
+                CHECK(cui_get_rect(ui, cui_make_id(ui, "hero")).h > 0);
+                ui_fake_stop(&fd);
+            }
+        }
+        if (ui)
+            cui_destroy(ui);
+        if (sw)
+            cui_sw_destroy(sw);
     }
 
     if (failed) {

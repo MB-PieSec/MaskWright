@@ -90,6 +90,17 @@ static int logged_temp_path(char *out, size_t cap)
     return n > 0 ? 0 : -1;
 }
 
+static void expect_apply_log(const char *log, const char *path,
+                             const char *rules)
+{
+    char expected[1200];
+    int n = snprintf(expected, sizeof expected,
+                     "ARG -f\nARG %s\nFILE %s\n%s", path, path, rules);
+
+    MW_CHECK(n > 0 && (size_t)n < sizeof expected);
+    MW_CHECK_STR(log, expected);
+}
+
 static void capture_is_armed(mw_fw_backend *fw, mw_err *rc, int *armed,
                              char *out, size_t cap)
 {
@@ -158,22 +169,27 @@ int main(void)
     MW_CHECK(mw_fw_apply(fw, "table inet probe { }\ndelete table inet probe\n")
              == MW_OK);
     slurp(LOG_PATH, log, sizeof log);
-    MW_CHECK(strstr(log, "ARG -f") != NULL);
-    MW_CHECK(strstr(log, "table inet probe") != NULL);
     MW_CHECK(logged_temp_path(tmp, sizeof tmp) == 0);
+    expect_apply_log(log, tmp,
+                     "table inet probe { }\ndelete table inet probe\n");
     MW_CHECK(access(tmp, F_OK) != 0);
 
     /* Clear replaces the table with nothing, still through one transaction. */
     unlink(LOG_PATH);
     MW_CHECK(mw_fw_clear(fw) == MW_OK);
     slurp(LOG_PATH, log, sizeof log);
-    MW_CHECK(strstr(log, "delete table inet " MW_PRODUCT_SLUG) != NULL);
+    MW_CHECK(logged_temp_path(tmp, sizeof tmp) == 0);
+    expect_apply_log(log, tmp,
+                     "table inet " MW_PRODUCT_SLUG " { }\n"
+                     "delete table inet " MW_PRODUCT_SLUG "\n");
 
     /* A failing nft is an error, and its temp file is still removed. */
     unlink(LOG_PATH);
     MW_CHECK(setenv("MW_FAKE_APPLY_EXIT", "1", 1) == 0);
     MW_CHECK(mw_fw_apply(fw, "table inet probe { }\n") == MW_ERR_IO);
+    slurp(LOG_PATH, log, sizeof log);
     MW_CHECK(logged_temp_path(tmp, sizeof tmp) == 0);
+    expect_apply_log(log, tmp, "table inet probe { }\n");
     MW_CHECK(access(tmp, F_OK) != 0);
     MW_CHECK(setenv("MW_FAKE_APPLY_EXIT", "0", 1) == 0);
 
@@ -183,14 +199,22 @@ int main(void)
         char captured[128];
         mw_err rc;
 
+        unlink(LOG_PATH);
         MW_CHECK(setenv("MW_FAKE_LIST_EXIT", "0", 1) == 0);
         capture_is_armed(fw, &rc, &armed, captured, sizeof captured);
         MW_CHECK(rc == MW_OK && armed == 1);
         MW_CHECK_STR(captured, "");
+        slurp(LOG_PATH, log, sizeof log);
+        MW_CHECK_STR(log, "ARG list\nARG table\nARG inet\nARG "
+                          MW_PRODUCT_SLUG "\n");
+        unlink(LOG_PATH);
         MW_CHECK(setenv("MW_FAKE_LIST_EXIT", "1", 1) == 0);
         capture_is_armed(fw, &rc, &armed, captured, sizeof captured);
         MW_CHECK(rc == MW_OK && armed == 0);
         MW_CHECK_STR(captured, "");
+        slurp(LOG_PATH, log, sizeof log);
+        MW_CHECK_STR(log, "ARG list\nARG table\nARG inet\nARG "
+                          MW_PRODUCT_SLUG "\n");
     }
 
     /* No nft on PATH is reported, not silently treated as success. */

@@ -9,6 +9,7 @@
 #undef main
 
 #include <cui/cui_render.h>
+#include "ui_fake_daemon.h"
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -168,6 +169,28 @@ int main(void)
     CHECK(export_events("/tmp/no-such-socket",
                         "/tmp/mw-export-test-out.log") == 0);
     CHECK(access("/tmp/mw-export-test-out.log", F_OK) != 0);
+
+    /* BUG-090: load the event tail and unsafe periods from the fake daemon. */
+    {
+        ui_fake_daemon fd;
+        dashboard_state loaded;
+        int fi;
+
+        memset(&loaded, 0, sizeof loaded);
+        CHECK(ui_fake_start(&fd, "eventlog"));
+        if (fd.pid > 0) {
+            CHECK(ui_fake_load_all(&loaded, fd.path));
+            CHECK(loaded.events_ok && loaded.unsafe_ok);
+            CHECK(strstr(loaded.events, "daemon started") != NULL);
+            for (fi = 0; fi < 2; fi++) {
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_event_log(ui, fd.path, &loaded);
+                cui_end_frame(ui);
+            }
+            CHECK(ui_draw_nonempty(ui));
+            ui_fake_stop(&fd);
+        }
+    }
 
     cui_destroy(ui);
     cui_sw_destroy(sw);

@@ -10,6 +10,7 @@
 #undef main
 
 #include <cui/cui_render.h>
+#include "ui_fake_daemon.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -291,6 +292,51 @@ int main(void)
     frames(ui, &d, 2);
     click(ui, &d, text.rc_run);
     CHECK(d.reconnect.notice == NULL);
+
+    /* BUG-090: load the settings groups from the shared fake daemon and
+     * draw every tab with the parsed state. */
+    {
+        ui_fake_daemon fd;
+        dashboard_state loaded;
+        int sec;
+        int fi;
+
+        memset(&loaded, 0, sizeof loaded);
+        CHECK(ui_fake_start(&fd, "settings"));
+        if (fd.pid > 0) {
+            CHECK(ui_fake_load_all(&loaded, fd.path));
+            CHECK(loaded.settings.ok && loaded.settings.interval == 30);
+            CHECK(strcmp(loaded.settings.endpoints[0],
+                         "https://ip.example/check") == 0);
+            CHECK(strcmp(loaded.settings.interfaces,
+                         "eth0 0\nwg0 1\n") == 0);
+            CHECK(loaded.kill_switch.ok &&
+                  loaded.kill_switch.enabled == 1 &&
+                  loaded.kill_switch.pin_count == 1 &&
+                  loaded.kill_switch.exempt_count == 1 &&
+                  strcmp(loaded.kill_switch.exempt[0], "wg0") == 0);
+            CHECK(loaded.reconnect.ok &&
+                  strcmp(loaded.reconnect.command, "/bin/true\nwg0") == 0);
+            CHECK(loaded.dns.ok && loaded.dns.mode == 1 &&
+                  strcmp(loaded.dns.listen, "127.0.0.1:53") == 0);
+            CHECK(loaded.geo.ok && loaded.geo.mode == 1);
+            CHECK(loaded.reputation.ok &&
+                  loaded.reputation.result == MW_REPUTATION_OFF);
+            CHECK(loaded.tz.ok && strcmp(loaded.tz.current, "UTC") == 0);
+            CHECK(loaded.appearance.ok && loaded.appearance.theme == 1);
+            cui_set_viewport(ui, 900, 1600, 1);
+            for (sec = 0; sec < 6; sec++) {
+                loaded.settings.section = sec;
+                for (fi = 0; fi < 2; fi++) {
+                    cui_begin_frame(ui, 1.0f / 60.0f);
+                    draw_settings(ui, fd.path, &loaded);
+                    cui_end_frame(ui);
+                }
+                CHECK(ui_draw_nonempty(ui));
+            }
+            ui_fake_stop(&fd);
+        }
+    }
 
     cui_destroy(ui);
     cui_sw_destroy(sw);

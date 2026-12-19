@@ -7,6 +7,7 @@
 #undef main
 
 #include <cui/cui_render.h>
+#include "ui_fake_daemon.h"
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -253,6 +254,34 @@ int main(void)
     /* Unreachable daemon: the page says so instead of showing stale state. */
     d.history.ok = 0;
     frames(ui, &d, 2);
+
+    /* BUG-090: load history status and paged sites from the fake daemon. */
+    {
+        ui_fake_daemon fd;
+        dashboard_state loaded;
+        int fi;
+
+        memset(&loaded, 0, sizeof loaded);
+        CHECK(ui_fake_start(&fd, "history"));
+        if (fd.pid > 0) {
+            CHECK(ui_fake_load_all(&loaded, fd.path));
+            CHECK(loaded.history.ok && !loaded.history.locked);
+            CHECK(loaded.history.count == 2);
+            CHECK(loaded.history.sites_loaded && loaded.history.sites_count == 2);
+            CHECK(strcmp(loaded.history.sites[0].host, "bank.example") == 0);
+            CHECK(strcmp(loaded.history.sites[1].ip, "198.51.100.4") == 0);
+            cui_set_viewport(ui, 900, 1200, 1);
+            for (fi = 0; fi < 2; fi++) {
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_history(ui, fd.path, &loaded);
+                cui_end_frame(ui);
+            }
+            CHECK(ui_draw_nonempty(ui));
+            CHECK(cui_get_rect(ui, cui_make_id(ui,
+                                               text.history_lock)).w > 0);
+            ui_fake_stop(&fd);
+        }
+    }
 
     cui_destroy(ui);
     cui_sw_destroy(sw);

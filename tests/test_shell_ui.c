@@ -19,6 +19,7 @@
 #undef main
 
 #include <cui/cui_render.h>
+#include "ui_fake_daemon.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -160,6 +161,33 @@ int main(void)
     for (i = 0; i < count + 8; i++) {
         press(ui, pages, count, &d, CUI_KEY_TAB);
         CHECK(focused_visible(ui, 1100, 720));
+    }
+
+    /* BUG-090: every page draws non-empty after loading real replies. */
+    {
+        ui_fake_daemon fd;
+        dashboard_state loaded;
+        int pi;
+        int fi;
+
+        memset(&loaded, 0, sizeof loaded);
+        CHECK(ui_fake_start(&fd, "shell"));
+        if (fd.pid > 0) {
+            CHECK(ui_fake_load_all(&loaded, fd.path));
+            leak_refresh(fd.path, &loaded.leak);
+            CHECK(loaded.leak.checked && loaded.leak.ok &&
+                  loaded.leak.count == 1);
+            for (pi = 0; pi < count; pi++) {
+                loaded.tab = pages[pi].id;
+                for (fi = 0; fi < 2; fi++) {
+                    cui_begin_frame(ui, 1.0f / 60.0f);
+                    draw_content(ui, pages, count, fd.path, &loaded);
+                    cui_end_frame(ui);
+                }
+                CHECK(ui_draw_nonempty(ui));
+            }
+            ui_fake_stop(&fd);
+        }
     }
 
     cui_destroy(ui);

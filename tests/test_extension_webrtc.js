@@ -47,7 +47,7 @@ function loadExtension(namespace, setting, warnings, modeReply) {
     },
     disconnect: () => {},
     onMessage: { addListener: (fn) => { fakePort._onMsg = fn; } },
-    onDisconnect: { addListener: () => {} },
+    onDisconnect: { addListener: (fn) => { fakePort.onDisconnectFn = fn; } },
   };
   const sandbox = {
     setTimeout, clearTimeout,
@@ -155,7 +155,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
       },
       disconnect: () => {},
       onMessage: { addListener: (fn) => { fakePort._onMsg = fn; } },
-      onDisconnect: { addListener: () => {} },
+      onDisconnect: { addListener: (fn) => { fakePort.onDisconnectFn = fn; } },
     };
     const sandbox = {
       setTimeout, clearTimeout,
@@ -235,7 +235,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
         },
         disconnect: () => {},
         onMessage: { addListener: (fn) => { p.onMsg = fn; } },
-        onDisconnect: { addListener: () => {} },
+        onDisconnect: { addListener: (fn) => { p.onDisconnectFn = fn; } },
       };
       return p;
     }
@@ -302,7 +302,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
       postMessage: () => {},
       disconnect: () => { disconnects++; },
       onMessage: { addListener: () => {} },
-      onDisconnect: { addListener: () => {} },
+      onDisconnect: { addListener: (fn) => { fakePort.onDisconnectFn = fn; } },
     };
     const fakeSetTimeout = (fn, ms) => {
       const id = nextTimer++;

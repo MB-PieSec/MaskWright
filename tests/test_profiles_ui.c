@@ -8,6 +8,7 @@
 #undef main
 
 #include <cui/cui_render.h>
+#include "ui_fake_daemon.h"
 #include <mw/ipc.h>
 #include <errno.h>
 #include <stdio.h>
@@ -192,6 +193,31 @@ int main(void)
         CHECK(narrow1.y != narrow2.y);
         CHECK(narrow1.w >= 300.0f && narrow2.w >= 300.0f);
         CHECK(narrow1.w > wide1.w);
+    }
+
+    /* BUG-090: load the Profiles state from the shared fake daemon. */
+    {
+        ui_fake_daemon fd;
+        dashboard_state loaded;
+        int fi;
+
+        memset(&loaded, 0, sizeof loaded);
+        CHECK(ui_fake_start(&fd, "profiles"));
+        if (fd.pid > 0) {
+            CHECK(ui_fake_load_all(&loaded, fd.path));
+            CHECK(loaded.profiles.ok && loaded.profiles.set.count == 2);
+            CHECK(strcmp(loaded.profiles.set.items[0].name, "home") == 0);
+            CHECK(strcmp(loaded.profiles.set.items[1].name, "work") == 0);
+            cui_set_viewport(ui, 900, 1200, 1);
+            for (fi = 0; fi < 2; fi++) {
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_profiles(ui, fd.path, &loaded);
+                cui_end_frame(ui);
+            }
+            CHECK(ui_draw_nonempty(ui));
+            CHECK(cui_get_rect(ui, cui_make_id(ui, "profile-0")).w > 0);
+            ui_fake_stop(&fd);
+        }
     }
 
     cui_destroy(ui);

@@ -9,6 +9,7 @@
 #undef main
 
 #include <cui/cui_render.h>
+#include "ui_fake_daemon.h"
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -159,6 +160,31 @@ int main(void)
     CHECK(d.apps.notice == text.apps_unavailable);
     CHECK(d.apps.notice_tone == CUI_TONE_DANGER);
     CHECK(d.apps.dirty == 1);
+
+    /* BUG-090: load the Apps state from the shared fake daemon. */
+    {
+        ui_fake_daemon fd;
+        dashboard_state loaded;
+        int fi;
+
+        memset(&loaded, 0, sizeof loaded);
+        CHECK(ui_fake_start(&fd, "apps"));
+        if (fd.pid > 0) {
+            CHECK(ui_fake_load_all(&loaded, fd.path));
+            CHECK(loaded.apps.ok && loaded.apps.set.count == 1);
+            CHECK(strcmp(loaded.apps.set.items[0].name, "browser") == 0);
+            CHECK(strcmp(loaded.apps.set.items[0].profile, "home") == 0);
+            cui_set_viewport(ui, 900, 1200, 1);
+            for (fi = 0; fi < 2; fi++) {
+                cui_begin_frame(ui, 1.0f / 60.0f);
+                draw_apps(ui, fd.path, &loaded);
+                cui_end_frame(ui);
+            }
+            CHECK(ui_draw_nonempty(ui));
+            CHECK(cui_get_rect(ui, cui_make_id(ui, "app-0")).w > 0);
+            ui_fake_stop(&fd);
+        }
+    }
 
     cui_destroy(ui);
     cui_sw_destroy(sw);
