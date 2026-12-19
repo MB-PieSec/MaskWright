@@ -173,6 +173,12 @@ int main(void)
     mw_ipc_conn_close(conn);
 
     MW_CHECK(waitpid(child, &status, 0) == child);
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        int step = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+
+        fprintf(stderr, "ipc: server child failed at protocol step %d%s\n",
+                step, step == 5 ? " (peer uid check)" : "");
+    }
     MW_CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 
     /* Slow-trickle client (BUG-018): a frame dribbled in over >2 s must

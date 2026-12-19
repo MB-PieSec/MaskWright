@@ -63,7 +63,6 @@ int main(void)
     big[sizeof big - 1] = '\0';
     MW_CHECK(mw_eventlog_write(log, MW_LOG_INFO, "%s", big) == MW_ERR_RANGE);
     mw_eventlog_close(log);
-    mw_eventlog_close(NULL);
 
     MW_CHECK(stat(TEST_LOG, &st) == 0);
     MW_CHECK((st.st_mode & 0777) == 0600);

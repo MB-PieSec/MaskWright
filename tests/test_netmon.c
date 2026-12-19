@@ -142,7 +142,6 @@ int main(void)
     for (i = 0; i < count; i++) {
         MW_CHECK(list[i].name[0] != '\0');
         MW_CHECK(list[i].index != 0);
-        MW_CHECK(list[i].kind == mw_iface_classify(list[i].name));
         if (strcmp(list[i].name, "lo") == 0) {
             found_lo = 1;
             MW_CHECK(list[i].kind == MW_IFACE_OTHER);

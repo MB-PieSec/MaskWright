@@ -1101,11 +1101,13 @@ int main(int argc, char **argv)
 
     {
         uint64_t value;
+        const char *ifaces;
 
         MW_CHECK(settings(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "endpoint_count", &value) && value == 0);
         MW_CHECK(mw_json_uint(&reply, "interval", &value) && value == 5);
-        MW_CHECK(mw_json_str(&reply, "interfaces") != NULL);
+        ifaces = mw_json_str(&reply, "interfaces");
+        MW_CHECK(ifaces != NULL && strstr(ifaces, "lo ") != NULL);
 
         MW_CHECK(send_json(socket_path,
                            "{\"id\":40,\"cmd\":\"set-settings\","
@@ -1701,8 +1703,11 @@ int main(int argc, char **argv)
         MW_CHECK(mw_json_uint(&reply, "index", &value) && value == 0);
         MW_CHECK_STR(mw_json_str(&reply, "name"), "public-ip");
         MW_CHECK_STR(mw_json_str(&reply, "status"), "warn");
-        MW_CHECK(mw_json_str(&reply, "detail") != NULL);
-        MW_CHECK(mw_json_str(&reply, "fix") != NULL);
+        MW_CHECK_STR(mw_json_str(&reply, "detail"),
+                     "The daemon has not seen your public IP yet.");
+        MW_CHECK_STR(mw_json_str(&reply, "fix"),
+                     "Add or fix an IP-check endpoint in Settings and wait for "
+                     "the next check; the first answer takes a few seconds.");
 
         memset(names, 0, sizeof names);
         memset(states, 0, sizeof states);

@@ -233,7 +233,7 @@ if(MW_NODE_EXECUTABLE)
     add_test(NAME extension_interstitial
         COMMAND ${MW_NODE_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test_extension_interstitial.js)
 else()
-    message(STATUS "node not found: extension_webrtc test skipped")
+    message(STATUS "node not found: extension tests skipped")
 endif()
 
 # Packaging generation (Batch B): generated unit text, DEB metadata and

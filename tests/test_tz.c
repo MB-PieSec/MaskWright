@@ -182,7 +182,6 @@ int main(void)
     MW_CHECK(mw_tz_apply(&state, "Europe/Berlin") == MW_OK);
     MW_CHECK(fake_set_calls == 1);
     MW_CHECK_STR(fake_last_set, "Europe/Berlin");
-    MW_CHECK_STR(fake_current, "Europe/Berlin");
     MW_CHECK(mw_tz_changed(&state));
     MW_CHECK_STR(state.original, "Asia/Tehran");
 

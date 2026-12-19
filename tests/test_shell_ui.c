@@ -67,12 +67,23 @@ static cui_rect focused_rect(cui_ctx *ui)
 /* The focused widget must be a visible rect at a positive position, not a
  * frameless or off-window leftover (which would mean Tab landed somewhere
  * the user cannot see, or nowhere). */
-static int focused_visible(cui_ctx *ui, int vw, int vh)
+static int focused_visible(cui_ctx *ui)
 {
     cui_rect r = focused_rect(ui);
+    cui_vec2 vp = cui_viewport_size(ui);
 
-    return r.w > 0 && r.h > 0 && r.x >= 0 && r.y >= 0 && r.x < vw &&
-           r.y < vh;
+    return r.w > 0 && r.h > 0 && r.x >= 0 && r.y >= 0 && r.x < vp.x &&
+           r.y < vp.y;
+}
+
+static void press_advancing(cui_ctx *ui, page *pages, int count,
+                            dashboard_state *d, cui_key key)
+{
+    cui_id before = cui_focused_id(ui);
+
+    press(ui, pages, count, d, key);
+    CHECK(cui_focused_id(ui) != before);
+    CHECK(focused_visible(ui));
 }
 
 int main(void)
@@ -132,13 +143,18 @@ int main(void)
      * one before it, and Space selects as well as Enter. (Tab from the last
      * item goes on into the page's own controls, which is correct: the page
      * content follows the sidebar in the focus order.) */
-    cui_input_key(ui, CUI_KEY_TAB, true, CUI_MOD_SHIFT);
-    frames(ui, pages, count, &d, 1);
-    cui_input_key(ui, CUI_KEY_TAB, false, CUI_MOD_SHIFT);
-    frames(ui, pages, count, &d, 2);
+    {
+        cui_id before = cui_focused_id(ui);
+
+        cui_input_key(ui, CUI_KEY_TAB, true, CUI_MOD_SHIFT);
+        frames(ui, pages, count, &d, 1);
+        cui_input_key(ui, CUI_KEY_TAB, false, CUI_MOD_SHIFT);
+        frames(ui, pages, count, &d, 2);
+        CHECK(cui_focused_id(ui) != before);
+    }
     press(ui, pages, count, &d, CUI_KEY_SPACE);
     CHECK(d.tab == pages[count - 2].id);
-    CHECK(focused_visible(ui, 1100, 720));
+    CHECK(focused_visible(ui));
 
     /* Focus order past the sidebar (R9): the full walk is sidebar items,
      * then the focused page's first control, then nothing repeats. On the
@@ -146,23 +162,19 @@ int main(void)
      * back into the sidebar, so every press must land on a visible widget. */
     d.tab = MW_PAGE_DASHBOARD;
     frames(ui, pages, count, &d, 3);
-    for (i = 0; i < count + 4; i++) {
-        press(ui, pages, count, &d, CUI_KEY_TAB);
-        CHECK(focused_visible(ui, 1100, 720));
-    }
+    for (i = 0; i < count + 4; i++)
+        press_advancing(ui, pages, count, &d, CUI_KEY_TAB);
     /* The other way round from the first sidebar item: Shift+Tab wraps to
      * the page's last control and still lands on a visible widget. */
-    press(ui, pages, count, &d, CUI_KEY_TAB);
+    press_advancing(ui, pages, count, &d, CUI_KEY_TAB);
     /* On the settings page the walk continues into the tabs and the first
      * field, whatever the section; still visible throughout. */
     d.tab = MW_PAGE_SETTINGS;
     d.connected = 1;
     d.settings.ok = 1;
     frames(ui, pages, count, &d, 3);
-    for (i = 0; i < count + 8; i++) {
-        press(ui, pages, count, &d, CUI_KEY_TAB);
-        CHECK(focused_visible(ui, 1100, 720));
-    }
+    for (i = 0; i < count + 8; i++)
+        press_advancing(ui, pages, count, &d, CUI_KEY_TAB);
 
     /* BUG-090: every page draws non-empty after loading real replies. */
     {

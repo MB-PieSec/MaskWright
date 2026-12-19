@@ -151,6 +151,7 @@ Defined by `TestPhase.md` (process authority for this phase). Reports go to `bug
 | Fix-T3 | Fix batch T3 (coverage): HTTP/DoH/DoT error and success paths, TCP mw_dns_query test, core branch coverage, explicit live-path skips and induced netmon/cgroup checks (BUG-088/094/095) | confirmed |
 | Fix-T4 | Fix batch T4 (flake/skip plumbing): strict skip summaries, unique test paths and polling, fuzz harness failures/frame loop/accessors, lab/integration helper hardening (BUG-093/096/098/100) | confirmed |
 | Fix-T5 | Fix batch T5 (stub fidelity): click rect asserts, widget-driven edits, render checks, leak draw socket, prototype/taint/DNR/CSP/MAIN/refusal extension test fidelity (BUG-097; BUG-092 deferred) | confirmed |
+| Fix-T6 | Fix batch T6 (assertion sweep): strong reply/manifest checks, focus-advance and derived switch ids, full key/salt wipe, tab/NULL split args, host-independent reconnect/fake_run, hour-bracket and stale-generated-file checks (BUG-099/002) | confirmed |
 | Fix-B | Fix batch B: packaged service starts (BUG-073/074/075, BUG-106)         | confirmed |
 | Fix-B1 | Batch B rework 1: daemon-reload, ProtectSystem decision, deb test (BUG-111..115) | confirmed |
 | Fix-B2 | Batch B rework 2: strict deb inspection, anchored order checks, owner-confirmed decisions (BUG-116/117) | confirmed |
@@ -213,6 +214,7 @@ Reviewer statuses for fix batches on `fixes-lane1`. All statuses except
 | Batch T3 | confirmed |
 | Batch T4 | confirmed |
 | Batch T5 | confirmed |
+| Batch T6 | confirmed |
 
 ## Open decisions
 

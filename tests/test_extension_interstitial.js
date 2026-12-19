@@ -23,9 +23,9 @@ let nativeReply = null;
 let nativePosted = [];
 
 function loadBackground(opts = {}) {
-  const manifest = extFile("manifest.chromium.json.in");
-  const hasHostAccess =
-    manifest.includes('"declarativeNetRequestWithHostAccess"');
+  const manifest = JSON.parse(extFile("manifest.chromium.json.in"));
+  const hasHostAccess = Array.isArray(manifest.permissions) &&
+    manifest.permissions.includes("declarativeNetRequestWithHostAccess");
   function openPort() {
     const p = {
       postMessage: (msg) => {

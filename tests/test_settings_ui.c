@@ -11,6 +11,7 @@
 
 #include <cui/cui_render.h>
 #include "ui_fake_daemon.h"
+#include "ui_test_ids.h"
 #include <errno.h>
 #include <stdio.h>
 #include <time.h>
@@ -61,7 +62,7 @@ static void click_id(cui_ctx *ui, dashboard_state *d, cui_id id)
 
 static void click_switch(cui_ctx *ui, dashboard_state *d, const char *label)
 {
-    click_id(ui, d, cui_make_id(ui, label) ^ 0x5D17C002u);
+    click_id(ui, d, ui_switch_id(label));
 }
 
 static void click(cui_ctx *ui, dashboard_state *d, const char *id)
@@ -287,7 +288,7 @@ int main(void)
     d.tz.notice = NULL;
     frames(ui, &d, 2);
     /* A switch's widget id is its label id xored with CUI's switch salt. */
-    click_id(ui, &d, cui_make_id(ui, text.tz_follow_profile) ^ 0x5D17C002u);
+    click_id(ui, &d, ui_switch_id(text.tz_follow_profile));
     CHECK(d.tz.notice == text.action_failed);
 
     /* An unreadable zone renders its warning instead of crashing. */
@@ -306,7 +307,7 @@ int main(void)
     frames(ui, &d, 3);
     click(ui, &d, text.rc_save);
     CHECK(d.reconnect.notice == NULL);
-    click_id(ui, &d, cui_make_id(ui, text.rc_enable) ^ 0x5D17C002u);
+    click_id(ui, &d, ui_switch_id(text.rc_enable));
     CHECK(d.reconnect.dirty == 1 && d.reconnect.enabled == 1);
     click(ui, &d, text.rc_save);
     CHECK(d.reconnect.notice == text.rc_unavailable);

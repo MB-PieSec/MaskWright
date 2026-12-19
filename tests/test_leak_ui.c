@@ -9,6 +9,7 @@
 #undef main
 
 #include <cui/cui_render.h>
+#include "ui_test_ids.h"
 #include <mw/ipc.h>
 #include <mw/json.h>
 #include <signal.h>
@@ -190,10 +191,9 @@ int main(void)
     /* Drawing the results offers "Run again" and a drill switch that flips
      * the stored choice. */
     frames(ui, &d, 3);
-    /* CUI gives a switch's clickable control an id derived from its label. */
-    click_id(ui, &d, cui_make_id(ui, text.leak_drill) ^ 0x5D17C002u);
+    click_id(ui, &d, ui_switch_id(text.leak_drill));
     CHECK(d.leak.drill == 0);
-    click_id(ui, &d, cui_make_id(ui, text.leak_drill) ^ 0x5D17C002u);
+    click_id(ui, &d, ui_switch_id(text.leak_drill));
     CHECK(d.leak.drill == 1);
 
     /* A dead daemon leaves an explicit unreachable state, never stale

@@ -155,10 +155,12 @@ int main(void)
     MW_CHECK(mw_history_lock(&h) == MW_OK);
     MW_CHECK(!mw_history_unlocked(&h));
     MW_CHECK(mw_history_count(&h) == 0);
-    MW_CHECK(h.key[0] == 0 && h.salt[0] == 0);
     for (i = 0; i < MW_HISTORY_KEY_MAX && h.key[i] == 0; i++)
         ;
     MW_CHECK(i == MW_HISTORY_KEY_MAX); /* whole key is zero */
+    for (i = 0; i < (int)sizeof h.salt && h.salt[i] == 0; i++)
+        ;
+    MW_CHECK(i == (int)sizeof h.salt); /* whole salt is zero */
 
     /* An empty store round-trips too: create a second file with no records. */
     {

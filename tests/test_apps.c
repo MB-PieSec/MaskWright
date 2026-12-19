@@ -72,6 +72,12 @@ int main(void)
     MW_CHECK_STR(argv[1], "--profile=x");
     (void)snprintf(args, sizeof args, "%s", "--one --two");
     MW_CHECK(mw_app_split_args(args, argv, 1) == (size_t)-1);
+    (void)snprintf(args, sizeof args, "%s", "a\tb c");
+    MW_CHECK(mw_app_split_args(args, argv, MW_APP_MAX_ARGS) == 2);
+    MW_CHECK_STR(argv[0], "a\tb");
+    MW_CHECK_STR(argv[1], "c");
+    MW_CHECK(mw_app_split_args(NULL, argv, MW_APP_MAX_ARGS) == (size_t)-1);
+    MW_CHECK(mw_app_split_args(args, NULL, MW_APP_MAX_ARGS) == (size_t)-1);
     args[0] = '\0';
     MW_CHECK(mw_app_split_args(args, argv, MW_APP_MAX_ARGS) == 0);
 

@@ -12,11 +12,6 @@
 #include "mw_test.h"
 #include "../src/ui/palette.h"
 
-static int brightness(cui_color c)
-{
-    return (int)c.r + (int)c.g + (int)c.b;
-}
-
 static float lin(float v)
 {
     return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
@@ -126,8 +121,8 @@ int main(void)
         MW_CHECK(pair.from.a == 255 && pair.to.a == 255);
         MW_CHECK(pair.from.r != pair.to.r || pair.from.g != pair.to.g ||
                  pair.from.b != pair.to.b);
-        MW_CHECK(brightness(light.from) < brightness(pair.from));
-        MW_CHECK(brightness(light.to) < brightness(pair.to));
+        MW_CHECK(lum(light.from) < lum(pair.from));
+        MW_CHECK(lum(light.to) < lum(pair.to));
 
         solid = mw_ui_solid((mw_ui_role)role, 0);
         MW_CHECK(solid.a == 255);

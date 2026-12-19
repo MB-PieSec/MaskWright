@@ -10,6 +10,7 @@
 
 #include <cui/cui_render.h>
 #include "ui_fake_daemon.h"
+#include "ui_test_ids.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -91,8 +92,7 @@ int main(void)
                       ui, "kill-switch-settings")).w > 0);
                 (void)snprintf(label, sizeof label, text.ks_iface_format,
                                "eth0");
-                r = cui_get_rect(ui,
-                                 cui_make_id(ui, label) ^ 0x5D17C002u);
+                r = cui_get_rect(ui, ui_switch_id(label));
                 CHECK(r.w > 0 && r.h > 0);
                 cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
                 frames(ui, &loaded, fd.path, 1);

@@ -43,7 +43,6 @@ int main(void)
 
     /* Geo fields are appended only when present. */
     memset(&geo, 0, sizeof geo);
-    MW_CHECK_STR(geo.country, "");
     MW_CHECK(mw_ip_event_json(&state, &geo, json, sizeof json) == MW_OK);
     MW_CHECK(strstr(json, "country") == NULL);
     memcpy(geo.country, "DE", 3);

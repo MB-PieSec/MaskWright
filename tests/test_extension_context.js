@@ -18,6 +18,7 @@ function check(cond, label) {
 const tick = () => new Promise((resolve) => setTimeout(resolve, 30));
 const extFile = (name) =>
   fs.readFileSync(path.join(__dirname, "..", "extension", name), "utf8");
+const extJson = (name) => JSON.parse(extFile(name));
 
 /* ---- background relay ------------------------------------------------- */
 async function testBackgroundRelay() {
@@ -110,20 +111,25 @@ async function testBackgroundRelay() {
   // Chromium needs the nativeMessaging permission for connectNative;
   // without it Brave/Chrome refuse the port and lookups must degrade to
   // {ok: 0} with a warning, never a hang or a throw into the page.
-  check(extFile("manifest.chromium.json.in").includes('"nativeMessaging"'),
+  const chromiumManifest = extJson("manifest.chromium.json.in");
+  const chromiumPermissions = Array.isArray(chromiumManifest.permissions)
+    ? chromiumManifest.permissions : [];
+  check(chromiumPermissions.includes("nativeMessaging"),
         "manifest: chromium lacks nativeMessaging permission");
   // Header-modifying dNR rules silently never apply under the plain
   // declarativeNetRequest permission; WithHostAccess is required.
-  check(extFile("manifest.chromium.json.in")
-          .includes('"declarativeNetRequestWithHostAccess"'),
+  check(chromiumPermissions.includes("declarativeNetRequestWithHostAccess"),
         "manifest: chromium lacks declarativeNetRequestWithHostAccess");
-  const ffManifest = extFile("manifest.firefox.json.in");
-  check(ffManifest.includes('"nativeMessaging"'),
+  const ffManifest = extJson("manifest.firefox.json.in");
+  const ffPermissions = Array.isArray(ffManifest.permissions)
+    ? ffManifest.permissions : [];
+  check(ffPermissions.includes("nativeMessaging"),
         "manifest: firefox lacks nativeMessaging permission");
-  check(ffManifest.includes('"declarativeNetRequest"'),
+  check(ffPermissions.includes("declarativeNetRequest"),
         "manifest: firefox lacks declarativeNetRequest permission");
-  check(ffManifest.includes('"host_permissions"') &&
-        ffManifest.includes('"<all_urls>"'),
+  const ffHosts = Array.isArray(ffManifest.host_permissions)
+    ? ffManifest.host_permissions : [];
+  check(ffHosts.includes("<all_urls>"),
         "manifest: firefox lacks host_permissions <all_urls>");
 
   const warnings = [];
@@ -528,10 +534,12 @@ function testOverrides() {
   check(typeof sandbox.__mzApply === "function", "overrides: __mzApply missing");
 
   // Expected hour from the real clock outside the sandbox (the sandbox
-  // Date is the fake one by the time we compare).
-  const berlinHourNow = () => Number(new Intl.DateTimeFormat("en-US", {
+  // Date is the fake one by the time we compare). Bracket each sample with
+  // before/after readings so an hour rollover mid-check cannot fail it.
+  const berlinHourAt = (ms) => Number(new Intl.DateTimeFormat("en-US", {
     timeZone: "Europe/Berlin", hour: "numeric", hourCycle: "h23",
-  }).formatToParts(new Date()).find((p) => p.type === "hour").value);
+  }).formatToParts(new Date(ms)).find((p) => p.type === "hour").value);
+  const berlinHourNow = () => berlinHourAt(Date.now());
 
   sandbox.__mzApply({ tz: "Europe/Berlin", locale: "de_DE.UTF-8",
                       lat: 52.52, lon: 13.405 });
@@ -552,12 +560,16 @@ function testOverrides() {
         `overrides: bad position ${JSON.stringify(pos)}`);
 
   // BUG-063: Date() call form stays callable and renders the target zone.
+  const calledBeforeHour = berlinHourNow();
   const called = sandbox.Date();
+  const calledAfterHour = berlinHourNow();
   check(typeof called === "string",
         `overrides: Date() returned ${typeof called}`);
   const calledMatch = /(\d{2}):\d{2}:\d{2} GMT[+-]\d{4} \(/.exec(
     typeof called === "string" ? called : "");
-  check(calledMatch && Number(calledMatch[1]) === berlinHourNow(),
+  check(calledMatch &&
+        (Number(calledMatch[1]) === calledBeforeHour ||
+         Number(calledMatch[1]) === calledAfterHour),
         `overrides: Date() not in target zone: ${called}`);
   check(typeof sandbox.Date(0) === "string",
         "overrides: Date(0) call form did not return a string");
@@ -569,9 +581,13 @@ function testOverrides() {
   check(typeof sandbox.Date.parse === "function",
         "overrides: Date.parse static missing");
 
+  const fakeHourBefore = berlinHourNow();
   const hourViaFakeDate = new sandbox.Date().getHours();
-  check(hourViaFakeDate === berlinHourNow(),
-        `overrides: FakeDate hour ${hourViaFakeDate} != Berlin ${berlinHourNow()}`);
+  const fakeHourAfter = berlinHourNow();
+  check(hourViaFakeDate === fakeHourBefore ||
+        hourViaFakeDate === fakeHourAfter,
+        `overrides: FakeDate hour ${hourViaFakeDate} != Berlin ` +
+        `${fakeHourBefore}/${fakeHourAfter}`);
 
   // Explicit instants are presented in the target zone too, and the
   // stored instant stays real (revision 6: no system-zone label leak).
@@ -759,12 +775,36 @@ function testOverrides() {
   }
 
   // The generated MAIN-world file (overrides core + bridge) must listen
-  // for the mz:cfg event and apply the config it carries.
+  // for the mz:cfg event and apply the config it carries. Compare it against
+  // the current source core and CMake bridge so a stale generated copy cannot
+  // satisfy the test.
   const mainPath = path.join(__dirname, "..", "extension", "chromium",
                              "overrides-main.js");
+  const cmakeText = fs.readFileSync(
+    path.join(__dirname, "..", "CMakeLists.txt"), "utf8");
+  const bridgeOpen = "set(MZ_OVERRIDES_MAIN_BRIDGE [=[";
+  const bridgeClose = "]=])";
+  const bridgeAt = cmakeText.indexOf(bridgeOpen);
+  const bridgeEnd = bridgeAt < 0 ? -1 :
+    cmakeText.indexOf(bridgeClose, bridgeAt + bridgeOpen.length);
+  const bridge = bridgeAt >= 0 && bridgeEnd >= 0
+    ? cmakeText.slice(bridgeAt + bridgeOpen.length, bridgeEnd)
+        .replace(/^\n/, "")
+    : "";
+  const mainManifest = extJson("manifest.chromium.json.in");
+  const scripts = Array.isArray(mainManifest.content_scripts)
+    ? mainManifest.content_scripts : [];
+  check(scripts.some((cs) => cs && cs.world === "MAIN" &&
+        Array.isArray(cs.js) && cs.js.includes("overrides-main.js")),
+        "manifest: chromium lacks MAIN world overrides-main.js content script");
   if (!fs.existsSync(mainPath)) {
     check(false, "overrides-main.js missing (run cmake configure first)");
   } else {
+    const mainSource = fs.readFileSync(mainPath, "utf8");
+    check(bridge.length > 0 &&
+          mainSource === extFile("overrides.js") + bridge,
+          "bridge: overrides-main.js is stale or differs from " +
+          "overrides.js + CMake bridge");
     const listeners = {};
     const markerAttrs = {};
     const sandbox3 = {
@@ -778,7 +818,7 @@ function testOverrides() {
     sandbox3.window = sandbox3;
     sandbox3.addEventListener = (type, fn) => { listeners[type] = fn; };
     vm.createContext(sandbox3);
-    vm.runInContext(fs.readFileSync(mainPath, "utf8"), sandbox3);
+    vm.runInContext(mainSource, sandbox3);
     check(sandbox3.__mzMainReady === true, "bridge: __mzMainReady not set");
     check(markerAttrs["data-mz-main"] === "1",
           "bridge: DOM marker attribute not set (isolated world cannot see globals)");
@@ -788,8 +828,6 @@ function testOverrides() {
                                      lat: 52.52, lon: 13.405 } });
     check(sandbox3.navigator.language === "de-DE",
           "bridge: config from event not applied");
-    check(extFile("manifest.chromium.json.in").includes('"world": "MAIN"'),
-          "manifest: chromium lacks MAIN world content script");
   }
 
   // An unknown tz must be refused, not spoofed.
