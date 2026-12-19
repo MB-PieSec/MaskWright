@@ -115,6 +115,12 @@ int main(void)
     CHECK(d.rules.notice_tone == CUI_TONE_DANGER);
     CHECK(d.rules.dirty == 1);
 
+    /* App-match rules are rejected by the daemon/parser; the screen must
+     * say so rather than suggesting they are waiting on the launcher. */
+    CHECK(strstr(text.rules_enforced_hint, "App-match rules are not supported") !=
+          NULL);
+    CHECK(strstr(text.rules_invalid, "App-match rules are not supported") != NULL);
+
     /* The timezone hint (M8.4): a require-profile rule naming a loaded
      * profile renders that profile's timezone mode without crashing. */
     d.rules.profiles_ok = 1;

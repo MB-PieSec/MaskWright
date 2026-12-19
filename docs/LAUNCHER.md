@@ -17,7 +17,9 @@ for the profile list (the daemon is the authority), then:
   to prepare `/sys/fs/cgroup/steadipie-run/<profile>/` and hand it to the
   calling user (M9.2), then puts the child in it. Per-app firewall rules
   (`cgroup|steadipie-run/<profile>|block|`) match that group with nftables'
-  `socket cgroupv2` expression. If preparation or joining fails, the launcher
+  `socket cgroupv2` expression. An `app|...` match rule is not supported:
+  the daemon rejects it at save time because it would not be enforced; use a
+  cgroup rule instead. If preparation or joining fails, the launcher
   warns and runs with only the environment: grouping is best effort because
   the cgroup tree is normally root-owned and delegation has to be arranged by
   the (root) daemon. A profile whose name contains `/` cannot be a group and

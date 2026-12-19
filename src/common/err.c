@@ -13,6 +13,7 @@ const char *mw_strerror(mw_err err)
     case MW_ERR_TIMEOUT: return "timed out";
     case MW_ERR_HTTP:    return "the endpoint answered with HTTP, but not 200";
     case MW_ERR_BUSY:    return "busy";
+    case MW_ERR_UNSUPPORTED: return "unsupported option";
     case MW_ERR_DURABILITY: return "saved, but durability not confirmed";
     }
     return "unknown error";

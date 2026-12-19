@@ -74,7 +74,6 @@ void draw_rules(cui_ctx *ui, const char *socket_path,
     rules_state *rules = &dashboard->rules;
     const char *match_items[] = { text.rule_match_site,
                                   text.rule_match_domain,
-                                  text.rule_match_app,
                                   text.rule_match_cgroup };
     const char *action_items[] = { text.rule_action_profile,
                                    text.rule_action_ip,
@@ -151,7 +150,7 @@ void draw_rules(cui_ctx *ui, const char *socket_path,
                     }
                     cui_label(ui, text.rule_match);
                     (void)snprintf(id, sizeof id, "r%u_match", rid);
-                    if (cui_segmented(ui, id, match_items, 4, &match,
+                    if (cui_segmented(ui, id, match_items, 3, &match,
                                       .full_width = true)) {
                         r->match = (mw_rule_match)match;
                         rules->dirty = 1;

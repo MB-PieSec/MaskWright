@@ -101,8 +101,8 @@ static void fake_daemon(const char *path)
                 for (i = 0; i < MW_RULE_MAX; i++) {
                     int k;
 
-                    memcpy(rules_blob + rules_len, "app|", 4);
-                    rules_len += 4;
+                    memcpy(rules_blob + rules_len, "cgroup|", 7);
+                    rules_len += 7;
                     for (k = 0; k < MW_RULE_PATTERN_MAX - 1; k++)
                         rules_blob[rules_len++] = 'a';
                     memcpy(rules_blob + rules_len, "|block|\n", 8);

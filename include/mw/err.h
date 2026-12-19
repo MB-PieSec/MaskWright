@@ -13,6 +13,7 @@ typedef enum mw_err {
     MW_ERR_TIMEOUT,
     MW_ERR_HTTP,
     MW_ERR_BUSY,
+    MW_ERR_UNSUPPORTED,
     MW_ERR_DURABILITY
 } mw_err;
 

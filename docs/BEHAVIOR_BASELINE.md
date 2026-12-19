@@ -201,6 +201,16 @@ sequence number, while allow/remember late no-ops are preserved. The resolver ex
 exemption now share one collector, including configured reputation source hosts
 when enabled plus requested and active DNS DoH/DoT hosts.
 
+Updated 2026-12-19 for Batch L (awaiting confirmation):
+`set-profiles` rejects removing or renaming a profile still referenced by a
+`require-profile` rule or a saved app, leaving profiles, rules, apps and disk
+unchanged. `app` match rules are rejected as unsupported at parse/save time
+(parser returns `MW_ERR_UNSUPPORTED`, `set-rules` replies
+`app match rules are not supported`), removed from the Rules UI/header, and
+documented as not enforced; `cgroup` rules remain the Tier-2 match key.
+Legacy `rules.conf` app-match lines are discarded on load so valid
+site/domain/cgroup rules still load.
+
 Updated 2026-12-19 for Batch K (awaiting confirmation):
 JSON parser limits now cover every declared IPC shape: `MW_JSON_MAX_MEMBERS`
 is 29 (9 base kill-switch fields + 4 pins + 16 exemptions; status reaches 20)
@@ -541,9 +551,9 @@ Notation: fields are exact JSON keys. "req" = request; "rep" = reply beyond
 | Command | Request | Reply | Notes |
 | --- | --- | --- | --- |
 | `profiles` | none | `count`, `profiles` (profile text) | |
-| `set-profiles` | `profiles` text (<= `MW_PROFILE_TEXT_MAX` 3072) | none | parses + saves before applying; `missing profiles`, `bad profile list`, `cannot save profiles`; applies rules and profile-driven TZ |
+| `set-profiles` | `profiles` text (<= `MW_PROFILE_TEXT_MAX` 3072) | none | parses + saves before applying; referenced profiles cannot be removed or renamed: `profile is still used by a rule or app`; errors `missing profiles`, `bad profile list`, `cannot save profiles`; applies rules and profile-driven TZ |
 | `rules` | none | `count`, `rules` (rule text) | |
-| `set-rules` | `rules` text (<= `MW_RULE_TEXT_MAX` 16384) | none | `require-profile` target must exist: `rule names an unknown profile`; errors `missing rules`, `bad rule list`, `cannot save rules` |
+| `set-rules` | `rules` text (<= `MW_RULE_TEXT_MAX` 16384) | none | rejects `app` match rules: `app match rules are not supported`; `require-profile` target must exist: `rule names an unknown profile`; errors `missing rules`, `bad rule list`, `cannot save rules` |
 | `apps` | none | `count`, `apps` (app text) | |
 | `set-apps` | `apps` text (<= `MW_APP_TEXT_MAX` 3072) | none | every app's profile must exist: `app names an unknown profile`; errors `missing apps`, `bad app list`, `cannot save apps` |
 

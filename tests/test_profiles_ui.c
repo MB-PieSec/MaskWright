@@ -8,10 +8,19 @@
 #undef main
 
 #include <cui/cui_render.h>
+#include <mw/ipc.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#ifndef MW_TEST_TMP_DIR
+#error MW_TEST_TMP_DIR must name a writable test directory
+#endif
 
 static int failed;
+static const char *g_socket = "/tmp/no-such-socket";
 
 #define CHECK(cond) do { \
     if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failed++; } \
@@ -23,9 +32,36 @@ static void frames(cui_ctx *ui, dashboard_state *d, int n)
 
     for (i = 0; i < n; i++) {
         cui_begin_frame(ui, 1.0f / 60.0f);
-        draw_profiles(ui, "/tmp/no-such-socket", d);
+        draw_profiles(ui, g_socket, d);
         cui_end_frame(ui);
     }
+}
+
+/* One-request fake daemon that refuses set-profiles with the BUG-035
+ * message, so the Profiles screen's rejection alert is exercised. */
+static void fake_reject(const char *path, int ready_fd)
+{
+    mw_ipc_server *server = NULL;
+    mw_ipc_conn *conn = NULL;
+    const void *body = NULL;
+    static const char reply[] =
+        "{\"id\":28,\"ok\":0,\"error\":\"profile is still used by a rule or app\"}";
+    size_t len = 0;
+    char ready = '1';
+
+    if (mw_ipc_server_open(path, &server) != MW_OK)
+        _exit(1);
+    (void)write(ready_fd, &ready, 1);
+    (void)close(ready_fd);
+    if (mw_ipc_server_accept(server, &conn) != MW_OK)
+        _exit(2);
+    if (mw_ipc_conn_recv(conn, &body, &len) != MW_OK)
+        _exit(3);
+    if (mw_ipc_conn_send(conn, reply, sizeof reply - 1) != MW_OK)
+        _exit(4);
+    mw_ipc_conn_close(conn);
+    mw_ipc_server_close(server);
+    _exit(0);
 }
 
 static void click(cui_ctx *ui, dashboard_state *d, const char *id, float dy)
@@ -87,6 +123,49 @@ int main(void)
     CHECK(d.profiles.notice == text.profiles_unavailable);
     CHECK(d.profiles.notice_tone == CUI_TONE_DANGER);
     CHECK(d.profiles.dirty == 1);
+
+    /* A daemon rejection (for example a still-referenced profile) shows the
+     * specific invalid notice and keeps the edit dirty for retry. */
+    {
+        char path[512];
+        int ready[2];
+
+        (void)snprintf(path, sizeof path, "%s/profiles-reject-%ld.sock",
+                       MW_TEST_TMP_DIR, (long)getpid());
+        (void)unlink(path);
+        if (pipe(ready) == 0) {
+            pid_t child;
+            char ch = 0;
+
+            child = fork();
+            if (child == 0) {
+                (void)close(ready[0]);
+                fake_reject(path, ready[1]);
+            }
+            (void)close(ready[1]);
+            if (child > 0) {
+                if (read(ready[0], &ch, 1) == 1 && ch == '1') {
+                    g_socket = path;
+                    d.profiles.notice = NULL;
+                    frames(ui, &d, 2);
+                    click(ui, &d, text.profiles_save, 0);
+                    CHECK(d.profiles.notice == text.profiles_invalid);
+                    CHECK(d.profiles.notice_tone == CUI_TONE_DANGER);
+                    CHECK(d.profiles.dirty == 1);
+                    g_socket = "/tmp/no-such-socket";
+                }
+                {
+                    int st = 0;
+
+                    while (waitpid(child, &st, 0) < 0 && errno == EINTR)
+                        ;
+                    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+                }
+            }
+            (void)close(ready[0]);
+        }
+        (void)unlink(path);
+    }
 
     /* Minimum-size columns (R9): at the 900x600 window minimum the two
      * columns of a profile card never squeeze below a usable field width;

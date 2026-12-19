@@ -303,6 +303,8 @@ add_test(NAME history_ui COMMAND test_history_ui)
 
 add_executable(test_profiles_ui test_profiles_ui.c)
 target_link_libraries(test_profiles_ui PRIVATE mw_common mw_hardening cui::cui)
+target_compile_definitions(test_profiles_ui PRIVATE
+    MW_TEST_TMP_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 add_test(NAME profiles_ui COMMAND test_profiles_ui)
 
 add_executable(test_fake_run fake_run.c)

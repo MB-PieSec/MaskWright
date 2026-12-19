@@ -15,14 +15,12 @@ static const char good_text[] =
     "site|Example.COM|profile|home\n"
     "domain|*.bank.example|ip|de\r\n"
     "cgroup|steadipie.slice/mw-home.scope|block|\n"
-    "app|firefox|direct|\n"
     "site|example.net|ip|2001:0db8::1\n";
 
-/* Mixed rules for the compiler: site/app and profile actions are skipped. */
+/* Mixed rules for the compiler: site and profile actions are skipped. */
 static const char compile_text[] =
     "site|example.com|profile|home\n"
     "cgroup|steadipie.slice/mw-home.scope|block|\n"
-    "app|firefox|block|\n"
     "cgroup|steadipie.slice/mw-work.scope|direct|\n"
     "cgroup|steadipie.slice/mw-shop.scope|profile|home\n"
     "cgroup|user.slice/user-1000.slice/mw-x.scope|block|\n";
@@ -57,13 +55,12 @@ int main(void)
     /* Good input: comments, a blank line, a CRLF line, mixed matches. Fields
      * are canonicalized (hostname lower case, country upper case, IP). */
     MW_CHECK(mw_rules_parse(&set, good_text, sizeof good_text - 1) == MW_OK);
-    MW_CHECK(set.count == 5);
+    MW_CHECK(set.count == 4);
     MW_CHECK(mw_rules_format(&set, text, sizeof text, &used) == MW_OK);
     MW_CHECK_STR(text,
                  "site|example.com|profile|home\n"
                  "domain|*.bank.example|ip|DE\n"
                  "cgroup|steadipie.slice/mw-home.scope|block|\n"
-                 "app|firefox|direct|\n"
                  "site|example.net|ip|2001:db8::1\n");
     MW_CHECK(used == strlen(text));
 
@@ -71,7 +68,7 @@ int main(void)
     MW_CHECK(mw_rules_parse(&guard, text, used) == MW_OK);
     MW_CHECK(guard.count == set.count);
     MW_CHECK_STR(guard.items[2].pattern, "steadipie.slice/mw-home.scope");
-    MW_CHECK(guard.items[3].action == MW_RULE_DIRECT);
+    MW_CHECK(guard.items[3].action == MW_RULE_REQUIRE_IP);
 
     /* Invalid text is refused and changes nothing. */
 #define CHECK_BAD(t)                                                        \
@@ -106,8 +103,12 @@ int main(void)
     CHECK_BAD("site|exa\"mple.com|block|\n");
 #undef CHECK_BAD
 
-    /* A rejected line leaves the five stored rules alone. */
-    MW_CHECK(guard.count == 5);
+    /* App-match rules are refused as unsupported, not stored as no-ops. */
+    MW_CHECK(mw_rules_parse(&guard, "app|firefox|block|\n",
+                            sizeof("app|firefox|block|\n") - 1) ==
+             MW_ERR_UNSUPPORTED);
+    /* A rejected line leaves the four stored rules alone. */
+    MW_CHECK(guard.count == 4);
     MW_CHECK_STR(guard.items[0].pattern, "example.com");
 
     /* Too many rules. */
@@ -230,6 +231,26 @@ int main(void)
     MW_CHECK(mw_rules_load(TEST_FILE, &set) == MW_OK);
     MW_CHECK(set.count == 0);
 
+    /* Legacy app match lines are dropped on load while valid rules survive. */
+    {
+        FILE *lf = fopen(TEST_FILE, "w");
+
+        MW_CHECK(lf != NULL);
+        if (lf) {
+            MW_CHECK(fputs("site|kept.example|block|\n"
+                           "app|firefox|block|\n"
+                           "cgroup|user.slice/keep.scope|direct|\n", lf) >= 0);
+            MW_CHECK(fclose(lf) == 0);
+        }
+        MW_CHECK(mw_rules_load(TEST_FILE, &guard) == MW_OK);
+        MW_CHECK(guard.count == 2);
+        if (guard.count == 2) {
+            MW_CHECK_STR(guard.items[0].pattern, "kept.example");
+            MW_CHECK_STR(guard.items[1].pattern,
+                         "user.slice/keep.scope");
+        }
+    }
+
     /* Save, mode, and round-trip through the file. */
     MW_CHECK(mw_rules_parse(&set, good_text, sizeof good_text - 1) == MW_OK);
     MW_CHECK(mw_rules_save(TEST_FILE, &set) == MW_OK);
@@ -240,7 +261,7 @@ int main(void)
         MW_CHECK((st.st_mode & 0777) == 0600);
     }
     MW_CHECK(mw_rules_load(TEST_FILE, &guard) == MW_OK);
-    MW_CHECK(guard.count == 5);
+    MW_CHECK(guard.count == 4);
     MW_CHECK_STR(guard.items[1].pattern, "*.bank.example");
 
     return mw_test_failures != 0;

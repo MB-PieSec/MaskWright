@@ -1247,12 +1247,81 @@ int main(int argc, char **argv)
             MW_CHECK(strstr(saved, "cgroup|user.slice/app.scope|block|") !=
                      NULL);
 
+        /* App-match rules are refused with a clear message, not saved as
+         * active-looking no-ops (BUG-054). */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":48,\"cmd\":\"set-rules\","
+                           "\"rules\":\"app|firefox|block|\\n\"}",
+                           48, &reply) == -1);
+        MW_CHECK(mw_json_str(&reply, "error") != NULL &&
+                 strcmp(mw_json_str(&reply, "error"),
+                        "app match rules are not supported") == 0);
+
         /* A rejected list changes nothing. */
         MW_CHECK(send_json(socket_path,
                            "{\"id\":48,\"cmd\":\"set-rules\","
                            "\"rules\":\"broken\\n\"}",
                            48, &reply) == -1);
         MW_CHECK(rules(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+    }
+
+    {
+        uint64_t value;
+        const char *stored;
+
+        /* BUG-035: a profile referenced by a rule or app cannot be removed or
+         * renamed through set-profiles. Both rejection paths leave all state
+         * unchanged; an unreferenced profile can still be removed. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":28,\"cmd\":\"set-profiles\","
+                           "\"profiles\":\"work||US|custom|America/New_York|"
+                           "en_US.UTF-8\\n\"}",
+                           28, &reply) == -1);
+        MW_CHECK(mw_json_str(&reply, "error") != NULL &&
+                 strcmp(mw_json_str(&reply, "error"),
+                        "profile is still used by a rule or app") == 0);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":28,\"cmd\":\"set-profiles\","
+                           "\"profiles\":\"home2|203.0.113.7|DE|follow-ip||"
+                           "de_DE.UTF-8\\nwork||US|custom|America/New_York|"
+                           "en_US.UTF-8\\n\"}",
+                           28, &reply) == -1);
+        /* work is referenced only by an app (terminal). */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":28,\"cmd\":\"set-profiles\","
+                           "\"profiles\":\"home|203.0.113.7|DE|follow-ip||"
+                           "de_DE.UTF-8\\n\"}",
+                           28, &reply) == -1);
+        MW_CHECK(profiles(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+        stored = mw_json_str(&reply, "profiles");
+        MW_CHECK(stored != NULL);
+        if (stored)
+            MW_CHECK_STR(stored,
+                         "home|203.0.113.7|DE|follow-ip||de_DE.UTF-8\n"
+                         "work||US|custom|America/New_York|en_US.UTF-8\n");
+        MW_CHECK(rules(socket_path, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":26,\"cmd\":\"apps\"}",
+                           26, &reply) == 1);
+        MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
+
+        /* Adding and then removing an unreferenced profile is allowed. */
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":28,\"cmd\":\"set-profiles\","
+                           "\"profiles\":\"home|203.0.113.7|DE|follow-ip||"
+                           "de_DE.UTF-8\\nwork||US|custom|America/New_York|"
+                           "en_US.UTF-8\\ntemp||US|follow-ip||\\n\"}",
+                           28, &reply) == 1);
+        MW_CHECK(send_json(socket_path,
+                           "{\"id\":28,\"cmd\":\"set-profiles\","
+                           "\"profiles\":\"home|203.0.113.7|DE|follow-ip||"
+                           "de_DE.UTF-8\\nwork||US|custom|America/New_York|"
+                           "en_US.UTF-8\\n\"}",
+                           28, &reply) == 1);
+        MW_CHECK(profiles(socket_path, &reply) == 1);
         MW_CHECK(mw_json_uint(&reply, "count", &value) && value == 2);
     }
 
@@ -1686,9 +1755,12 @@ int main(int argc, char **argv)
 
             /* A custom profile for the current zone, then turn following on:
              * enabling evaluates immediately and applies it. */
+            /* Keep the profile names referenced by the saved rules/apps so
+             * BUG-035's reference guard permits this temporary edit. */
             (void)snprintf(request, sizeof request,
                            "{\"id\":28,\"cmd\":\"set-profiles\","
-                           "\"profiles\":\"any|||custom|%s|\\n\"}",
+                           "\"profiles\":\"home|||custom|%s|\\n"
+                           "work||US|system||\\n\"}",
                            zone_now);
             MW_CHECK(send_json(socket_path, request, 28, &reply) == 1);
             MW_CHECK(send_json(socket_path,
@@ -1710,7 +1782,8 @@ int main(int argc, char **argv)
             /* A system profile restores the original. */
             MW_CHECK(send_json(socket_path,
                                "{\"id\":28,\"cmd\":\"set-profiles\","
-                               "\"profiles\":\"any|||system||\\n\"}",
+                               "\"profiles\":\"home|||system||\\n"
+                               "work||US|system||\\n\"}",
                                28, &reply) == 1);
             MW_CHECK(send_json(socket_path,
                                "{\"id\":22,\"cmd\":\"tz-status\"}",
@@ -2942,8 +3015,8 @@ int main(int argc, char **argv)
         for (pi = 0; pi < MW_RULE_MAX; pi++) {
             int k;
 
-            memcpy(rules_text + text_len, "app|", 4);
-            text_len += 4;
+            memcpy(rules_text + text_len, "cgroup|", 7);
+            text_len += 7;
             for (k = 0; k < 127; k++)
                 rules_text[text_len++] = 'a';
             memcpy(rules_text + text_len, "|block|\n", 8);
@@ -3005,7 +3078,7 @@ int main(int argc, char **argv)
             for (k = 0; k < 64; k++) {
                 int j;
 
-                MW_CHECK(fputs("app|", rf) >= 0);
+                MW_CHECK(fputs("cgroup|", rf) >= 0);
                 for (j = 0; j < 120; j++)
                     MW_CHECK(fputc('a', rf) != EOF);
                 MW_CHECK(fputs("|direct|\n", rf) >= 0);

@@ -1635,6 +1635,17 @@ static void reply_profiles(struct daemon *d, mw_ipc_conn *conn, uint64_t id)
     send_reply(d, conn, buf, (size_t)n);
 }
 
+static int profile_exists(const mw_profile_set *set, const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < set->count; i++) {
+        if (strcmp(set->items[i].name, name) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 /* Replaces the whole set. The text is validated and saved before the daemon
  * state changes, so a rejected or unsavable list leaves the old one in place. */
 static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
@@ -1642,6 +1653,7 @@ static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
 {
     const char *text = mw_json_str(req, "profiles");
     mw_profile_set set;
+    size_t i;
     mw_err rc;
 
     if (!text) {
@@ -1652,6 +1664,21 @@ static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
     if (rc != MW_OK) {
         reply_error(d, conn, id, "bad profile list");
         return;
+    }
+    for (i = 0; i < d->rules.count; i++) {
+        if (d->rules.items[i].action == MW_RULE_REQUIRE_PROFILE &&
+            !profile_exists(&set, d->rules.items[i].target)) {
+            reply_error(d, conn, id,
+                        "profile is still used by a rule or app");
+            return;
+        }
+    }
+    for (i = 0; i < d->apps.count; i++) {
+        if (!profile_exists(&set, d->apps.items[i].profile)) {
+            reply_error(d, conn, id,
+                        "profile is still used by a rule or app");
+            return;
+        }
     }
     rc = mw_profiles_save(d->profiles_path, &set);
     if (!mw_err_committed(rc)) {
@@ -1667,17 +1694,6 @@ static void handle_profiles(struct daemon *d, mw_ipc_conn *conn,
     log_line(d, MW_LOG_INFO, "profiles changed over ipc: %zu profile(s)",
              set.count);
     reply_ok(d, conn, id);
-}
-
-static int profile_exists(const mw_profile_set *set, const char *name)
-{
-    size_t i;
-
-    for (i = 0; i < set->count; i++) {
-        if (strcmp(set->items[i].name, name) == 0)
-            return 1;
-    }
-    return 0;
 }
 
 /* Same shape as the profile reply: the rule text with only its newlines
@@ -1720,6 +1736,10 @@ static void handle_rules(struct daemon *d, mw_ipc_conn *conn,
         return;
     }
     rc = mw_rules_parse(&set, text, strlen(text));
+    if (rc == MW_ERR_UNSUPPORTED) {
+        reply_error(d, conn, id, "app match rules are not supported");
+        return;
+    }
     if (rc != MW_OK) {
         reply_error(d, conn, id, "bad rule list");
         return;

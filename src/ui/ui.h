@@ -193,7 +193,6 @@ typedef struct ui_strings {
     const char *rule_match;
     const char *rule_match_site;
     const char *rule_match_domain;
-    const char *rule_match_app;
     const char *rule_match_cgroup;
     const char *rule_action;
     const char *rule_action_profile;

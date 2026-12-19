@@ -14,7 +14,7 @@
 #define MW_RULE_FIELDS   4
 #define MW_RULE_LINE_MAX 256
 
-static const char *const match_names[] = { "site", "domain", "app", "cgroup" };
+static const char *const match_names[] = { "site", "domain", "cgroup" };
 static const char *const action_names[] = { "profile", "ip", "block",
                                            "direct" };
 
@@ -123,13 +123,15 @@ static mw_err parse_match(const char *s, size_t len, mw_rule_match *out)
 {
     size_t i;
 
-    for (i = 0; i < 4; i++) {
+    for (i = 0; i < 3; i++) {
         if (strlen(match_names[i]) == len &&
             memcmp(match_names[i], s, len) == 0) {
             *out = (mw_rule_match)i;
             return MW_OK;
         }
     }
+    if (len == 3 && memcmp("app", s, 3) == 0)
+        return MW_ERR_UNSUPPORTED;
     return MW_ERR_PARSE;
 }
 
@@ -148,8 +150,7 @@ static mw_err parse_action(const char *s, size_t len, mw_rule_action *out)
 }
 
 /* Copies and validates the pattern. Hostnames are lower-cased, the only
- * normalization they need; app keys keep their case (paths are case-sensitive
- * on Linux). */
+ * normalization they need. */
 static mw_err set_pattern(mw_rule *r, const char *src, size_t len)
 {
     size_t i;
@@ -270,7 +271,8 @@ static mw_err parse_line(const char *line, size_t len, mw_rule *r)
     return rc;
 }
 
-mw_err mw_rules_parse(mw_rule_set *out, const char *text, size_t len)
+static mw_err parse_text(mw_rule_set *out, const char *text, size_t len,
+                         int skip_unsupported)
 {
     mw_rule_set parsed;
     size_t pos = 0;
@@ -283,6 +285,7 @@ mw_err mw_rules_parse(mw_rule_set *out, const char *text, size_t len)
         const char *line = text + pos;
         const char *nl = memchr(line, '\n', len - pos);
         size_t llen = nl ? (size_t)(nl - line) : len - pos;
+        mw_rule one;
         mw_err rc;
 
         pos += llen + (nl ? 1 : 0);
@@ -290,15 +293,22 @@ mw_err mw_rules_parse(mw_rule_set *out, const char *text, size_t len)
             llen--;
         if (llen == 0 || line[0] == '#')
             continue;
-        if (parsed.count == MW_RULE_MAX)
-            return MW_ERR_RANGE;
-        rc = parse_line(line, llen, &parsed.items[parsed.count]);
+        rc = parse_line(line, llen, &one);
+        if (rc == MW_ERR_UNSUPPORTED && skip_unsupported)
+            continue;
         if (rc != MW_OK)
             return rc;
-        parsed.count++;
+        if (parsed.count == MW_RULE_MAX)
+            return MW_ERR_RANGE;
+        parsed.items[parsed.count++] = one;
     }
     *out = parsed;
     return MW_OK;
+}
+
+mw_err mw_rules_parse(mw_rule_set *out, const char *text, size_t len)
+{
+    return parse_text(out, text, len, 0);
 }
 
 mw_err mw_rules_format(const mw_rule_set *set, char *out, size_t cap,
@@ -360,7 +370,9 @@ mw_err mw_rules_load(const char *path, mw_rule_set *out)
     (void)close(fd);
     if (len > MW_RULE_TEXT_MAX)
         return MW_ERR_RANGE;
-    return mw_rules_parse(out, text, len);
+    /* Legacy files may still contain unsupported app-match lines from before
+     * they were rejected. Drop those lines so valid rules still load. */
+    return parse_text(out, text, len, 1);
 }
 
 mw_err mw_rules_save(const char *path, const mw_rule_set *set)
