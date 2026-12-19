@@ -353,6 +353,20 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
           `timeout: port not disconnected: ${disconnects}`);
   }
 
+  // A rejecting BrowserSetting.get() must be caught/logged, not an unhandled
+  // rejection that takes down the background context.
+  {
+    const warnings = [];
+    const setting = {
+      get: async () => { throw new Error("privacy API failed"); },
+      set: async () => {},
+    };
+    loadExtension("chrome", setting, warnings);
+    await tick();
+    check(warnings.some((w) => w.includes("re-apply failed")),
+          `setting reject: missing failure warning: ${JSON.stringify(warnings)}`);
+  }
+
   if (failures > 0) {
     console.error(`extension webrtc: ${failures} check(s) failed`);
     process.exit(1);

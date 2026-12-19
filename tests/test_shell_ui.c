@@ -138,6 +138,7 @@ int main(void)
     frames(ui, pages, count, &d, 2);
     press(ui, pages, count, &d, CUI_KEY_SPACE);
     CHECK(d.tab == pages[count - 2].id);
+    CHECK(focused_visible(ui, 1100, 720));
 
     /* Focus order past the sidebar (R9): the full walk is sidebar items,
      * then the focused page's first control, then nothing repeats. On the

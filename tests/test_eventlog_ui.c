@@ -123,12 +123,16 @@ int main(void)
     cui_set_viewport(ui, 900, 700, 1);
     cui_set_reduced_motion(ui, true);
     frames(ui, &d, 3); /* first read: the loading placeholders */
+    CHECK(ui_draw_nonempty(ui));
     d.events_checked = 1;
     frames(ui, &d, 3);
+    CHECK(ui_draw_nonempty(ui));
     d.events[0] = '\0';
     frames(ui, &d, 3);
+    CHECK(ui_draw_nonempty(ui));
     d.events_ok = 0;
     frames(ui, &d, 3);
+    CHECK(ui_draw_nonempty(ui));
 
     /* BUG-060: a tail with more than the 24-line console budget keeps the
      * newest lines, not the oldest ones. */

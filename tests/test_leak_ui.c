@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 static int failed;
+static const char *g_socket = "/tmp/no-such-socket";
 
 #define CHECK(cond) do { \
     if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); failed++; } \
@@ -105,7 +106,7 @@ static void frames(cui_ctx *ui, dashboard_state *d, int n)
 
     for (i = 0; i < n; i++) {
         cui_begin_frame(ui, 1.0f / 60.0f);
-        draw_leak(ui, "/tmp/no-such-socket", d);
+        draw_leak(ui, g_socket, d);
         cui_end_frame(ui);
     }
 }
@@ -124,6 +125,11 @@ static void click_id(cui_ctx *ui, dashboard_state *d, cui_id id)
 {
     cui_rect r = cui_get_rect(ui, id);
 
+    if (r.w <= 0 || r.h <= 0) {
+        printf("FAIL %s:%d: click target has zero rect\n", __FILE__, __LINE__);
+        failed++;
+        return;
+    }
     click_at(ui, d, r.x + r.w / 2, r.y + r.h / 2);
 }
 
@@ -131,6 +137,11 @@ static void click(cui_ctx *ui, dashboard_state *d, const char *id)
 {
     cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
 
+    if (r.w <= 0 || r.h <= 0) {
+        printf("FAIL %s:%d: click target has zero rect\n", __FILE__, __LINE__);
+        failed++;
+        return;
+    }
     click_at(ui, d, r.x + r.w / 2, r.y + r.h / 2);
 }
 
@@ -150,6 +161,7 @@ int main(void)
         fake_daemon(path);
     CHECK(child > 0);
     CHECK(wait_for_socket(path));
+    g_socket = path;
 
     memset(&d, 0, sizeof d);
     d.connected = 1;
@@ -185,7 +197,8 @@ int main(void)
     CHECK(d.leak.drill == 1);
 
     /* A dead daemon leaves an explicit unreachable state, never stale
-     * results presented as current. */
+     * results presented as current. Point the page at the dead socket first. */
+    g_socket = "/tmp/no-such-socket";
     click(ui, &d, text.leak_run_again);
     CHECK(d.leak.checked == 1 && d.leak.ok == 0);
     CHECK(d.leak.count == 0);

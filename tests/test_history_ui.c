@@ -35,6 +35,11 @@ static void click_id(cui_ctx *ui, dashboard_state *d, cui_id id)
 {
     cui_rect r = cui_get_rect(ui, id);
 
+    if (r.w <= 0 || r.h <= 0) {
+        printf("FAIL %s:%d: click target has zero rect\n", __FILE__, __LINE__);
+        failed++;
+        return;
+    }
     cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
     frames(ui, d, 1);
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);

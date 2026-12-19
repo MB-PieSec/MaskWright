@@ -22,7 +22,10 @@ const extFile = (name) =>
 let nativeReply = null;
 let nativePosted = [];
 
-function loadBackground() {
+function loadBackground(opts = {}) {
+  const manifest = extFile("manifest.chromium.json.in");
+  const hasHostAccess =
+    manifest.includes('"declarativeNetRequestWithHostAccess"');
   function openPort() {
     const p = {
       postMessage: (msg) => {
@@ -52,15 +55,32 @@ function loadBackground() {
                             levelOfControl: "controlled_by_this_extension" }),
         set: async () => {},
       } } },
-      tabs: { update: (tabId, opts) => { updates.push([tabId, opts]); } },
+      tabs: { update: (tabId, update) => {
+        updates.push([tabId, update]);
+        if (opts.tabReject)
+          return Promise.reject(new Error("tab closed during redirect"));
+        return Promise.resolve();
+      } },
       declarativeNetRequest: {
         getDynamicRules: async () => dnrRules,
         updateDynamicRules: async (arg) => {
           dnrUpdates.push(arg);
+          let working = dnrRules.slice();
           for (const id of arg.removeRuleIds || []) {
-            dnrRules = dnrRules.filter((r) => r.id !== id);
+            working = working.filter((r) => r.id !== id);
           }
-          for (const r of arg.addRules || []) dnrRules.push(r);
+          for (const r of arg.addRules || []) {
+            if (working.some((x) => x.id === r.id))
+              throw new Error(`duplicate rule id ${r.id}`);
+            // Modelled on Brave/Chromium: modifyHeaders rules are silently
+            // dropped unless the manifest has WithHostAccess.
+            if (!hasHostAccess && r.action &&
+                r.action.type === "modifyHeaders") {
+              continue;
+            }
+            working.push(r);
+          }
+          dnrRules = working;
         },
       },
       runtime: {
@@ -366,9 +386,17 @@ async function testInterstitial() {
         `interstitial: did not return to target: ${navigated}`);
 
   navigated = null;
+  elements["mz-remember"]._click();
+  await tick();
+  check(sent.length === 2 && sent[1].mode === 1,
+        `interstitial: remember msg=${JSON.stringify(sent)}`);
+  check(navigated === "https://bank.example/login?x=1",
+        `interstitial: remember did not return to target: ${navigated}`);
+
+  navigated = null;
   elements["mz-block"]._click();
   await tick();
-  check(sent.length === 2 && sent[1].mode === 2,
+  check(sent.length === 3 && sent[2].mode === 2,
         `interstitial: block msg=${JSON.stringify(sent)}`);
   check(navigated === "about:blank",
         `interstitial: block did not blank the tab: ${navigated}`);
@@ -414,6 +442,69 @@ async function testInterstitialPromiseStyle() {
   await tick();
   check(sent === 1 && navigated === "https://bank.example/",
         `interstitial promise style: sent=${sent} nav=${navigated}`);
+}
+
+async function testInterstitialRefusalAndEmptyUrl() {
+  for (const [label, reply, url, expectedStatus] of [
+    ["refused", { id: 21, ok: 0 }, "https://bank.example/", "refused"],
+    ["empty-url", { id: 21, ok: 1 }, "", "Allowed"],
+  ]) {
+    const elements = {};
+    const mkEl = (id) => {
+      const el = { textContent: "", _click: null,
+                   addEventListener: (type, fn) => { el._click = fn; } };
+      elements[id] = el;
+      return el;
+    };
+    ["mz-site", "mz-seen", "mz-now", "mz-status",
+     "mz-back", "mz-allow", "mz-remember", "mz-block"].forEach(mkEl);
+    let sent = 0;
+    let navigated = null;
+    const sandbox = {
+      URLSearchParams,
+      console: { warn: () => {}, log: () => {}, error: () => {} },
+      document: { getElementById: (id) => elements[id] },
+      history: { back: () => {} },
+      chrome: { runtime: { sendMessage: (msg, cb) => {
+        sent++;
+        if (cb) cb(reply);
+        return undefined;
+      } } },
+    };
+    sandbox.location = {
+      search: "?site=bank.example&url=" + encodeURIComponent(url),
+    };
+    Object.defineProperty(sandbox.location, "href", {
+      set: (v) => { navigated = v; },
+      get: () => navigated,
+    });
+    sandbox.globalThis = sandbox;
+    vm.createContext(sandbox);
+    vm.runInContext(extFile("interstitial.js"), sandbox);
+    elements["mz-allow"]._click();
+    await tick();
+    check(sent === 1, `interstitial ${label}: no action sent`);
+    check(elements["mz-status"].textContent.includes(expectedStatus),
+          `interstitial ${label}: status=${elements["mz-status"].textContent}`);
+    check(navigated === null,
+          `interstitial ${label}: navigated=${navigated}`);
+  }
+}
+
+async function testTabRejectedRedirect() {
+  const { messageListener, updates } = loadBackground({ tabReject: true });
+  const listener = messageListener();
+  nativeReply = { id: 33, ok: 1, blocked: 1, checked: 1,
+                  site: "bank.example" };
+  const responses = [];
+  await listener(
+    { mz: "visit", host: "bank.example", url: "https://bank.example/" },
+    { tab: { id: 9 } },
+    (r) => responses.push(r));
+  await tick();
+  check(updates.length === 1 && responses.length === 1 &&
+        responses[0].blocked === 1,
+        "bg: rejected tab redirect lost visit reply");
 }
 
 async function testConcurrentRuleInstall() {
@@ -502,6 +593,8 @@ async function testConcurrentRuleInstall() {
   await testContentAllowed();
   await testInterstitial();
   await testInterstitialPromiseStyle();
+  await testInterstitialRefusalAndEmptyUrl();
+  await testTabRejectedRedirect();
   await testConcurrentRuleInstall();
   if (failures > 0) {
     console.error(`extension interstitial: ${failures} check(s) failed`);

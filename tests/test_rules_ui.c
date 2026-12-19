@@ -33,6 +33,11 @@ static void click(cui_ctx *ui, dashboard_state *d, const char *id, float dy)
 {
     cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
 
+    if (r.w <= 0 || r.h <= 0) {
+        printf("FAIL %s:%d: click target has zero rect\n", __FILE__, __LINE__);
+        failed++;
+        return;
+    }
     cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2 + dy);
     frames(ui, d, 1);
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
@@ -109,8 +114,10 @@ int main(void)
     frames(ui, &d, 3);
     click(ui, &d, text.rules_save, 0);
     CHECK(d.rules.notice == NULL);
-    d.rules.dirty = 1;
+    click(ui, &d, "r0_pattern", 0);
+    cui_input_text(ui, "x");
     frames(ui, &d, 2);
+    CHECK(d.rules.dirty == 1);
     click(ui, &d, text.rules_save, 0);
     CHECK(d.rules.notice == text.rules_unavailable);
     CHECK(d.rules.notice_tone == CUI_TONE_DANGER);
@@ -139,7 +146,9 @@ int main(void)
     d.rules.set.items[0].action = MW_RULE_REQUIRE_PROFILE;
     (void)snprintf(d.rules.set.items[0].target,
                    sizeof d.rules.set.items[0].target, "%s", "work");
-    frames(ui, &d, 3); /* hint line renders; no crash is the check here */
+    frames(ui, &d, 3); /* hint line renders */
+    CHECK(ui_draw_nonempty(ui));
+    CHECK(cui_get_rect(ui, cui_make_id(ui, "r0_pattern")).w > 0);
 
     /* BUG-090: load the Rules and Profiles state from the shared fake daemon. */
     {

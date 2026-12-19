@@ -46,6 +46,11 @@ static void click_id(cui_ctx *ui, dashboard_state *d, cui_id id)
 {
     cui_rect r = cui_get_rect(ui, id);
 
+    if (r.w <= 0 || r.h <= 0) {
+        printf("FAIL %s:%d: click target has zero rect\n", __FILE__, __LINE__);
+        failed++;
+        return;
+    }
     cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
     frames(ui, d, 1);
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
@@ -54,10 +59,20 @@ static void click_id(cui_ctx *ui, dashboard_state *d, cui_id id)
     frames(ui, d, 3);
 }
 
+static void click_switch(cui_ctx *ui, dashboard_state *d, const char *label)
+{
+    click_id(ui, d, cui_make_id(ui, label) ^ 0x5D17C002u);
+}
+
 static void click(cui_ctx *ui, dashboard_state *d, const char *id)
 {
     cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
 
+    if (r.w <= 0 || r.h <= 0) {
+        printf("FAIL %s:%d: click target has zero rect\n", __FILE__, __LINE__);
+        failed++;
+        return;
+    }
     cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
     frames(ui, d, 1);
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
@@ -112,8 +127,9 @@ int main(void)
 
     /* Edited form: the same click reaches the daemon, which is not there;
      * the failure stays inline and the edit stays marked for retry. */
-    d.kill_switch.dirty = 1;
+    click_switch(ui, &d, text.ks_allow_lan);
     frames(ui, &d, 2);
+    CHECK(d.kill_switch.dirty == 1);
     click(ui, &d, text.ks_save);
     CHECK(d.kill_switch.notice == text.ks_unavailable);
     CHECK(d.kill_switch.notice_tone == CUI_TONE_DANGER);
@@ -142,8 +158,9 @@ int main(void)
     frames(ui, &d, 3);
     click(ui, &d, text.appearance_save);
     CHECK(d.appearance.notice == NULL);
-    d.appearance.dirty = 1;
+    click_switch(ui, &d, text.appearance_motion);
     frames(ui, &d, 2);
+    CHECK(d.appearance.dirty == 1);
     click(ui, &d, text.appearance_save);
     CHECK(d.appearance.notice == text.appearance_unavailable);
     CHECK(d.appearance.dirty == 1);
@@ -169,6 +186,7 @@ int main(void)
     (void)snprintf(d.dns.last_error, sizeof d.dns.last_error, "%s",
                    "NetworkManager restore incomplete");
     frames(ui, &d, 3);
+    CHECK(ui_draw_nonempty(ui));
     CHECK(d.dns.notice == NULL && d.dns.dirty == 0);
     (void)snprintf(d.dns.takeover_state, sizeof d.dns.takeover_state, "%s",
                    "ok");
@@ -179,19 +197,25 @@ int main(void)
      * form saves nothing; each dirty group reports its own failure inline. */
     d.settings.section = 2;
     frames(ui, &d, 3);
+    CHECK(ui_draw_nonempty(ui));
     click(ui, &d, text.settings_save);
     CHECK(d.settings.notice == NULL);
     CHECK(d.geo.notice == NULL);
-    d.settings.dirty = 1;
+    click(ui, &d, text.settings_endpoint_defaults);
     frames(ui, &d, 2);
+    CHECK(d.settings.dirty == 1);
     click(ui, &d, text.settings_save);
     CHECK(d.settings.notice == text.settings_unavailable);
     CHECK(d.settings.dirty == 1);
     CHECK(d.geo.notice == NULL);
     d.settings.dirty = 0;
     d.settings.notice = NULL;
-    d.geo.dirty = 1;
+    d.geo.mode = 1;
     frames(ui, &d, 2);
+    click(ui, &d, "geo-url");
+    cui_input_text(ui, "x");
+    frames(ui, &d, 2);
+    CHECK(d.geo.dirty == 1);
     click(ui, &d, text.settings_save);
     CHECK(d.geo.notice == text.geo_unavailable);
     CHECK(d.geo.dirty == 1);
@@ -214,8 +238,11 @@ int main(void)
     click(ui, &d, text.reputation_check_now); /* no daemon: inline failure */
     CHECK(d.reputation.notice == text.reputation_run_unavailable);
     d.reputation.notice = NULL;
-    d.reputation.dirty = 1;
+    click_switch(ui, &d, text.reputation_enable);
     frames(ui, &d, 2);
+    click_switch(ui, &d, text.reputation_enable);
+    frames(ui, &d, 2);
+    CHECK(d.reputation.enabled == 1 && d.reputation.dirty == 1);
     click(ui, &d, text.reputation_check_now); /* dirty: must not act */
     CHECK(d.reputation.notice == NULL);
     click(ui, &d, text.settings_save);

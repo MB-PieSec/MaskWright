@@ -69,6 +69,11 @@ static void click(cui_ctx *ui, dashboard_state *d, const char *id, float dy)
 {
     cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
 
+    if (r.w <= 0 || r.h <= 0) {
+        printf("FAIL %s:%d: click target has zero rect\n", __FILE__, __LINE__);
+        failed++;
+        return;
+    }
     cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2 + dy);
     frames(ui, d, 1);
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
@@ -118,8 +123,10 @@ int main(void)
     frames(ui, &d, 3);
     click(ui, &d, text.profiles_save, 0);
     CHECK(d.profiles.notice == NULL);
-    d.profiles.dirty = 1;
+    click(ui, &d, "p1_name", 0);
+    cui_input_text(ui, "x");
     frames(ui, &d, 2);
+    CHECK(d.profiles.dirty == 1);
     click(ui, &d, text.profiles_save, 0);
     CHECK(d.profiles.notice == text.profiles_unavailable);
     CHECK(d.profiles.notice_tone == CUI_TONE_DANGER);

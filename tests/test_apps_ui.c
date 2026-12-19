@@ -46,6 +46,11 @@ static void click(cui_ctx *ui, dashboard_state *d, const char *id)
 {
     cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
 
+    if (r.w <= 0 || r.h <= 0) {
+        printf("FAIL %s:%d: click target has zero rect\n", __FILE__, __LINE__);
+        failed++;
+        return;
+    }
     cui_input_mouse_move(ui, r.x + r.w / 2, r.y + r.h / 2);
     frames(ui, d, 1);
     cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
@@ -143,8 +148,10 @@ int main(void)
     frames(ui, &d, 3);
     click(ui, &d, text.apps_save);
     CHECK(d.apps.notice == NULL);
-    d.apps.dirty = 1;
+    click(ui, &d, "a1_cmd");
+    cui_input_text(ui, "x");
     frames(ui, &d, 2);
+    CHECK(d.apps.dirty == 1);
     click(ui, &d, text.apps_save);
     /* The second added row is still empty: the local check refuses it before
      * any IPC, then a complete set reaches the dead socket. */
